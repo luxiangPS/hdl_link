@@ -1,6 +1,6 @@
 {
   "gateway": {
-    "host": "192.168.1.151",
+    "host": "192.168.10.250",
     "tcp_port": 8586,
     "udp_port": 8585,
     "local_secret": ""
@@ -15,7 +15,7 @@
     "image_id": "00000"
   },
   "ha": {
-    "base_url": "http://172.26.30.104:8123",
+    "base_url": "http://192.168.137.27:8123",
     "token": ""
   },
   "poll_interval": 5,
@@ -38,3 +38,4 @@
     }
   ]
 }
+

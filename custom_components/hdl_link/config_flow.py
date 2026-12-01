@@ -135,10 +135,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "cannot_connect"
                 else:
                     self._async_check_duplicate(self._info)
-                    if not self._functions:
-                        errors["base"] = "no_functions"
-                    else:
-                        return await self.async_step_entities()
+                    return await self.async_step_entities()
 
         if self._found is None:
             self._found = await async_scan([])
@@ -224,6 +221,11 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         assert self._info is not None
         supported = [f for f in self._functions if platform_of_function(f)]
         unsupported = len(self._functions) - len(supported)
+
+        if not supported:
+            # 网关里暂时没有可选的功能点（纯场景网关 / 设备还没上线）：
+            # 跳过勾选，直接进入密钥与场景步骤，仍可把场景接进来。
+            return await self.async_step_secret()
 
         if user_input is not None:
             picked = [sid for sid in user_input.get("entities", []) if sid]
@@ -385,8 +387,6 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 if old_oid and info.oid and info.oid != old_oid:
                     errors["base"] = "wrong_gateway"
-                elif not functions:
-                    errors["base"] = "no_functions"
                 else:
                     return self.async_update_reload_and_abort(
                         entry,
