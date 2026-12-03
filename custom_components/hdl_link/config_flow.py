@@ -54,7 +54,14 @@ QUICK_KEEP = "保持勾选并提交"
 QUICK_ALL_ENTITIES = "全选功能"
 QUICK_ALL_SCENES = "全选场景"
 QUICK_ALL_BOTH = "全选功能与场景"
-QUICK_OPTIONS = (QUICK_KEEP, QUICK_ALL_ENTITIES, QUICK_ALL_SCENES, QUICK_ALL_BOTH)
+QUICK_CLEAR = "全部清除"
+QUICK_OPTIONS = (
+    QUICK_KEEP,
+    QUICK_ALL_ENTITIES,
+    QUICK_ALL_SCENES,
+    QUICK_ALL_BOTH,
+    QUICK_CLEAR,
+)
 BULK_ACTIONS = frozenset(QUICK_OPTIONS[1:])
 
 
@@ -133,6 +140,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._selected: list[str] = []
         self._scene_sids: list[str] = []
         self._bulk: set[str] = set()
+        self._clearing = False
         self._local_secret: str = ""
         self._found: list[GatewayInfo] | None = None
 
@@ -271,11 +279,16 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             quick = str(user_input.get(QUICK) or "")
             if quick in BULK_ACTIONS:
-                # 「全选」不是最终提交：记下要全选的字段，重绘表单让列表变成全部已选
-                if "功能" in quick:
-                    self._bulk.add("entities")
-                if "场景" in quick:
-                    self._bulk.add("scenes")
+                # 「全选 / 全部清除」不是最终提交：记下动作，重绘表单让下方勾选跟着变
+                if quick == QUICK_CLEAR:
+                    self._bulk.clear()
+                    self._clearing = True
+                else:
+                    self._clearing = False
+                    if "功能" in quick:
+                        self._bulk.add("entities")
+                    if "场景" in quick:
+                        self._bulk.add("scenes")
             else:
                 picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
                 scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
@@ -303,7 +316,9 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, str]:
         assert self._info is not None
         hint = ""
-        if self._bulk:
+        if self._clearing:
+            hint = "已全部清除下方勾选，可重新挑选后提交。"
+        elif self._bulk:
             parts = []
             if "entities" in self._bulk:
                 parts.append(f"{len(supported)} 个功能")
@@ -463,6 +478,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         self._info: GatewayInfo | None = None
         self._loaded = False
         self._bulk: set[str] = set()
+        self._clearing = False
 
     def _merged(self) -> dict[str, Any]:
         return {**self.config_entry.data, **self.config_entry.options}
@@ -509,10 +525,15 @@ class HdlLinkOptionsFlow(OptionsFlow):
         if user_input is not None:
             quick = str(user_input.get(QUICK) or "")
             if quick in BULK_ACTIONS:
-                if "功能" in quick:
-                    self._bulk.add("entities")
-                if "场景" in quick:
-                    self._bulk.add("scenes")
+                if quick == QUICK_CLEAR:
+                    self._bulk.clear()
+                    self._clearing = True
+                else:
+                    self._clearing = False
+                    if "功能" in quick:
+                        self._bulk.add("entities")
+                    if "场景" in quick:
+                        self._bulk.add("scenes")
                 return self.async_show_form(
                     step_id="rescan",
                     data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
@@ -522,7 +543,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 )
             picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
             scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
-            if not picked and not scenes:
+            if not picked and not scenes and not self._clearing:
                 return self.async_show_form(
                     step_id="rescan",
                     data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
@@ -564,7 +585,9 @@ class HdlLinkOptionsFlow(OptionsFlow):
         new_count: int,
     ) -> dict[str, str]:
         hint = ""
-        if self._bulk:
+        if self._clearing:
+            hint = "已全部清除下方勾选：此时提交会移除这台网关的全部实体与场景。"
+        elif self._bulk:
             parts = []
             if "entities" in self._bulk:
                 parts.append(f"{len(supported)} 个功能")
@@ -623,7 +646,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
             )
         }
         if options:
-            default = [
+            default = [] if self._clearing else [
                 o["value"] for o in options
                 if "entities" in self._bulk or o["value"] in existing
             ]
@@ -635,7 +658,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 )
             )
         if scene_items:
-            default_scenes = [
+            default_scenes = [] if self._clearing else [
                 s["value"] for s in scene_items
                 if "scenes" in self._bulk or s["value"] in existing_scenes
             ]
