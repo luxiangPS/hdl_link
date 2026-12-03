@@ -82,6 +82,35 @@ async def async_load_gateway(host: str, oid: str = "") -> tuple[GatewayInfo, lis
     return info, functions, scenes
 
 
+def build_entities(functions: list[FunctionInfo], sids: list[str]) -> list[dict[str, Any]]:
+    """勾选的功能 sid → 配置条目里的功能实体清单（去重、丢弃已消失的 sid）。"""
+    by_sid = {f.sid: f for f in functions}
+    out: list[dict[str, Any]] = []
+    for sid in dict.fromkeys(str(s) for s in sids if s):
+        func = by_sid.get(sid)
+        if func is None or not platform_of_function(func):
+            continue
+        out.append(
+            {
+                "sid": func.sid,
+                "spk": func.spk,
+                "oid": func.oid,
+                "name": func.name,
+                "platform": platform_of_function(func),
+            }
+        )
+    return out
+
+
+def build_scenes(scenes: list[dict[str, Any]], sids: list[str]) -> list[dict[str, Any]]:
+    picked = {str(s) for s in sids if s}
+    return [
+        {"sid": str(s.get("sid")), "name": str(s.get("name") or s.get("sid"))}
+        for s in scenes
+        if str(s.get("sid")) in picked
+    ]
+
+
 class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
     """首次接入。"""
 
@@ -92,6 +121,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._functions: list[FunctionInfo] = []
         self._scenes: list[dict[str, Any]] = []
         self._selected: list[str] = []
+        self._scene_sids: list[str] = []
         self._local_secret: str = ""
         self._found: list[GatewayInfo] | None = None
 
@@ -217,47 +247,60 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             LOGGER.debug("写入扫描诊断通知失败", exc_info=True)
 
     async def async_step_entities(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """勾选要接入的功能（来自网关内 function/list/get 的清单）。"""
+        """一步选定要接入的功能与场景（勾选项就是以后的实体，不涉及任何设备/模块）。"""
         assert self._info is not None
         supported = [f for f in self._functions if platform_of_function(f)]
         unsupported = len(self._functions) - len(supported)
+        scene_options = self._scene_options()
 
-        if not supported:
-            # 网关里暂时没有可选的功能点（纯场景网关 / 设备还没上线）：
-            # 跳过勾选，直接进入密钥与场景步骤，仍可把场景接进来。
+        if not supported and not scene_options:
+            # 网关里暂时没有可选的功能点（纯场景网关 / 设备还没上线）：直接进密钥步骤
             return await self.async_step_secret()
 
+        placeholders = {
+            "host": self._info.host,
+            "oid": self._info.oid,
+            "total": str(len(self._functions)),
+            "supported": str(len(supported)),
+            "unsupported": str(unsupported),
+            "scene_count": str(len(scene_options)),
+        }
+
         if user_input is not None:
-            picked = [sid for sid in user_input.get("entities", []) if sid]
-            if not picked:
+            picked = [str(sid) for sid in user_input.get("entities", []) if sid]
+            scenes = [str(sid) for sid in user_input.get("scenes", []) if sid]
+            if not picked and not scenes:
                 return self.async_show_form(
                     step_id="entities",
-                    data_schema=self._entities_schema(supported),
+                    data_schema=self._entities_schema(supported, scene_options),
                     errors={"base": "no_selection"},
-                    description_placeholders={
-                        "host": self._info.host,
-                        "oid": self._info.oid,
-                        "total": str(len(self._functions)),
-                        "supported": str(len(supported)),
-                        "unsupported": str(unsupported),
-                    },
+                    description_placeholders=placeholders,
                 )
             self._selected = picked
+            self._scene_sids = scenes
             return await self.async_step_secret()
 
         return self.async_show_form(
             step_id="entities",
-            data_schema=self._entities_schema(supported),
-            description_placeholders={
-                "host": self._info.host,
-                "oid": self._info.oid,
-                "total": str(len(self._functions)),
-                "supported": str(len(supported)),
-                "unsupported": str(unsupported),
-            },
+            data_schema=self._entities_schema(supported, scene_options),
+            description_placeholders=placeholders,
         )
 
-    def _entities_schema(self, supported: list[FunctionInfo]) -> vol.Schema:
+    def _scene_options(self) -> list[selector.SelectOptionDict]:
+        return [
+            selector.SelectOptionDict(
+                value=str(s.get("sid")),
+                label=f"{s.get('name') or s.get('sid')}（场景）",
+            )
+            for s in self._scenes
+            if s.get("sid")
+        ]
+
+    def _entities_schema(
+        self,
+        supported: list[FunctionInfo],
+        scene_options: list[selector.SelectOptionDict] | None = None,
+    ) -> vol.Schema:
         options = []
         for func in sorted(supported, key=lambda f: (platform_of_function(f), f.name)):
             plat = platform_of_function(func)
@@ -266,62 +309,33 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     value=func.sid, label=f"[{PLATFORM_TITLES.get(plat, plat)}] {entity_label(func)}"
                 )
             )
-        return vol.Schema(
-            {
-                vol.Required("entities", default=[o["value"] for o in options]): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=options,
-                        multiple=True,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
+        schema: dict[Any, Any] = {}
+        if options:
+            schema[
+                vol.Required("entities", default=[o["value"] for o in options])
+            ] = selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
                 )
-            }
-        )
+            )
+        if scene_options:
+            schema[vol.Optional("scenes", default=[])] = selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=scene_options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
+                )
+            )
+        return vol.Schema(schema)
 
     # ---------------------------------------------------------------- 第 3 步
     async def async_step_secret(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """可选的本地加密密钥：填了才解析网关主动上报（实时状态），不填则纯轮询。"""
         if user_input is not None:
             self._local_secret = str(user_input.get(CONF_LOCAL_SECRET) or "").strip()
-            return await self.async_step_scenes()
+            return self.async_create_entry(title=self._title(), data=self._entry_data())
         return self.async_show_form(
             step_id="secret",
             data_schema=vol.Schema({vol.Optional(CONF_LOCAL_SECRET, default=""): str}),
             errors={},
-        )
-
-    # ---------------------------------------------------------------- 第 4 步
-    async def async_step_scenes(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """勾选网关内的场景（每个场景生成一个按钮实体）。"""
-        if user_input is not None:
-            return self.async_create_entry(
-                title=self._title(),
-                data=self._entry_data(user_input.get("scenes", [])),
-            )
-
-        options = [
-            selector.SelectOptionDict(
-                value=str(s.get("sid")),
-                label=f"{s.get('name') or s.get('sid')}（场景）",
-            )
-            for s in self._scenes
-            if s.get("sid")
-        ]
-        if not options:
-            return self.async_create_entry(title=self._title(), data=self._entry_data([]))
-
-        return self.async_show_form(
-            step_id="scenes",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional("scenes", default=[]): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
-                        )
-                    )
-                }
-            ),
-            description_placeholders={"count": str(len(options))},
         )
 
     # ---------------------------------------------------------------- 组装
@@ -329,28 +343,10 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         assert self._info is not None
         return f"{NAME} {self._info.name} ({self._info.host})"
 
-    def _entry_data(self, scene_sids: list[str]) -> dict[str, Any]:
+    def _entry_data(self) -> dict[str, Any]:
         assert self._info is not None
-        by_sid = {f.sid: f for f in self._functions}
-        entities = []
-        for sid in dict.fromkeys(self._selected):  # 去重：同一功能只生成一个实体
-            func = by_sid.get(sid)
-            if func is None:
-                continue
-            entities.append(
-                {
-                    "sid": func.sid,
-                    "spk": func.spk,
-                    "oid": func.oid,
-                    "name": func.name,
-                    "platform": platform_of_function(func),
-                }
-            )
-        scenes = [
-            {"sid": str(s.get("sid")), "name": str(s.get("name") or s.get("sid"))}
-            for s in self._scenes
-            if str(s.get("sid")) in scene_sids
-        ]
+        entities = build_entities(self._functions, self._selected)
+        scenes = build_scenes(self._scenes, self._scene_sids)
         return {
             CONF_HOST: self._info.host,
             CONF_PORT: DEFAULT_PORT,
@@ -417,11 +413,13 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class HdlLinkOptionsFlow(OptionsFlow):
-    """已接入后的再配置：轮询周期 / 本地密钥，以及无驱动反向控制的三方设备身份。"""
+    """已接入后的再配置：同步新功能 / 轮询与密钥 / 反向控制。"""
 
     def __init__(self) -> None:
         self._functions: list[FunctionInfo] = []
         self._scenes: list[dict[str, Any]] = []
+        self._info: GatewayInfo | None = None
+        self._loaded = False
 
     def _merged(self) -> dict[str, Any]:
         return {**self.config_entry.data, **self.config_entry.options}
@@ -429,9 +427,135 @@ class HdlLinkOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_show_menu(
             step_id="init",
-            menu_options=["basic", "vad"],
-            description_placeholders={"host": str(self.config_entry.data.get(CONF_HOST, ""))},
+            menu_options=["rescan", "basic", "vad"],
+            description_placeholders={
+                "host": str(self.config_entry.data.get(CONF_HOST, "")),
+                "count": str(len(self.config_entry.data.get(CONF_ENTITIES, []))),
+            },
         )
+
+    # ---------------------------------------------------------------- 同步清单
+    async def async_step_rescan(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """重新读网关的功能与场景清单，把新增的接进来（也可顺手取消不再需要的）。"""
+        entry = self.config_entry
+        data = self._merged()
+
+        if not self._loaded:
+            try:
+                info, functions, scenes = await async_load_gateway(
+                    str(data.get(CONF_HOST, "")), str(data.get(CONF_GW_ID, ""))
+                )
+            except LinkError as err:
+                LOGGER.warning("同步功能清单失败: %s", err)
+                return self.async_abort(reason="cannot_connect")
+            self._functions = functions
+            self._scenes = scenes
+            self._loaded = True
+            self._info = info
+
+        supported = [f for f in self._functions if platform_of_function(f)]
+        scene_options = self._scene_options()
+        existing = {str(i.get("sid")) for i in entry.data.get(CONF_ENTITIES, []) if i.get("sid")}
+        existing_scenes = {str(s.get("sid")) for s in entry.data.get(CONF_SCENES, []) if s.get("sid")}
+        new_count = len([f for f in supported if f.sid not in existing]) + len(
+            [s for s in scene_options if s["value"] not in existing_scenes]
+        )
+
+        placeholders = {
+            "host": str(data.get(CONF_HOST, "")),
+            "total": str(len(supported)),
+            "scenes": str(len(scene_options)),
+            "existing": str(len(existing)),
+            "new": str(new_count),
+        }
+
+        if user_input is not None:
+            picked = [str(sid) for sid in user_input.get("entities", []) if sid]
+            scenes = [str(sid) for sid in user_input.get("scenes", []) if sid]
+            if not picked and not scenes:
+                return self.async_show_form(
+                    step_id="rescan",
+                    data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
+                    errors={"base": "no_selection"},
+                    description_placeholders=placeholders,
+                )
+            entities = build_entities(self._functions, picked)
+            new_data = {
+                **entry.data,
+                CONF_HOST: self._info.host if self._info else data.get(CONF_HOST),
+                CONF_GW_ID: (self._info.oid if self._info else data.get(CONF_GW_ID)) or data.get(CONF_GW_ID),
+                CONF_GW_NAME: (self._info.name if self._info else data.get(CONF_GW_NAME)) or data.get(CONF_GW_NAME),
+                CONF_ENTITIES: entities,
+                CONF_SCENES: build_scenes(self._scenes, scenes),
+            }
+            self.hass.config_entries.async_update_entry(entry, data=new_data)
+            LOGGER.info(
+                "已同步 HDL 功能清单：%d 个功能、%d 个场景", len(entities), len(new_data[CONF_SCENES])
+            )
+            return self.async_abort(reason="resync_done")
+
+        if not supported and not scene_options:
+            return self.async_abort(reason="no_functions")
+
+        return self.async_show_form(
+            step_id="rescan",
+            data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
+            description_placeholders=placeholders,
+        )
+
+    def _scene_options(self) -> list[selector.SelectOptionDict]:
+        return [
+            selector.SelectOptionDict(
+                value=str(s.get("sid")),
+                label=f"{s.get('name') or s.get('sid')}（场景）",
+            )
+            for s in self._scenes
+            if s.get("sid")
+        ]
+
+    def _rescan_schema(
+        self,
+        supported: list[FunctionInfo],
+        scene_options: list[selector.SelectOptionDict],
+        existing: set[str],
+        existing_scenes: set[str],
+    ) -> vol.Schema:
+        """默认全选（现有 + 新增），label 上标出「已接入 / 新增」方便核对。"""
+        options = []
+        for func in sorted(supported, key=lambda f: (platform_of_function(f), f.name)):
+            plat = platform_of_function(func)
+            tag = "已接入" if func.sid in existing else "新增"
+            options.append(
+                selector.SelectOptionDict(
+                    value=func.sid,
+                    label=f"[{tag}] [{PLATFORM_TITLES.get(plat, plat)}] {entity_label(func)}",
+                )
+            )
+        scene_items = [
+            selector.SelectOptionDict(
+                value=item["value"],
+                label=("[已接入] " if item["value"] in existing_scenes else "[新增] ") + item["label"],
+            )
+            for item in scene_options
+        ]
+        schema: dict[Any, Any] = {}
+        if options:
+            schema[vol.Required("entities", default=[o["value"] for o in options])] = (
+                selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
+                    )
+                )
+            )
+        if scene_items:
+            schema[vol.Optional("scenes", default=[s["value"] for s in scene_items])] = (
+                selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=scene_items, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
+                    )
+                )
+            )
+        return vol.Schema(schema)
 
     # ---------------------------------------------------------------- 基本项
     async def async_step_basic(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

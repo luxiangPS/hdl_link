@@ -17,10 +17,11 @@
         }
       },
       "entities": {
-        "title": "选择要接入的功能",
-        "description": "网关 {host}（{oid}）共 {total} 个功能，其中 {supported} 个可直接接入，{unsupported} 个类型暂不支持。列表来自网关内的功能清单，而不是扫描到的设备。",
+        "title": "选择要接入的功能与场景",
+        "description": "网关 {host}（{oid}）共 {total} 个功能，其中 {supported} 个可直接接入，{unsupported} 个类型暂不支持；另有 {scene_count} 个场景。\n勾选项就是之后 HA 里的实体与场景按钮，区域、名称、图标都直接作用在这些功能与场景上，不涉及任何「设备」层级。",
         "data": {
-          "entities": "功能"
+          "entities": "功能",
+          "scenes": "场景"
         }
       },
       "secret": {
@@ -55,17 +56,28 @@
     },
     "abort": {
       "already_configured": "该网关已经完成接入。",
-      "reconfigure_successful": "网关地址已更新，集成已重新加载。"
+      "reconfigure_successful": "网关地址已更新，集成已重新加载。",
+      "resync_done": "功能与场景已同步，集成正在重新加载。",
+      "no_functions": "网关里没有读到任何功能或场景。"
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "HDL LINK 选项",
-        "description": "网关 {host}。选择要修改的内容：",
+        "description": "网关 {host}，当前接入 {count} 个功能。选择要修改的内容：",
         "menu_options": {
+          "rescan": "同步新功能与场景",
           "basic": "轮询与本地密钥",
           "vad": "无驱动反向控制（Studio / 面板可控 HA）"
+        }
+      },
+      "rescan": {
+        "title": "同步新功能与场景",
+        "description": "重新读取网关 {host} 的清单：现有 {existing} 个已接入功能，本次发现 {total} 个可用功能、{scenes} 个场景，其中新增 {new} 项。\n勾选项即最终保留的功能与场景，取消勾选会移除对应实体；保存后集成自动重载。",
+        "data": {
+          "entities": "功能",
+          "scenes": "场景"
         }
       },
       "basic": {

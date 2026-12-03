@@ -17,10 +17,11 @@
         }
       },
       "entities": {
-        "title": "Select functions",
-        "description": "Gateway {host} ({oid}) exposes {total} functions: {supported} supported, {unsupported} with an unsupported type. The list comes from the gateway function table, not from scanned devices.",
+        "title": "Select functions and scenes",
+        "description": "Gateway {host} ({oid}) exposes {total} functions: {supported} supported, {unsupported} with an unsupported type; plus {scene_count} scene(s).\nWhat you select becomes HA entities and scene buttons. Areas, names and icons apply directly to those functions and scenes — there is no device layer.",
         "data": {
-          "entities": "Functions"
+          "entities": "Functions",
+          "scenes": "Scenes"
         }
       },
       "secret": {
@@ -55,17 +56,28 @@
     },
     "abort": {
       "already_configured": "This gateway is already configured.",
-      "reconfigure_successful": "Gateway address updated; the integration has been reloaded."
+      "reconfigure_successful": "Gateway address updated; the integration has been reloaded.",
+      "resync_done": "Functions and scenes synced; the integration is reloading.",
+      "no_functions": "No function or scene was returned by the gateway."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "HDL LINK Options",
-        "description": "Gateway {host}. What do you want to change?",
+        "description": "Gateway {host}, currently {count} function(s). What do you want to change?",
         "menu_options": {
+          "rescan": "Sync new functions and scenes",
           "basic": "Polling and local secret",
           "vad": "Driverless reverse control (Studio/panel controls HA)"
+        }
+      },
+      "rescan": {
+        "title": "Sync new functions and scenes",
+        "description": "Re-read the list from gateway {host}: {existing} function(s) currently added, {total} available, {scenes} scene(s), {new} new item(s).\nWhat you leave checked is kept, unchecked items are removed. The integration reloads after saving.",
+        "data": {
+          "entities": "Functions",
+          "scenes": "Scenes"
         }
       },
       "basic": {

@@ -19,7 +19,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -88,7 +88,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
-    # 网关自身作为一个 HA 设备（其余实体通过 via_device 挂到它下面）
+    # 只保留网关这一个设备（承载连接信息与配置入口）；
+    # 功能模块与场景不再建 HA 设备，实体直接属于集成条目
     device_registry = dr.async_get(hass)
     device_registry.async_get_or_create(
         config_entry_id=entry.entry_id,
@@ -98,6 +99,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         name=coordinator.gw_name,
         configuration_url=f"http://{coordinator.gateway.host}",
     )
+    _async_prune_module_devices(hass, entry, coordinator.gw_id)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
@@ -141,8 +143,42 @@ async def async_remove_config_entry_device(
     return True
 
 
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    await hass.config_entries.async_reload(entry.entry_id)
+@callback
+def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """选项/数据变更后重载。
+
+    用 async_schedule_reload：在监听回调里直接 await async_reload 会被
+    HA 2026.12 视为非法（嵌套重载），调度到事件循环下一轮执行。
+    """
+    hass.config_entries.async_schedule_reload(entry.entry_id)
+
+
+@callback
+def _async_prune_module_devices(hass: HomeAssistant, entry: ConfigEntry, gw_id: str) -> None:
+    """删除旧版本留下的「功能模块 / 场景」设备条目，只留网关设备。
+
+    老版本会按物理模块和场景各建一个设备，区域需要分配在模块上；
+    现在改为区域直接分配给功能实体，这些历史条目留着会让设备页一片杂乱。
+    """
+    registry = dr.async_get(hass)
+    # 网关 identifier 连接前后大小写可能不同，统一按小写比对，避免把网关自己也删了
+    keep_ids = {
+        str(value).strip().lower()
+        for value in (gw_id, entry.data.get(CONF_GW_ID), entry.data.get(CONF_GW_ID, ""))
+        if value
+    }
+    removed = 0
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        own = [ident for ident in device.identifiers if ident[0] == DOMAIN]
+        if not own:
+            continue
+        if any(str(ident[1]).strip().lower() in keep_ids for ident in own):
+            continue
+        LOGGER.info("清理历史设备条目：%s", device.name)
+        registry.async_remove_device(device.id)
+        removed += 1
+    if removed:
+        LOGGER.info("已清理 %d 个历史设备条目（功能与场景改为直接作为实体）", removed)
 
 
 def _async_register_services(hass: HomeAssistant) -> None:

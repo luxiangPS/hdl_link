@@ -1,13 +1,16 @@
-"""实体基类：按网关节点的物理模块分组，状态取自协调器缓存。"""
+"""实体基类：状态取自协调器缓存。
+
+集成**不为功能模块创建 HA 设备**：HA 里只有「功能（实体）」和「场景（按钮）」，
+区域、名称、图标都直接作用在功能实体上。
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, ON_VALUES
+from .const import ON_VALUES
 from .coordinator import HdlCoordinator
 
 
@@ -32,32 +35,13 @@ class HdlEntity(CoordinatorEntity[HdlCoordinator]):
                 channel = channel_from_sid(self.sid)
                 self.func_name = f"通道 {channel:02d}" if channel is not None else self.sid
         self._attr_unique_id = f"{coordinator.gw_id}-{self.sid}-{key}"
-        self._attr_name = None  # 用设备名 + 实体名组合
+        self._attr_name = self.func_name
 
     # ------------------------------------------------------------------ 设备
+    # 不创建「功能模块」设备：HA 里只保留功能实体与场景按钮，区域直接分配给功能
     @property
-    def device_info(self) -> DeviceInfo:
-        dev = self.coordinator.devices.get(self.oid, {})
-        model = dev.get("device_model") or self.coordinator.entities.get(self.sid, {}).get("omodel") or "HDL 功能模块"
-        name = dev.get("device_name") or model
-        return DeviceInfo(
-            identifiers={(DOMAIN, f"{self.coordinator.gw_id}-{self.oid or self.sid}")},
-            manufacturer=MANUFACTURER,
-            model=str(model),
-            name=str(name),
-            sw_version=str(dev.get("fw_version") or "") or None,
-            via_device=(DOMAIN, self.coordinator.gw_id),
-        )
-
-    @property
-    def gateway_info(self) -> DeviceInfo:
-        return DeviceInfo(
-            identifiers={(DOMAIN, self.coordinator.gw_id)},
-            manufacturer=MANUFACTURER,
-            model="HDL 主网关（LINK）",
-            name=self.coordinator.gw_name,
-            configuration_url=f"http://{self.coordinator.gateway.host}",
-        )
+    def device_info(self) -> None:
+        return None
 
     # ------------------------------------------------------------------ 状态
     @property

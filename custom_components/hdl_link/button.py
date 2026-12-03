@@ -8,11 +8,10 @@ from typing import Any
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, NAME
+from .const import DOMAIN
 from .coordinator import HdlCoordinator
 from .protocol import LinkError
 
@@ -42,15 +41,10 @@ class HdlSceneButton(CoordinatorEntity[HdlCoordinator], ButtonEntity):
         self._attr_unique_id = f"{coordinator.gw_id}-{self.scene_sid}-scene"
         self._attr_name = self.scene_name
 
+    # 场景也不挂设备：与功能实体一样直接属于集成条目
     @property
-    def device_info(self) -> DeviceInfo:
-        return DeviceInfo(
-            identifiers={(DOMAIN, f"{self.coordinator.gw_id}-scenes")},
-            manufacturer=MANUFACTURER,
-            model=f"{NAME} 场景",
-            name=f"{self.coordinator.gw_name} 场景",
-            via_device=(DOMAIN, self.coordinator.gw_id),
-        )
+    def device_info(self) -> None:
+        return None
 
     async def async_press(self) -> None:
         try:
