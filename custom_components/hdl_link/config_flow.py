@@ -267,8 +267,12 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         }
 
         if user_input is not None:
-            picked = [str(sid) for sid in user_input.get("entities", []) if sid]
-            scenes = [str(sid) for sid in user_input.get("scenes", []) if sid]
+            if user_input.get("add_all"):
+                picked = [f.sid for f in supported]
+                scenes = [str(s["value"]) for s in scene_options]
+            else:
+                picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
+                scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
             if not picked and not scenes:
                 return self.async_show_form(
                     step_id="entities",
@@ -309,11 +313,11 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     value=func.sid, label=f"[{PLATFORM_TITLES.get(plat, plat)}] {entity_label(func)}"
                 )
             )
-        schema: dict[Any, Any] = {}
+        schema: dict[Any, Any] = {
+            vol.Optional("add_all", default=False): selector.BooleanSelector()
+        }
         if options:
-            schema[
-                vol.Required("entities", default=[o["value"] for o in options])
-            ] = selector.SelectSelector(
+            schema[vol.Optional("entities", default=[])] = selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
                 )
@@ -470,8 +474,12 @@ class HdlLinkOptionsFlow(OptionsFlow):
         }
 
         if user_input is not None:
-            picked = [str(sid) for sid in user_input.get("entities", []) if sid]
-            scenes = [str(sid) for sid in user_input.get("scenes", []) if sid]
+            if user_input.get("add_all"):
+                picked = [f.sid for f in supported]
+                scenes = [str(s["value"]) for s in scene_options]
+            else:
+                picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
+                scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
             if not picked and not scenes:
                 return self.async_show_form(
                     step_id="rescan",
@@ -538,9 +546,11 @@ class HdlLinkOptionsFlow(OptionsFlow):
             )
             for item in scene_options
         ]
-        schema: dict[Any, Any] = {}
+        schema: dict[Any, Any] = {
+            vol.Optional("add_all", default=False): selector.BooleanSelector()
+        }
         if options:
-            schema[vol.Required("entities", default=[o["value"] for o in options])] = (
+            schema[vol.Optional("entities", default=[o["value"] for o in options])] = (
                 selector.SelectSelector(
                     selector.SelectSelectorConfig(
                         options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
