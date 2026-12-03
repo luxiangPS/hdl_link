@@ -10,6 +10,7 @@ import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import SectionConfig, section
 from homeassistant.helpers import selector
 
 from .const import (
@@ -47,8 +48,8 @@ LOGGER = logging.getLogger(__name__)
 
 MANUAL_HOST = "__manual__"
 
-# 勾选页的「快捷操作」：选中某个动作后重绘表单（下方列表变全选 / 变空），再由用户点提交。
-# HA 的配置表单没有真实按钮，这是最接近「点一下全选或清空、再点提交」的做法。
+# 快捷操作用「菜单」实现：菜单项点击即提交，页面立刻按新勾选刷新，
+# 不需要先选下拉再点一次提交（HA 的表单不会因为改下拉而重绘）。
 QUICK = "quick"
 QUICK_ALL_ENTITIES = "全选功能"
 QUICK_ALL_SCENES = "全选场景"
@@ -73,6 +74,23 @@ QUICK_PLAN: dict[str, tuple[set[str], set[str]]] = {
     QUICK_CLEAR_SCENES: (set(), {"scenes"}),
     QUICK_CLEAR_ALL: (set(), {"entities", "scenes"}),
 }
+
+# 菜单项 → 动作（菜单项 id 必须同时是 async_step_<id> 方法名）
+BULK_STEPS: dict[str, str] = {
+    "bulk_all_entities": QUICK_ALL_ENTITIES,
+    "bulk_all_scenes": QUICK_ALL_SCENES,
+    "bulk_all_both": QUICK_ALL_BOTH,
+    "bulk_clear_entities": QUICK_CLEAR_ENTITIES,
+    "bulk_clear_scenes": QUICK_CLEAR_SCENES,
+    "bulk_clear_all": QUICK_CLEAR_ALL,
+}
+BULK_PICK = "bulk_pick"
+MENU_OPTIONS = (*BULK_STEPS, BULK_PICK)
+
+# 功能 / 场景各自放在可折叠分组里，已选数量多的时候默认收起，点开才看全部
+SECTION_FUNCS = "功能"
+SECTION_SCENES = "场景"
+COLLAPSE_AT = 10
 FIELD_TITLES = {"entities": "功能", "scenes": "场景"}
 
 
@@ -293,42 +311,116 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             return await self.async_step_secret()
 
         if user_input is not None:
-            quick = str(user_input.get(QUICK) or "")
-            if quick in QUICK_PLAN:
-                # 「全选 / 清除」不是最终提交：记下动作，重绘表单让下方勾选跟着变
-                bulk, clearing = QUICK_PLAN[quick]
-                self._bulk = set(bulk)
-                self._clearing = set(clearing)
-                self._action = quick
-                all_entities = [f.sid for f in supported]
-                all_scenes = [str(o["value"]) for o in scene_options]
-                if "entities" in self._clearing:
-                    self._last_entities = []
-                elif "entities" in self._bulk:
-                    self._last_entities = all_entities
-                if "scenes" in self._clearing:
-                    self._last_scenes = []
-                elif "scenes" in self._bulk:
-                    self._last_scenes = all_scenes
-            else:
-                picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
-                scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
-                if not picked and not scenes:
-                    return self.async_show_form(
-                        step_id="entities",
-                        data_schema=self._entities_schema(supported, scene_options),
-                        errors={"base": "no_selection"},
-                        description_placeholders=self._placeholders(supported, scene_options),
-                    )
-                self._selected = picked
-                self._scene_sids = scenes
-                return await self.async_step_secret()
+            picked, scenes = self._read_selection(user_input)
+            if not picked and not scenes:
+                return self.async_show_form(
+                    step_id="entities",
+                    data_schema=self._entities_schema(supported, scene_options),
+                    errors={"base": "no_selection"},
+                    description_placeholders=self._placeholders(supported, scene_options),
+                )
+            self._selected = picked
+            self._scene_sids = scenes
+            return await self.async_step_secret()
 
+        # 首屏是批量动作菜单：点一下即提交，回到勾选页时列表已经按新选择刷新
+        return self.async_show_menu(
+            step_id="entities",
+            menu_options=list(MENU_OPTIONS),
+            description_placeholders=self._placeholders(supported, scene_options),
+        )
+
+    # ------------------------------------------------------- 菜单里的批量动作
+    async def async_step_bulk_pick(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """不动勾选，直接进勾选页逐个挑选。"""
+        return await self._async_show_selection_form()
+
+    async def async_step_bulk_all_entities(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_ALL_ENTITIES)
+        return await self._async_show_selection_form()
+
+    async def async_step_bulk_all_scenes(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_ALL_SCENES)
+        return await self._async_show_selection_form()
+
+    async def async_step_bulk_all_both(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_ALL_BOTH)
+        return await self._async_show_selection_form()
+
+    async def async_step_bulk_clear_entities(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_CLEAR_ENTITIES)
+        return await self._async_show_selection_form()
+
+    async def async_step_bulk_clear_scenes(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_CLEAR_SCENES)
+        return await self._async_show_selection_form()
+
+    async def async_step_bulk_clear_all(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_CLEAR_ALL)
+        return await self._async_show_selection_form()
+
+    def _apply_quick(self, action: str) -> None:
+        """只动动作涉及的字段，另一个字段原样保留。"""
+        bulk, clearing = QUICK_PLAN[action]
+        self._bulk = set(bulk)
+        self._clearing = set(clearing)
+        self._action = action
+        if "entities" in self._clearing:
+            self._last_entities = []
+        elif "entities" in self._bulk:
+            self._last_entities = [f.sid for f in self._functions if platform_of_function(f)]
+        if "scenes" in self._clearing:
+            self._last_scenes = []
+        elif "scenes" in self._bulk:
+            self._last_scenes = [str(o["value"]) for o in self._scene_options()]
+
+    async def _async_show_selection_form(self) -> ConfigFlowResult:
+        supported = [f for f in self._functions if platform_of_function(f)]
+        scene_options = self._scene_options()
         return self.async_show_form(
             step_id="entities",
             data_schema=self._entities_schema(supported, scene_options),
             description_placeholders=self._placeholders(supported, scene_options),
         )
+
+    def _read_selection(self, user_input: dict[str, Any]) -> tuple[list[str], list[str]]:
+        """从分组表单取值；分组没提交（收起状态）时沿用上一轮的勾选。"""
+        picked: list[str] | None = None
+        scenes: list[str] | None = None
+        for key, value in user_input.items():
+            if not isinstance(value, dict):
+                continue
+            if str(key).startswith(SECTION_FUNCS):
+                picked = [str(s) for s in value.get("entities") or [] if s]
+            elif str(key).startswith(SECTION_SCENES):
+                scenes = [str(s) for s in value.get("scenes") or [] if s]
+        if picked is None:
+            raw = user_input.get("entities")
+            picked = (
+                [str(s) for s in raw if s]
+                if isinstance(raw, list)
+                else [s for s in self._last_entities if s]
+            )
+        if scenes is None:
+            raw = user_input.get("scenes")
+            scenes = (
+                [str(s) for s in raw if s]
+                if isinstance(raw, list)
+                else [s for s in self._last_scenes if s]
+            )
+        return picked, scenes
 
     def _counts(
         self,
@@ -363,7 +455,9 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
             hint = f"已清除「{names}」：现为 {n_e} 个功能、{n_s} 个场景。"
         elif self._bulk:
-            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景，确认后点提交即可。"
+            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景。"
+        else:
+            hint = f"当前已选 {n_e} 个功能、{n_s} 个场景。"
         return {
             "host": self._info.host,
             "oid": self._info.oid,
@@ -397,31 +491,45 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     value=func.sid, label=f"[{PLATFORM_TITLES.get(plat, plat)}] {entity_label(func)}"
                 )
             )
-        schema: dict[Any, Any] = {
-            vol.Optional(QUICK): selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=list(QUICK_OPTIONS), mode=selector.SelectSelectorMode.DROPDOWN
-                )
-            )
-        }
+        schema: dict[Any, Any] = {}
         if options:
             default = [] if "entities" in self._clearing else [
                 o["value"] for o in options
                 if "entities" in self._bulk or o["value"] in self._last_entities
             ]
-            schema[vol.Optional("entities", default=default)] = selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
-                )
+            schema[vol.Required(SECTION_FUNCS)] = section(
+                vol.Schema(
+                    {
+                        vol.Optional("entities", default=default): selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=options,
+                                multiple=True,
+                                mode=selector.SelectSelectorMode.DROPDOWN,
+                            )
+                        )
+                    }
+                ),
+                SectionConfig(collapsed=len(default) > COLLAPSE_AT),
             )
         if scene_options:
             default_scenes = [] if "scenes" in self._clearing else [
                 o["value"] for o in scene_options
                 if "scenes" in self._bulk or o["value"] in self._last_scenes
             ]
-            schema[vol.Optional("scenes", default=default_scenes)] = selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=scene_options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
+            schema[vol.Required(SECTION_SCENES)] = (
+                section(
+                    vol.Schema(
+                        {
+                            vol.Optional("scenes", default=default_scenes): selector.SelectSelector(
+                                selector.SelectSelectorConfig(
+                                    options=scene_options,
+                                    multiple=True,
+                                    mode=selector.SelectSelectorMode.DROPDOWN,
+                                )
+                            )
+                        }
+                    ),
+                    SectionConfig(collapsed=len(default_scenes) > COLLAPSE_AT),
                 )
             )
         return vol.Schema(schema)
@@ -574,39 +682,13 @@ class HdlLinkOptionsFlow(OptionsFlow):
         placeholders = self._placeholders(data, supported, scene_options, existing, new_count)
 
         if user_input is not None:
-            quick = str(user_input.get(QUICK) or "")
-            if quick in QUICK_PLAN:
-                bulk, clearing = QUICK_PLAN[quick]
-                self._bulk = set(bulk)
-                self._clearing = set(clearing)
-                self._action = quick
-                all_entities = [f.sid for f in supported]
-                all_scenes = [str(o["value"]) for o in scene_options]
-                if "entities" in self._clearing:
-                    self._last_entities = []
-                elif "entities" in self._bulk:
-                    self._last_entities = all_entities
-                if "scenes" in self._clearing:
-                    self._last_scenes = []
-                elif "scenes" in self._bulk:
-                    self._last_scenes = all_scenes
-                return self.async_show_form(
-                    step_id="rescan",
-                    data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
-                    description_placeholders=self._placeholders(
-                        data, supported, scene_options, existing, new_count
-                    ),
-                )
-            picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
-            scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
+            picked, scenes = self._read_selection(user_input)
             if not picked and not scenes and not self._clearing:
                 return self.async_show_form(
                     step_id="rescan",
                     data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
                     errors={"base": "no_selection"},
-                    description_placeholders=self._placeholders(
-                        data, supported, scene_options, existing, new_count
-                    ),
+                    description_placeholders=placeholders,
                 )
             entities = build_entities(self._functions, picked)
             new_data = {
@@ -626,10 +708,108 @@ class HdlLinkOptionsFlow(OptionsFlow):
         if not supported and not scene_options:
             return self.async_abort(reason="no_functions")
 
+        return self.async_show_menu(
+            step_id="rescan",
+            menu_options=list(MENU_OPTIONS),
+            description_placeholders=placeholders,
+        )
+
+    # ------------------------------------------------------ 菜单里的批量动作
+    async def async_step_bulk_pick(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return await self._async_show_rescan_form()
+
+    async def async_step_bulk_all_entities(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_ALL_ENTITIES)
+        return await self._async_show_rescan_form()
+
+    async def async_step_bulk_all_scenes(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_ALL_SCENES)
+        return await self._async_show_rescan_form()
+
+    async def async_step_bulk_all_both(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_ALL_BOTH)
+        return await self._async_show_rescan_form()
+
+    async def async_step_bulk_clear_entities(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_CLEAR_ENTITIES)
+        return await self._async_show_rescan_form()
+
+    async def async_step_bulk_clear_scenes(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_CLEAR_SCENES)
+        return await self._async_show_rescan_form()
+
+    async def async_step_bulk_clear_all(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        self._apply_quick(QUICK_CLEAR_ALL)
+        return await self._async_show_rescan_form()
+
+    def _apply_quick(self, action: str) -> None:
+        bulk, clearing = QUICK_PLAN[action]
+        self._bulk = set(bulk)
+        self._clearing = set(clearing)
+        self._action = action
+        if "entities" in self._clearing:
+            self._last_entities = []
+        elif "entities" in self._bulk:
+            self._last_entities = [f.sid for f in self._functions if platform_of_function(f)]
+        if "scenes" in self._clearing:
+            self._last_scenes = []
+        elif "scenes" in self._bulk:
+            self._last_scenes = [str(o["value"]) for o in self._scene_options()]
+
+    def _read_selection(self, user_input: dict[str, Any]) -> tuple[list[str], list[str]]:
+        picked: list[str] | None = None
+        scenes: list[str] | None = None
+        for key, value in user_input.items():
+            if not isinstance(value, dict):
+                continue
+            if str(key).startswith(SECTION_FUNCS):
+                picked = [str(s) for s in value.get("entities") or [] if s]
+            elif str(key).startswith(SECTION_SCENES):
+                scenes = [str(s) for s in value.get("scenes") or [] if s]
+        if picked is None:
+            raw = user_input.get("entities")
+            picked = (
+                [str(s) for s in raw if s]
+                if isinstance(raw, list)
+                else [s for s in self._last_entities if s]
+            )
+        if scenes is None:
+            raw = user_input.get("scenes")
+            scenes = (
+                [str(s) for s in raw if s]
+                if isinstance(raw, list)
+                else [s for s in self._last_scenes if s]
+            )
+        return picked, scenes
+
+    async def _async_show_rescan_form(self) -> ConfigFlowResult:
+        entry = self.config_entry
+        data = self._merged()
+        supported = [f for f in self._functions if platform_of_function(f)]
+        scene_options = self._scene_options()
+        existing = {str(i.get("sid")) for i in entry.data.get(CONF_ENTITIES, []) if i.get("sid")}
+        existing_scenes = {str(s.get("sid")) for s in entry.data.get(CONF_SCENES, []) if s.get("sid")}
+        new_count = len([f for f in supported if f.sid not in existing]) + len(
+            [s for s in scene_options if s["value"] not in existing_scenes]
+        )
         return self.async_show_form(
             step_id="rescan",
             data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
-            description_placeholders=placeholders,
+            description_placeholders=self._placeholders(
+                data, supported, scene_options, existing, new_count
+            ),
         )
 
     def _counts(
@@ -666,7 +846,9 @@ class HdlLinkOptionsFlow(OptionsFlow):
             names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
             hint = f"已清除「{names}」：保存后剩 {n_e} 个功能、{n_s} 个场景。"
         elif self._bulk:
-            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景，确认后点提交保存。"
+            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景。"
+        else:
+            hint = f"当前已选 {n_e} 个功能、{n_s} 个场景。"
         return {
             "host": str(data.get(CONF_HOST, "")),
             "total": str(len(supported)),
@@ -711,35 +893,45 @@ class HdlLinkOptionsFlow(OptionsFlow):
             )
             for item in scene_options
         ]
-        schema: dict[Any, Any] = {
-            vol.Optional(QUICK): selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=list(QUICK_OPTIONS), mode=selector.SelectSelectorMode.DROPDOWN
-                )
-            )
-        }
+        schema: dict[Any, Any] = {}
         if options:
             default = [] if "entities" in self._clearing else [
                 o["value"] for o in options
                 if "entities" in self._bulk or o["value"] in self._last_entities
             ]
-            schema[vol.Optional("entities", default=default)] = (
-                selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
-                    )
-                )
+            schema[vol.Required(SECTION_FUNCS)] = section(
+                vol.Schema(
+                    {
+                        vol.Optional("entities", default=default): selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=options,
+                                multiple=True,
+                                mode=selector.SelectSelectorMode.DROPDOWN,
+                            )
+                        )
+                    }
+                ),
+                SectionConfig(collapsed=len(default) > COLLAPSE_AT),
             )
         if scene_items:
             default_scenes = [] if "scenes" in self._clearing else [
                 s["value"] for s in scene_items
                 if "scenes" in self._bulk or s["value"] in self._last_scenes
             ]
-            schema[vol.Optional("scenes", default=default_scenes)] = (
-                selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=scene_items, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
-                    )
+            schema[vol.Required(SECTION_SCENES)] = (
+                section(
+                    vol.Schema(
+                        {
+                            vol.Optional("scenes", default=default_scenes): selector.SelectSelector(
+                                selector.SelectSelectorConfig(
+                                    options=scene_items,
+                                    multiple=True,
+                                    mode=selector.SelectSelectorMode.DROPDOWN,
+                                )
+                            )
+                        }
+                    ),
+                    SectionConfig(collapsed=len(default_scenes) > COLLAPSE_AT),
                 )
             )
         return vol.Schema(schema)

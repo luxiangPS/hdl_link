@@ -19,10 +19,28 @@
       "entities": {
         "title": "Select functions and scenes",
         "description": "Gateway {host} ({oid}) exposes {total} functions: {supported} supported, {unsupported} with an unsupported type; plus {scene_count} scene(s).\n{hint}",
-        "data": {
-          "quick": "Quick action",
-          "entities": "Functions",
-          "scenes": "Scenes"
+        "menu_options": {
+          "bulk_all_entities": "Select all functions",
+          "bulk_all_scenes": "Select all scenes",
+          "bulk_all_both": "Select all functions and scenes",
+          "bulk_clear_entities": "Clear selected functions",
+          "bulk_clear_scenes": "Clear selected scenes",
+          "bulk_clear_all": "Clear all selections",
+          "bulk_pick": "Pick one by one"
+        },
+        "sections": {
+          "功能": {
+            "name": "Functions",
+            "data": {
+              "entities": "Selected functions"
+            }
+          },
+          "场景": {
+            "name": "Scenes",
+            "data": {
+              "scenes": "Selected scenes"
+            }
+          }
         }
       },
       "secret": {
@@ -76,10 +94,28 @@
       "rescan": {
         "title": "Sync new functions and scenes",
         "description": "Re-read the list from gateway {host}: {existing} function(s) currently added, {total} available, {scenes} scene(s), {new} new item(s).\nWhat you leave checked is kept, unchecked items are removed. The integration reloads after saving.\n{hint}",
-        "data": {
-          "quick": "Quick action",
-          "entities": "Functions",
-          "scenes": "Scenes"
+        "menu_options": {
+          "bulk_all_entities": "Select all functions",
+          "bulk_all_scenes": "Select all scenes",
+          "bulk_all_both": "Select all functions and scenes",
+          "bulk_clear_entities": "Clear selected functions",
+          "bulk_clear_scenes": "Clear selected scenes",
+          "bulk_clear_all": "Clear all selections",
+          "bulk_pick": "Pick one by one"
+        },
+        "sections": {
+          "功能": {
+            "name": "Functions",
+            "data": {
+              "entities": "Selected functions"
+            }
+          },
+          "场景": {
+            "name": "Scenes",
+            "data": {
+              "scenes": "Selected scenes"
+            }
+          }
         }
       },
       "basic": {

@@ -19,10 +19,28 @@
       "entities": {
         "title": "选择要接入的功能与场景",
         "description": "网关 {host}（{oid}）共 {total} 个功能，其中 {supported} 个可直接接入，{unsupported} 个类型暂不支持；另有 {scene_count} 个场景。\n{hint}",
-        "data": {
-          "quick": "快捷操作",
-          "entities": "功能",
-          "scenes": "场景"
+        "menu_options": {
+          "bulk_all_entities": "全选功能",
+          "bulk_all_scenes": "全选场景",
+          "bulk_all_both": "全选功能与场景",
+          "bulk_clear_entities": "清除已选功能",
+          "bulk_clear_scenes": "清除已选场景",
+          "bulk_clear_all": "全部清除已选",
+          "bulk_pick": "手动逐个挑选"
+        },
+        "sections": {
+          "功能": {
+            "name": "功能",
+            "data": {
+              "entities": "勾选的功能"
+            }
+          },
+          "场景": {
+            "name": "场景",
+            "data": {
+              "scenes": "勾选的场景"
+            }
+          }
         }
       },
       "secret": {
@@ -76,10 +94,28 @@
       "rescan": {
         "title": "同步新功能与场景",
         "description": "重新读取网关 {host} 的清单：现有 {existing} 个已接入功能，本次发现 {total} 个可用功能、{scenes} 个场景，其中新增 {new} 项。\n勾选项即最终保留的功能与场景，取消勾选会移除对应实体；保存后集成自动重载。\n{hint}",
-        "data": {
-          "quick": "快捷操作",
-          "entities": "功能",
-          "scenes": "场景"
+        "menu_options": {
+          "bulk_all_entities": "全选功能",
+          "bulk_all_scenes": "全选场景",
+          "bulk_all_both": "全选功能与场景",
+          "bulk_clear_entities": "清除已选功能",
+          "bulk_clear_scenes": "清除已选场景",
+          "bulk_clear_all": "全部清除已选",
+          "bulk_pick": "手动逐个挑选"
+        },
+        "sections": {
+          "功能": {
+            "name": "功能",
+            "data": {
+              "entities": "勾选的功能"
+            }
+          },
+          "场景": {
+            "name": "场景",
+            "data": {
+              "scenes": "勾选的场景"
+            }
+          }
         }
       },
       "basic": {
