@@ -18,7 +18,7 @@
       },
       "entities": {
         "title": "Select functions and scenes",
-        "description": "Gateway {host} ({oid}) exposes {total} functions: {supported} supported, {unsupported} with an unsupported type; plus {scene_count} scene(s).\nWhat you select becomes HA entities and scene buttons. Areas, names and icons apply directly to those functions and scenes — there is no device layer.\nBoth dropdowns are searchable; each pick lands in the list below right away.\nFor bulk work, set \"Quick action\" to select all or clear all, then submit — the list below flips to fully selected or fully empty, and what you see is what gets added. Submit once more to confirm.\n{hint}",
+        "description": "Gateway {host} ({oid}) exposes {total} functions: {supported} supported, {unsupported} with an unsupported type; plus {scene_count} scene(s).\n{hint}",
         "data": {
           "quick": "Quick action",
           "entities": "Functions",
@@ -75,7 +75,7 @@
       },
       "rescan": {
         "title": "Sync new functions and scenes",
-        "description": "Re-read the list from gateway {host}: {existing} function(s) currently added, {total} available, {scenes} scene(s), {new} new item(s).\nWhat you leave checked is kept, unchecked items are removed. The integration reloads after saving.\nBoth dropdowns are searchable. For bulk work, set \"Quick action\" to select all or clear all, then submit — the list below flips to fully selected or fully empty; submit once more to save.\n{hint}",
+        "description": "Re-read the list from gateway {host}: {existing} function(s) currently added, {total} available, {scenes} scene(s), {new} new item(s).\nWhat you leave checked is kept, unchecked items are removed. The integration reloads after saving.\n{hint}",
         "data": {
           "quick": "Quick action",
           "entities": "Functions",

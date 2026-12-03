@@ -47,22 +47,33 @@ LOGGER = logging.getLogger(__name__)
 
 MANUAL_HOST = "__manual__"
 
-# 勾选页的「快捷操作」：选全选后重绘表单（列表变为全部已选），由用户再点提交确认。
-# HA 的配置表单没有真实按钮，这是最接近「点一下全选、再点提交」的做法。
+# 勾选页的「快捷操作」：选中某个动作后重绘表单（下方列表变全选 / 变空），再由用户点提交。
+# HA 的配置表单没有真实按钮，这是最接近「点一下全选或清空、再点提交」的做法。
 QUICK = "quick"
-QUICK_KEEP = "保持勾选并提交"
 QUICK_ALL_ENTITIES = "全选功能"
 QUICK_ALL_SCENES = "全选场景"
 QUICK_ALL_BOTH = "全选功能与场景"
-QUICK_CLEAR = "全部清除"
+QUICK_CLEAR_ENTITIES = "清除已选功能"
+QUICK_CLEAR_SCENES = "清除已选场景"
+QUICK_CLEAR_ALL = "全部清除已选"
 QUICK_OPTIONS = (
-    QUICK_KEEP,
     QUICK_ALL_ENTITIES,
     QUICK_ALL_SCENES,
     QUICK_ALL_BOTH,
-    QUICK_CLEAR,
+    QUICK_CLEAR_ENTITIES,
+    QUICK_CLEAR_SCENES,
+    QUICK_CLEAR_ALL,
 )
-BULK_ACTIONS = frozenset(QUICK_OPTIONS[1:])
+# 动作 → (要全选的字段, 要清空的字段)
+QUICK_PLAN: dict[str, tuple[set[str], set[str]]] = {
+    QUICK_ALL_ENTITIES: ({"entities"}, set()),
+    QUICK_ALL_SCENES: ({"scenes"}, set()),
+    QUICK_ALL_BOTH: ({"entities", "scenes"}, set()),
+    QUICK_CLEAR_ENTITIES: (set(), {"entities"}),
+    QUICK_CLEAR_SCENES: (set(), {"scenes"}),
+    QUICK_CLEAR_ALL: (set(), {"entities", "scenes"}),
+}
+FIELD_TITLES = {"entities": "功能", "scenes": "场景"}
 
 
 def platform_of(spk: str) -> str:
@@ -140,7 +151,10 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._selected: list[str] = []
         self._scene_sids: list[str] = []
         self._bulk: set[str] = set()
-        self._clearing = False
+        self._clearing: set[str] = set()
+        # 上一轮的勾选结果：批量动作只影响它涉及的字段，另一个字段原样保留
+        self._last_entities: list[str] = []
+        self._last_scenes: list[str] = []
         self._local_secret: str = ""
         self._found: list[GatewayInfo] | None = None
 
@@ -278,17 +292,21 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             quick = str(user_input.get(QUICK) or "")
-            if quick in BULK_ACTIONS:
-                # 「全选 / 全部清除」不是最终提交：记下动作，重绘表单让下方勾选跟着变
-                if quick == QUICK_CLEAR:
-                    self._bulk.clear()
-                    self._clearing = True
-                else:
-                    self._clearing = False
-                    if "功能" in quick:
-                        self._bulk.add("entities")
-                    if "场景" in quick:
-                        self._bulk.add("scenes")
+            if quick in QUICK_PLAN:
+                # 「全选 / 清除」不是最终提交：记下动作，重绘表单让下方勾选跟着变
+                bulk, clearing = QUICK_PLAN[quick]
+                self._bulk = set(bulk)
+                self._clearing = set(clearing)
+                all_entities = [f.sid for f in supported]
+                all_scenes = [str(o["value"]) for o in scene_options]
+                if "entities" in self._clearing:
+                    self._last_entities = []
+                elif "entities" in self._bulk:
+                    self._last_entities = all_entities
+                if "scenes" in self._clearing:
+                    self._last_scenes = []
+                elif "scenes" in self._bulk:
+                    self._last_scenes = all_scenes
             else:
                 picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
                 scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
@@ -317,7 +335,8 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         assert self._info is not None
         hint = ""
         if self._clearing:
-            hint = "已全部清除下方勾选，可重新挑选后提交。"
+            names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
+            hint = f"已清除「{names}」的勾选，可重新挑选后提交。"
         elif self._bulk:
             parts = []
             if "entities" in self._bulk:
@@ -359,23 +378,27 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             )
         schema: dict[Any, Any] = {
-            vol.Optional(QUICK, default=QUICK_KEEP): selector.SelectSelector(
+            vol.Optional(QUICK): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=list(QUICK_OPTIONS), mode=selector.SelectSelectorMode.DROPDOWN
                 )
             )
         }
         if options:
-            default = [o["value"] for o in options] if "entities" in self._bulk else []
+            default = [] if "entities" in self._clearing else [
+                o["value"] for o in options
+                if "entities" in self._bulk or o["value"] in self._last_entities
+            ]
             schema[vol.Optional("entities", default=default)] = selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
                 )
             )
         if scene_options:
-            default_scenes = (
-                [o["value"] for o in scene_options] if "scenes" in self._bulk else []
-            )
+            default_scenes = [] if "scenes" in self._clearing else [
+                o["value"] for o in scene_options
+                if "scenes" in self._bulk or o["value"] in self._last_scenes
+            ]
             schema[vol.Optional("scenes", default=default_scenes)] = selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=scene_options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
@@ -478,7 +501,10 @@ class HdlLinkOptionsFlow(OptionsFlow):
         self._info: GatewayInfo | None = None
         self._loaded = False
         self._bulk: set[str] = set()
-        self._clearing = False
+        self._clearing: set[str] = set()
+        self._last_entities: list[str] = []
+        self._last_scenes: list[str] = []
+        self._initialized = False
 
     def _merged(self) -> dict[str, Any]:
         return {**self.config_entry.data, **self.config_entry.options}
@@ -519,21 +545,29 @@ class HdlLinkOptionsFlow(OptionsFlow):
         new_count = len([f for f in supported if f.sid not in existing]) + len(
             [s for s in scene_options if s["value"] not in existing_scenes]
         )
+        if not self._initialized:
+            self._last_entities = sorted(existing)
+            self._last_scenes = sorted(existing_scenes)
+            self._initialized = True
 
         placeholders = self._placeholders(data, supported, scene_options, existing, new_count)
 
         if user_input is not None:
             quick = str(user_input.get(QUICK) or "")
-            if quick in BULK_ACTIONS:
-                if quick == QUICK_CLEAR:
-                    self._bulk.clear()
-                    self._clearing = True
-                else:
-                    self._clearing = False
-                    if "功能" in quick:
-                        self._bulk.add("entities")
-                    if "场景" in quick:
-                        self._bulk.add("scenes")
+            if quick in QUICK_PLAN:
+                bulk, clearing = QUICK_PLAN[quick]
+                self._bulk = set(bulk)
+                self._clearing = set(clearing)
+                all_entities = [f.sid for f in supported]
+                all_scenes = [str(o["value"]) for o in scene_options]
+                if "entities" in self._clearing:
+                    self._last_entities = []
+                elif "entities" in self._bulk:
+                    self._last_entities = all_entities
+                if "scenes" in self._clearing:
+                    self._last_scenes = []
+                elif "scenes" in self._bulk:
+                    self._last_scenes = all_scenes
                 return self.async_show_form(
                     step_id="rescan",
                     data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
@@ -586,7 +620,8 @@ class HdlLinkOptionsFlow(OptionsFlow):
     ) -> dict[str, str]:
         hint = ""
         if self._clearing:
-            hint = "已全部清除下方勾选：此时提交会移除这台网关的全部实体与场景。"
+            names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
+            hint = f"已清除「{names}」的勾选：这样保存会移除对应的实体与场景。"
         elif self._bulk:
             parts = []
             if "entities" in self._bulk:
@@ -639,16 +674,16 @@ class HdlLinkOptionsFlow(OptionsFlow):
             for item in scene_options
         ]
         schema: dict[Any, Any] = {
-            vol.Optional(QUICK, default=QUICK_KEEP): selector.SelectSelector(
+            vol.Optional(QUICK): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=list(QUICK_OPTIONS), mode=selector.SelectSelectorMode.DROPDOWN
                 )
             )
         }
         if options:
-            default = [] if self._clearing else [
+            default = [] if "entities" in self._clearing else [
                 o["value"] for o in options
-                if "entities" in self._bulk or o["value"] in existing
+                if "entities" in self._bulk or o["value"] in self._last_entities
             ]
             schema[vol.Optional("entities", default=default)] = (
                 selector.SelectSelector(
@@ -658,9 +693,9 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 )
             )
         if scene_items:
-            default_scenes = [] if self._clearing else [
+            default_scenes = [] if "scenes" in self._clearing else [
                 s["value"] for s in scene_items
-                if "scenes" in self._bulk or s["value"] in existing_scenes
+                if "scenes" in self._bulk or s["value"] in self._last_scenes
             ]
             schema[vol.Optional("scenes", default=default_scenes)] = (
                 selector.SelectSelector(
