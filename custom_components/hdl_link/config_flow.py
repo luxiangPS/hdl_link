@@ -465,6 +465,10 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             "supported": str(len(supported)),
             "unsupported": str(len(self._functions) - len(supported)),
             "scene_count": str(len(scene_options)),
+            "e_chosen": str(n_e),
+            "e_total": str(len(supported)),
+            "s_chosen": str(n_s),
+            "s_total": str(len(scene_options)),
             "hint": hint,
         }
 
@@ -855,6 +859,10 @@ class HdlLinkOptionsFlow(OptionsFlow):
             "scenes": str(len(scene_options)),
             "existing": str(len(existing)),
             "new": str(new_count),
+            "e_chosen": str(n_e),
+            "e_total": str(len(supported)),
+            "s_chosen": str(n_s),
+            "s_total": str(len(scene_options)),
             "hint": hint,
         }
 

@@ -30,13 +30,13 @@
         },
         "sections": {
           "功能": {
-            "name": "功能",
+            "name": "功能（已选 {e_chosen}/{e_total}）",
             "data": {
               "entities": "勾选的功能"
             }
           },
           "场景": {
-            "name": "场景",
+            "name": "场景（已选 {s_chosen}/{s_total}）",
             "data": {
               "scenes": "勾选的场景"
             }
@@ -105,13 +105,13 @@
         },
         "sections": {
           "功能": {
-            "name": "功能",
+            "name": "功能（已选 {e_chosen}/{e_total}）",
             "data": {
               "entities": "勾选的功能"
             }
           },
           "场景": {
-            "name": "场景",
+            "name": "场景（已选 {s_chosen}/{s_total}）",
             "data": {
               "scenes": "勾选的场景"
             }
