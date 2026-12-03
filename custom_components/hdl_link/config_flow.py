@@ -152,6 +152,8 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._scene_sids: list[str] = []
         self._bulk: set[str] = set()
         self._clearing: set[str] = set()
+        # 上一次执行的快捷操作（用于在提示里回显，避免用户以为没反应）
+        self._action: str = ""
         # 上一轮的勾选结果：批量动作只影响它涉及的字段，另一个字段原样保留
         self._last_entities: list[str] = []
         self._last_scenes: list[str] = []
@@ -297,6 +299,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 bulk, clearing = QUICK_PLAN[quick]
                 self._bulk = set(bulk)
                 self._clearing = set(clearing)
+                self._action = quick
                 all_entities = [f.sid for f in supported]
                 all_scenes = [str(o["value"]) for o in scene_options]
                 if "entities" in self._clearing:
@@ -327,6 +330,27 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders=self._placeholders(supported, scene_options),
         )
 
+    def _counts(
+        self,
+        supported: list[FunctionInfo],
+        scene_options: list[selector.SelectOptionDict],
+    ) -> tuple[int, int]:
+        """按当前批量/清除状态算出下方列表实际已选的数量。"""
+        if "entities" in self._clearing:
+            n_e = 0
+        elif "entities" in self._bulk:
+            n_e = len([o for o in supported if platform_of_function(o)])
+        else:
+            sids = {str(f.sid) for f in supported if platform_of_function(f)}
+            n_e = len(sids & {str(s) for s in self._last_entities})
+        if "scenes" in self._clearing:
+            n_s = 0
+        elif "scenes" in self._bulk:
+            n_s = len(scene_options)
+        else:
+            n_s = len({str(o["value"]) for o in scene_options} & {str(s) for s in self._last_scenes})
+        return n_e, n_s
+
     def _placeholders(
         self,
         supported: list[FunctionInfo],
@@ -334,16 +358,12 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, str]:
         assert self._info is not None
         hint = ""
+        n_e, n_s = self._counts(supported, scene_options)
         if self._clearing:
             names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
-            hint = f"已清除「{names}」的勾选，可重新挑选后提交。"
+            hint = f"已清除「{names}」：现为 {n_e} 个功能、{n_s} 个场景。"
         elif self._bulk:
-            parts = []
-            if "entities" in self._bulk:
-                parts.append(f"{len(supported)} 个功能")
-            if "scenes" in self._bulk:
-                parts.append(f"{len(scene_options)} 个场景")
-            hint = f"已全部选中（{'、'.join(parts)}），确认后点提交即可。"
+            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景，确认后点提交即可。"
         return {
             "host": self._info.host,
             "oid": self._info.oid,
@@ -502,6 +522,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         self._loaded = False
         self._bulk: set[str] = set()
         self._clearing: set[str] = set()
+        self._action: str = ""
         self._last_entities: list[str] = []
         self._last_scenes: list[str] = []
         self._initialized = False
@@ -558,6 +579,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 bulk, clearing = QUICK_PLAN[quick]
                 self._bulk = set(bulk)
                 self._clearing = set(clearing)
+                self._action = quick
                 all_entities = [f.sid for f in supported]
                 all_scenes = [str(o["value"]) for o in scene_options]
                 if "entities" in self._clearing:
@@ -610,6 +632,26 @@ class HdlLinkOptionsFlow(OptionsFlow):
             description_placeholders=placeholders,
         )
 
+    def _counts(
+        self,
+        supported: list[FunctionInfo],
+        scene_options: list[selector.SelectOptionDict],
+    ) -> tuple[int, int]:
+        if "entities" in self._clearing:
+            n_e = 0
+        elif "entities" in self._bulk:
+            n_e = len([o for o in supported if platform_of_function(o)])
+        else:
+            sids = {str(f.sid) for f in supported if platform_of_function(f)}
+            n_e = len(sids & {str(s) for s in self._last_entities})
+        if "scenes" in self._clearing:
+            n_s = 0
+        elif "scenes" in self._bulk:
+            n_s = len(scene_options)
+        else:
+            n_s = len({str(o["value"]) for o in scene_options} & {str(s) for s in self._last_scenes})
+        return n_e, n_s
+
     def _placeholders(
         self,
         data: dict[str, Any],
@@ -619,16 +661,12 @@ class HdlLinkOptionsFlow(OptionsFlow):
         new_count: int,
     ) -> dict[str, str]:
         hint = ""
+        n_e, n_s = self._counts(supported, scene_options)
         if self._clearing:
             names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
-            hint = f"已清除「{names}」的勾选：这样保存会移除对应的实体与场景。"
+            hint = f"已清除「{names}」：保存后剩 {n_e} 个功能、{n_s} 个场景。"
         elif self._bulk:
-            parts = []
-            if "entities" in self._bulk:
-                parts.append(f"{len(supported)} 个功能")
-            if "scenes" in self._bulk:
-                parts.append(f"{len(scene_options)} 个场景")
-            hint = f"已全部选中（{'、'.join(parts)}），确认后点提交即可。"
+            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景，确认后点提交保存。"
         return {
             "host": str(data.get(CONF_HOST, "")),
             "total": str(len(supported)),
