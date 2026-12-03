@@ -47,6 +47,16 @@ LOGGER = logging.getLogger(__name__)
 
 MANUAL_HOST = "__manual__"
 
+# 勾选页的「快捷操作」：选全选后重绘表单（列表变为全部已选），由用户再点提交确认。
+# HA 的配置表单没有真实按钮，这是最接近「点一下全选、再点提交」的做法。
+QUICK = "quick"
+QUICK_KEEP = "保持勾选并提交"
+QUICK_ALL_ENTITIES = "全选功能"
+QUICK_ALL_SCENES = "全选场景"
+QUICK_ALL_BOTH = "全选功能与场景"
+QUICK_OPTIONS = (QUICK_KEEP, QUICK_ALL_ENTITIES, QUICK_ALL_SCENES, QUICK_ALL_BOTH)
+BULK_ACTIONS = frozenset(QUICK_OPTIONS[1:])
+
 
 def platform_of(spk: str) -> str:
     """SPK → HA 平台。未知类型返回空串（不生成实体）。"""
@@ -122,6 +132,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._scenes: list[dict[str, Any]] = []
         self._selected: list[str] = []
         self._scene_sids: list[str] = []
+        self._bulk: set[str] = set()
         self._local_secret: str = ""
         self._found: list[GatewayInfo] | None = None
 
@@ -257,38 +268,57 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             # 网关里暂时没有可选的功能点（纯场景网关 / 设备还没上线）：直接进密钥步骤
             return await self.async_step_secret()
 
-        placeholders = {
-            "host": self._info.host,
-            "oid": self._info.oid,
-            "total": str(len(self._functions)),
-            "supported": str(len(supported)),
-            "unsupported": str(unsupported),
-            "scene_count": str(len(scene_options)),
-        }
-
         if user_input is not None:
-            if user_input.get("add_all"):
-                picked = [f.sid for f in supported]
-                scenes = [str(s["value"]) for s in scene_options]
+            quick = str(user_input.get(QUICK) or "")
+            if quick in BULK_ACTIONS:
+                # 「全选」不是最终提交：记下要全选的字段，重绘表单让列表变成全部已选
+                if "功能" in quick:
+                    self._bulk.add("entities")
+                if "场景" in quick:
+                    self._bulk.add("scenes")
             else:
                 picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
                 scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
-            if not picked and not scenes:
-                return self.async_show_form(
-                    step_id="entities",
-                    data_schema=self._entities_schema(supported, scene_options),
-                    errors={"base": "no_selection"},
-                    description_placeholders=placeholders,
-                )
-            self._selected = picked
-            self._scene_sids = scenes
-            return await self.async_step_secret()
+                if not picked and not scenes:
+                    return self.async_show_form(
+                        step_id="entities",
+                        data_schema=self._entities_schema(supported, scene_options),
+                        errors={"base": "no_selection"},
+                        description_placeholders=self._placeholders(supported, scene_options),
+                    )
+                self._selected = picked
+                self._scene_sids = scenes
+                return await self.async_step_secret()
 
         return self.async_show_form(
             step_id="entities",
             data_schema=self._entities_schema(supported, scene_options),
-            description_placeholders=placeholders,
+            description_placeholders=self._placeholders(supported, scene_options),
         )
+
+    def _placeholders(
+        self,
+        supported: list[FunctionInfo],
+        scene_options: list[selector.SelectOptionDict],
+    ) -> dict[str, str]:
+        assert self._info is not None
+        hint = ""
+        if self._bulk:
+            parts = []
+            if "entities" in self._bulk:
+                parts.append(f"{len(supported)} 个功能")
+            if "scenes" in self._bulk:
+                parts.append(f"{len(scene_options)} 个场景")
+            hint = f"已全部选中（{'、'.join(parts)}），确认后点提交即可。"
+        return {
+            "host": self._info.host,
+            "oid": self._info.oid,
+            "total": str(len(self._functions)),
+            "supported": str(len(supported)),
+            "unsupported": str(len(self._functions) - len(supported)),
+            "scene_count": str(len(scene_options)),
+            "hint": hint,
+        }
 
     def _scene_options(self) -> list[selector.SelectOptionDict]:
         return [
@@ -314,16 +344,24 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             )
         schema: dict[Any, Any] = {
-            vol.Optional("add_all", default=False): selector.BooleanSelector()
+            vol.Optional(QUICK, default=QUICK_KEEP): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=list(QUICK_OPTIONS), mode=selector.SelectSelectorMode.DROPDOWN
+                )
+            )
         }
         if options:
-            schema[vol.Optional("entities", default=[])] = selector.SelectSelector(
+            default = [o["value"] for o in options] if "entities" in self._bulk else []
+            schema[vol.Optional("entities", default=default)] = selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
                 )
             )
         if scene_options:
-            schema[vol.Optional("scenes", default=[])] = selector.SelectSelector(
+            default_scenes = (
+                [o["value"] for o in scene_options] if "scenes" in self._bulk else []
+            )
+            schema[vol.Optional("scenes", default=default_scenes)] = selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=scene_options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
                 )
@@ -424,6 +462,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         self._scenes: list[dict[str, Any]] = []
         self._info: GatewayInfo | None = None
         self._loaded = False
+        self._bulk: set[str] = set()
 
     def _merged(self) -> dict[str, Any]:
         return {**self.config_entry.data, **self.config_entry.options}
@@ -465,27 +504,32 @@ class HdlLinkOptionsFlow(OptionsFlow):
             [s for s in scene_options if s["value"] not in existing_scenes]
         )
 
-        placeholders = {
-            "host": str(data.get(CONF_HOST, "")),
-            "total": str(len(supported)),
-            "scenes": str(len(scene_options)),
-            "existing": str(len(existing)),
-            "new": str(new_count),
-        }
+        placeholders = self._placeholders(data, supported, scene_options, existing, new_count)
 
         if user_input is not None:
-            if user_input.get("add_all"):
-                picked = [f.sid for f in supported]
-                scenes = [str(s["value"]) for s in scene_options]
-            else:
-                picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
-                scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
+            quick = str(user_input.get(QUICK) or "")
+            if quick in BULK_ACTIONS:
+                if "功能" in quick:
+                    self._bulk.add("entities")
+                if "场景" in quick:
+                    self._bulk.add("scenes")
+                return self.async_show_form(
+                    step_id="rescan",
+                    data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
+                    description_placeholders=self._placeholders(
+                        data, supported, scene_options, existing, new_count
+                    ),
+                )
+            picked = [str(sid) for sid in user_input.get("entities") or [] if sid]
+            scenes = [str(sid) for sid in user_input.get("scenes") or [] if sid]
             if not picked and not scenes:
                 return self.async_show_form(
                     step_id="rescan",
                     data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
                     errors={"base": "no_selection"},
-                    description_placeholders=placeholders,
+                    description_placeholders=self._placeholders(
+                        data, supported, scene_options, existing, new_count
+                    ),
                 )
             entities = build_entities(self._functions, picked)
             new_data = {
@@ -511,6 +555,31 @@ class HdlLinkOptionsFlow(OptionsFlow):
             description_placeholders=placeholders,
         )
 
+    def _placeholders(
+        self,
+        data: dict[str, Any],
+        supported: list[FunctionInfo],
+        scene_options: list[selector.SelectOptionDict],
+        existing: set[str],
+        new_count: int,
+    ) -> dict[str, str]:
+        hint = ""
+        if self._bulk:
+            parts = []
+            if "entities" in self._bulk:
+                parts.append(f"{len(supported)} 个功能")
+            if "scenes" in self._bulk:
+                parts.append(f"{len(scene_options)} 个场景")
+            hint = f"已全部选中（{'、'.join(parts)}），确认后点提交即可。"
+        return {
+            "host": str(data.get(CONF_HOST, "")),
+            "total": str(len(supported)),
+            "scenes": str(len(scene_options)),
+            "existing": str(len(existing)),
+            "new": str(new_count),
+            "hint": hint,
+        }
+
     def _scene_options(self) -> list[selector.SelectOptionDict]:
         return [
             selector.SelectOptionDict(
@@ -528,7 +597,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         existing: set[str],
         existing_scenes: set[str],
     ) -> vol.Schema:
-        """默认全选（现有 + 新增），label 上标出「已接入 / 新增」方便核对。"""
+        """默认带上现有勾选，label 上标出「已接入 / 新增」方便核对。"""
         options = []
         for func in sorted(supported, key=lambda f: (platform_of_function(f), f.name)):
             plat = platform_of_function(func)
@@ -547,10 +616,18 @@ class HdlLinkOptionsFlow(OptionsFlow):
             for item in scene_options
         ]
         schema: dict[Any, Any] = {
-            vol.Optional("add_all", default=False): selector.BooleanSelector()
+            vol.Optional(QUICK, default=QUICK_KEEP): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=list(QUICK_OPTIONS), mode=selector.SelectSelectorMode.DROPDOWN
+                )
+            )
         }
         if options:
-            schema[vol.Optional("entities", default=[o["value"] for o in options])] = (
+            default = [
+                o["value"] for o in options
+                if "entities" in self._bulk or o["value"] in existing
+            ]
+            schema[vol.Optional("entities", default=default)] = (
                 selector.SelectSelector(
                     selector.SelectSelectorConfig(
                         options=options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN
@@ -558,7 +635,11 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 )
             )
         if scene_items:
-            schema[vol.Optional("scenes", default=[s["value"] for s in scene_items])] = (
+            default_scenes = [
+                s["value"] for s in scene_items
+                if "scenes" in self._bulk or s["value"] in existing_scenes
+            ]
+            schema[vol.Optional("scenes", default=default_scenes)] = (
                 selector.SelectSelector(
                     selector.SelectSelectorConfig(
                         options=scene_items, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN

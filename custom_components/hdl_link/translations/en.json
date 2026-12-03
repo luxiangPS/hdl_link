@@ -18,11 +18,11 @@
       },
       "entities": {
         "title": "Select functions and scenes",
-        "description": "Gateway {host} ({oid}) exposes {total} functions: {supported} supported, {unsupported} with an unsupported type; plus {scene_count} scene(s).\nWhat you select becomes HA entities and scene buttons. Areas, names and icons apply directly to those functions and scenes — there is no device layer.\nType in the dropdown to filter by name or type; tick \"Add everything\" to take all functions and scenes at once (the selections below are then ignored).",
+        "description": "Gateway {host} ({oid}) exposes {total} functions: {supported} supported, {unsupported} with an unsupported type; plus {scene_count} scene(s).\nWhat you select becomes HA entities and scene buttons. Areas, names and icons apply directly to those functions and scenes — there is no device layer.\nType in the dropdown to search. To take everything at once, set \"Quick action\" to select all and submit; the list then shows every item selected — submit once more to confirm.\n{hint}",
         "data": {
-          "add_all": "Add everything (ignore selections below)",
-          "entities": "Functions (searchable)",
-          "scenes": "Scenes (searchable)"
+          "quick": "Quick action",
+          "entities": "Functions",
+          "scenes": "Scenes"
         }
       },
       "secret": {
@@ -75,11 +75,11 @@
       },
       "rescan": {
         "title": "Sync new functions and scenes",
-        "description": "Re-read the list from gateway {host}: {existing} function(s) currently added, {total} available, {scenes} scene(s), {new} new item(s).\nWhat you leave checked is kept, unchecked items are removed. The integration reloads after saving.\nType in the dropdown to filter; tick \"Add everything\" to take all functions and scenes.",
+        "description": "Re-read the list from gateway {host}: {existing} function(s) currently added, {total} available, {scenes} scene(s), {new} new item(s).\nWhat you leave checked is kept, unchecked items are removed. The integration reloads after saving.\nType in the dropdown to search. To take everything at once, set \"Quick action\" to select all and submit; the list then shows every item selected — submit once more to confirm.\n{hint}",
         "data": {
-          "add_all": "Add everything (ignore selections below)",
-          "entities": "Functions (searchable)",
-          "scenes": "Scenes (searchable)"
+          "quick": "Quick action",
+          "entities": "Functions",
+          "scenes": "Scenes"
         }
       },
       "basic": {
