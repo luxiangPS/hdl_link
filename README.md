@@ -54,7 +54,14 @@ Home Assistant（本集成）  ──▶  HDL 网关  ──▶  Buspro / KNX / 
 
 | 设备类型 | HA 平台 | 说明 |
 |---|---|---|
-| 开关灯 / 调光 / 色温 / RGB(W) | `light` | 开 / 关 / 亮度（色温与颜色见「已知边界」） |
+| 开关灯 `light.switch` | `light` | 开 / 关 |
+| 调光灯 `light.dimming` | `light` | 开 / 关 + 亮度 0-100% |
+| 色温灯 `light.cct` | `light` | 开 / 关 + 亮度 + 色温 2700-6500K |
+| RGB 灯 `light.rgb` | `light` | 开 / 关 + 亮度 + 颜色（写入时自动切彩色通道） |
+| RGBW 灯 `light.rgbw` | `light` | 开 / 关 + 亮度 + RGB + 白光 |
+| RGBCW 灯 `light.rgbcw` | `light` | 开 / 关 + 亮度 + RGB + 冷暖白（色温自动换算冷暖比例） |
+| XY 彩灯 `light.xy` | `light` | 开 / 关 + 亮度 + CIE xy 颜色 |
+| RGBWAF 灯 `light.rgbwaf` | `light` | 按 RGBW 四通道控制 |
 | 插座 / 通用继电器触点 | `switch` | 开 / 关 |
 | 温度 / 湿度 / 照度 / CO₂ / PM2.5 / TVOC | `sensor` | ℃ / % / lx / ppm / µg/m³ |
 | 人体 / 门磁 / 烟感 / 燃气 / 水浸 / 求助 / 干接点 | `binary_sensor` | 报警 / 正常 |
@@ -110,7 +117,7 @@ Home Assistant（本集成）  ──▶  HDL 网关  ──▶  Buspro / KNX / 
 ## 8. 已知边界
 
 - **状态实时性**：网关不保证把每个属性变化都推给第三方应用会话，靠轮询兜底；调小间隔可改善
-- **色温 / 颜色**：色温灯目前按可调光接入（亮度可用，色温下发未验证）
+- **色温 / 颜色**：属性键与取值范围取自网关固件 `linkSpkAttributes.json`（`brightness` 0-100、`cct` 2700-6500、`rgb`/`rgbw`/`rgbcw`/`xy` 为逗号分隔数值串）。颜色串的数值刻度随固件不同（0-1 / 255 / 1000 / 65535），集成会**按读到的刻度原样写回**，不做硬编码假设
 - **进度类数据**：网关的 OTA / 驱动进度上行数据是加密且非结构化，本集成不解析
 - **反向控制**：受网关场景数量上限约束，一条实体占两条场景（详见 docs）
 

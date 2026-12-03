@@ -57,12 +57,17 @@ TOPIC_PROPERTY_UP: Final = "/base/{gw}/thing/property/up"
 # ------------------------------------------------------------------ 类型映射
 # spk -> (平台, 展示名)
 SPK_PLATFORM: Final[dict[str, tuple[str, str]]] = {
-    # 照明
+    # 照明（spk 与属性定义对齐网关固件 linkSpkAttributes.json）
     "light.switch": ("light", "开关灯"),
     "light.dimming": ("light", "调光灯"),
     "light.cct": ("light", "色温灯"),
     "light.rgb": ("light", "RGB 灯"),
     "light.rgbw": ("light", "RGBW 灯"),
+    "light.rgbcw": ("light", "RGBCW 灯"),
+    "light.rgbwaf": ("light", "RGBWAF 灯"),
+    "light.rgbwy": ("light", "RGBWY 灯"),
+    "light.rgbw.jinmao": ("light", "RGBW 灯（金茂）"),
+    "light.xy": ("light", "XY 彩灯"),
     # 开关 / 插座 / 继电器触点
     "panel.socket": ("switch", "插座"),
     "other.common": ("switch", "通用开关"),
@@ -118,8 +123,46 @@ KEY_DELAY: Final = "delay"
 KEY_CURRENT: Final = "current"
 KEY_BRIGHTNESS: Final = "brightness"
 KEY_COLOR_TEMP: Final = "color_temp"
+KEY_CCT: Final = "cct"
+KEY_RGB: Final = "rgb"
+KEY_RGBW: Final = "rgbw"
+KEY_RGBCW: Final = "rgbcw"
+KEY_XY: Final = "xy"
+KEY_COLORFUL: Final = "colorful"
+KEY_FADE_TIME: Final = "fade_time"
 KEY_POSITION: Final = "position"
 KEY_PERCENT: Final = "percent"
+
+# 灯：spk -> HA 的色彩模式集合（字符串，避免 const 依赖 HA 组件）
+# onoff / brightness / color_temp / rgb / rgbw / rgbww / xy
+LIGHT_COLOR_MODES: Final[dict[str, tuple[str, ...]]] = {
+    "light.switch": ("onoff",),
+    "light.dimming": ("brightness",),
+    "light.cct": ("color_temp",),
+    "light.rgb": ("rgb",),
+    "light.rgbw": ("rgbw",),
+    "light.rgbw.jinmao": ("rgbw",),
+    "light.rgbwaf": ("rgbw",),
+    "light.rgbwy": ("rgbw",),
+    "light.rgbcw": ("rgbww",),
+    "light.xy": ("xy",),
+}
+
+# 支持亮度调节的灯（brightness 0-100%）
+LIGHT_BRIGHTNESS_SPKS: Final = (
+    "light.dimming",
+    "light.cct",
+    "light.rgb",
+    "light.rgbw",
+    "light.rgbw.jinmao",
+    "light.rgbwaf",
+    "light.rgbwy",
+    "light.rgbcw",
+    "light.xy",
+)
+
+# 兼容旧名
+LIGHT_DIMMING_SPKS: Final = LIGHT_BRIGHTNESS_SPKS
 
 # 各 spk 的状态键 -> 含义
 SENSOR_KEYS: Final[dict[str, tuple[str, str, str | None]]] = {
@@ -143,7 +186,7 @@ BINARY_SENSOR_KEYS: Final[dict[str, tuple[str, str]]] = {
     "sensor.dryContact": ("contact_status", None),
 }
 
-LIGHT_DIMMING_SPKS: Final = ("light.dimming", "light.cct", "light.rgb", "light.rgbw")
+LIGHT_DIMMING_SPKS: Final = LIGHT_BRIGHTNESS_SPKS
 
 # 系统 / 诊断类集成：它们产出的实体不是用户想接进 HDL 的真实设备
 SYSTEM_INTEGRATIONS: Final[frozenset[str]] = frozenset(

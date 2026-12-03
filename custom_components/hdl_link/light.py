@@ -1,4 +1,11 @@
-"""照明实体：light.switch / dimming / cct / rgb / rgbw。"""
+"""HDL 照明实体：开关 / 调光 / 色温 / RGB / RGBW / RGBCW / XY。
+
+属性定义取自网关固件 linkSpkAttributes.json：
+- 亮度 `brightness` 是 0-100 的百分比整数；
+- 色温 `cct` 是 2700-6500 的开尔文整数；
+- 颜色 `rgb` / `rgbw` / `rgbcw` / `xy` 是逗号分隔的数值串，刻度随固件而定，
+  由 light_codec 解析（读到什么刻度就按什么刻度写回去）。
+"""
 
 from __future__ import annotations
 
@@ -6,6 +13,12 @@ from typing import Any
 
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
+    ATTR_COLOR_TEMP_KELVIN,
+    ATTR_HS_COLOR,
+    ATTR_RGB_COLOR,
+    ATTR_RGBW_COLOR,
+    ATTR_RGBWW_COLOR,
+    ATTR_XY_COLOR,
     ColorMode,
     LightEntity,
 )
@@ -13,11 +26,49 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, KEY_CURRENT, KEY_ON_OFF, LIGHT_DIMMING_SPKS
+from .const import (
+    DOMAIN,
+    KEY_BRIGHTNESS,
+    KEY_CCT,
+    KEY_COLORFUL,
+    KEY_CURRENT,
+    KEY_ON_OFF,
+    KEY_RGB,
+    KEY_RGBCW,
+    KEY_RGBW,
+    KEY_XY,
+    LIGHT_BRIGHTNESS_SPKS,
+    LIGHT_COLOR_MODES,
+)
 from .coordinator import HdlCoordinator
 from .entity import HdlEntity, numeric
+from .light_codec import (
+    COLOR_KEYS,
+    DEFAULT_RGB_FORMAT,
+    DEFAULT_XY_FORMAT,
+    hs_to_rgb,
+    kelvin_to_white_mix,
+    parse_color,
+    format_color,
+    rgb_to_hs,
+    rgb_to_xy,
+    xy_to_rgb,
+)
 
 PARALLEL_UPDATES = 0
+
+CCT_MIN_KELVIN = 2700
+CCT_MAX_KELVIN = 6500
+
+_MODE_MAP: dict[str, ColorMode] = {
+    "onoff": ColorMode.ONOFF,
+    "brightness": ColorMode.BRIGHTNESS,
+    "color_temp": ColorMode.COLOR_TEMP,
+    "rgb": ColorMode.RGB,
+    "rgbw": ColorMode.RGBW,
+    "rgbww": ColorMode.RGBWW,
+    "xy": ColorMode.XY,
+}
 
 
 async def async_setup_entry(
@@ -33,21 +84,25 @@ async def async_setup_entry(
 
 
 class HdlLight(HdlEntity, LightEntity):
-    """HDL 照明：开关灯与可调光灯。"""
+    """HDL 照明：按 spk 暴露对应的色彩模式。"""
 
     _attr_has_entity_name = True
 
     def __init__(self, coordinator: HdlCoordinator, config: dict[str, Any]) -> None:
         super().__init__(coordinator, config, "light")
         self._attr_name = self.func_name
-        self._dimmable = self.spk in LIGHT_DIMMING_SPKS
-        if self._dimmable:
-            self._attr_color_mode = ColorMode.BRIGHTNESS
-            self._attr_supported_color_modes = {ColorMode.BRIGHTNESS}
-        else:
-            self._attr_color_mode = ColorMode.ONOFF
-            self._attr_supported_color_modes = {ColorMode.ONOFF}
+        modes = tuple(
+            _MODE_MAP[name]
+            for name in (LIGHT_COLOR_MODES.get(self.spk) or ("onoff",))
+            if name in _MODE_MAP
+        )
+        self._attr_supported_color_modes = set(modes or (ColorMode.ONOFF,))
+        self._attr_color_mode = (modes or (ColorMode.ONOFF,))[0]
+        self._attr_min_color_temp_kelvin = CCT_MIN_KELVIN
+        self._attr_max_color_temp_kelvin = CCT_MAX_KELVIN
+        self._dimmable = self.spk in LIGHT_BRIGHTNESS_SPKS
 
+    # ------------------------------------------------------------------ 状态
     @property
     def is_on(self) -> bool | None:
         return self.on_state(KEY_ON_OFF)
@@ -56,17 +111,182 @@ class HdlLight(HdlEntity, LightEntity):
     def brightness(self) -> int | None:
         if not self._dimmable:
             return None
-        current = numeric(self.value(KEY_CURRENT))
-        if current is None:
-            return None
-        return max(0, min(255, round(current * 255)))
+        percent = numeric(self.value(KEY_BRIGHTNESS))
+        if percent is None:
+            # 老固件用 0-1 的 current 表示亮度
+            current = numeric(self.value(KEY_CURRENT))
+            if current is None:
+                return None
+            percent = current * 100
+        return max(0, min(255, round(percent * 255 / 100)))
 
+    @property
+    def color_temp_kelvin(self) -> int | None:
+        if ColorMode.COLOR_TEMP not in self._attr_supported_color_modes:
+            return None
+        kelvin = numeric(self.value(KEY_CCT))
+        if kelvin is None or kelvin <= 0:
+            return None
+        return int(kelvin)
+
+    @property
+    def rgb_color(self) -> tuple[int, int, int] | None:
+        if self._attr_color_mode is not ColorMode.RGB:
+            return None
+        unit = self._color_unit()
+        if not unit or len(unit) < 3:
+            return None
+        return tuple(round(value * 255) for value in unit[:3])  # type: ignore[return-value]
+
+    @property
+    def rgbw_color(self) -> tuple[int, int, int, int] | None:
+        if ColorMode.RGBW not in self._attr_supported_color_modes:
+            return None
+        unit = self._color_unit()
+        if not unit:
+            return None
+        if len(unit) >= 4:
+            rgbw = unit[:4]
+        elif len(unit) == 3:
+            rgbw = [*unit, 0.0]
+        else:
+            return None
+        return tuple(round(value * 255) for value in rgbw)  # type: ignore[return-value]
+
+    @property
+    def rgbww_color(self) -> tuple[int, int, int, int, int] | None:
+        if ColorMode.RGBWW not in self._attr_supported_color_modes:
+            return None
+        unit = self._color_unit()
+        if not unit:
+            return None
+        if len(unit) >= 5:
+            values = unit[:5]
+        elif len(unit) == 4:
+            values = [*unit, 0.0]
+        elif len(unit) == 3:
+            values = [*unit, 0.0, 0.0]
+        else:
+            return None
+        return tuple(round(value * 255) for value in values)  # type: ignore[return-value]
+
+    @property
+    def xy_color(self) -> tuple[float, float] | None:
+        if self._attr_color_mode is not ColorMode.XY:
+            return None
+        unit = self._color_unit()
+        if not unit or len(unit) < 2:
+            return None
+        return unit[0], unit[1]
+
+    @property
+    def hs_color(self) -> tuple[float, float] | None:
+        rgb = self.rgb_color
+        if rgb is None:
+            return None
+        return rgb_to_hs(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255)
+
+    def _color_unit(self) -> list[float] | None:
+        """当前颜色属性的 0-1 归一通道值。"""
+        key = COLOR_KEYS.get(self.spk, (None, 0))[0]
+        if not key:
+            return None
+        parsed = parse_color(self.value(key))
+        return parsed[0] if parsed else None
+
+    def _color_format(self):
+        """按上一次读到的原始值决定写入刻度；没读过就用默认。"""
+        key = COLOR_KEYS.get(self.spk, (None, 0))[0]
+        if not key:
+            return None
+        parsed = parse_color(self.value(key))
+        if parsed:
+            return parsed[1]
+        return DEFAULT_XY_FORMAT if self.spk == "light.xy" else DEFAULT_RGB_FORMAT
+
+    # ------------------------------------------------------------------ 控制
     async def async_turn_on(self, **kwargs: Any) -> None:
         attrs: dict[str, str] = {KEY_ON_OFF: "on"}
-        if self._dimmable and ATTR_BRIGHTNESS in kwargs:
-            level = int(kwargs[ATTR_BRIGHTNESS]) / 255.0
-            attrs[KEY_CURRENT] = f"{level:.4f}"
+
+        brightness = kwargs.get(ATTR_BRIGHTNESS)
+        if self._dimmable and brightness is not None:
+            percent = max(0, min(100, round(int(brightness) * 100 / 255)))
+            attrs[KEY_BRIGHTNESS] = str(percent)
+        elif self._dimmable and ATTR_BRIGHTNESS not in kwargs:
+            # 关灯状态下调色，也要把亮度带回去，否则部分固件会停在上次的 0%
+            current = self.brightness
+            if current is not None and current > 0:
+                attrs[KEY_BRIGHTNESS] = str(max(1, min(100, round(current * 100 / 255))))
+
+        attrs.update(self._color_attrs(kwargs))
         await self.async_write(**attrs)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.async_write(**{KEY_ON_OFF: "off"})
+
+    def _color_attrs(self, kwargs: dict[str, Any]) -> dict[str, str]:
+        """把 HA 的颜色参数翻译成 HDL 属性。"""
+        attrs: dict[str, str] = {}
+        fmt = self._color_format()
+        modes = self._attr_supported_color_modes
+
+        if ColorMode.COLOR_TEMP in modes and ATTR_COLOR_TEMP_KELVIN in kwargs:
+            kelvin = int(kwargs[ATTR_COLOR_TEMP_KELVIN])
+            attrs[KEY_CCT] = str(max(CCT_MIN_KELVIN, min(CCT_MAX_KELVIN, kelvin)))
+            return attrs
+
+        if ColorMode.RGBWW in modes:
+            if ATTR_RGBWW_COLOR in kwargs:
+                channels = [value / 255 for value in kwargs[ATTR_RGBWW_COLOR][:5]]
+            elif ATTR_RGB_COLOR in kwargs:
+                channels = [value / 255 for value in kwargs[ATTR_RGB_COLOR][:3]] + [0.0, 0.0]
+            elif ATTR_HS_COLOR in kwargs:
+                channels = list(hs_to_rgb(*kwargs[ATTR_HS_COLOR])) + [0.0, 0.0]
+            elif ATTR_COLOR_TEMP_KELVIN in kwargs:
+                cold, warm = kelvin_to_white_mix(
+                    kwargs[ATTR_COLOR_TEMP_KELVIN], CCT_MIN_KELVIN, CCT_MAX_KELVIN
+                )
+                channels = [0.0, 0.0, 0.0, cold, warm]
+            else:
+                return attrs
+            attrs[KEY_RGBCW] = format_color(channels, fmt)
+            return attrs
+
+        if ColorMode.RGBW in modes:
+            if ATTR_RGBW_COLOR in kwargs:
+                channels = [value / 255 for value in kwargs[ATTR_RGBW_COLOR][:4]]
+            elif ATTR_RGB_COLOR in kwargs:
+                channels = [value / 255 for value in kwargs[ATTR_RGB_COLOR][:3]] + [0.0]
+            elif ATTR_HS_COLOR in kwargs:
+                channels = list(hs_to_rgb(*kwargs[ATTR_HS_COLOR])) + [0.0]
+            else:
+                return attrs
+            attrs[KEY_RGBW] = format_color(channels, fmt)
+            return attrs
+
+        if ColorMode.XY in modes:
+            if ATTR_XY_COLOR in kwargs:
+                x, y = kwargs[ATTR_XY_COLOR][0], kwargs[ATTR_XY_COLOR][1]
+            elif ATTR_RGB_COLOR in kwargs:
+                r, g, b = (value / 255 for value in kwargs[ATTR_RGB_COLOR][:3])
+                x, y = rgb_to_xy(r, g, b)
+            elif ATTR_HS_COLOR in kwargs:
+                x, y = rgb_to_xy(*hs_to_rgb(*kwargs[ATTR_HS_COLOR]))
+            else:
+                return attrs
+            attrs[KEY_XY] = format_color([x, y], fmt or DEFAULT_XY_FORMAT)
+            return attrs
+
+        if ColorMode.RGB in modes:
+            if ATTR_RGB_COLOR in kwargs:
+                channels = [value / 255 for value in kwargs[ATTR_RGB_COLOR][:3]]
+            elif ATTR_HS_COLOR in kwargs:
+                channels = list(hs_to_rgb(*kwargs[ATTR_HS_COLOR]))
+            else:
+                return attrs
+            # RGB 灯要先切到彩色通道，否则设了 rgb 还是白光
+            attrs[KEY_COLORFUL] = "on"
+            attrs[KEY_RGB] = format_color(channels, fmt)
+            return attrs
+
+        return attrs

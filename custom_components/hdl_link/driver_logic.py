@@ -2,7 +2,32 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+_SEPARATORS = re.compile(r"[,;:/\s]+")
+
+
+def _channels(raw: Any, count: int) -> list[float] | None:
+    """颜色串 → 0-1 归一通道值；刻度按峰值推断（0-1 / 255 / 1000 / 65535）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    parts = [part for part in _SEPARATORS.split(text) if part]
+    try:
+        values = [float(part) for part in parts]
+    except ValueError:
+        return None
+    peak = max((abs(value) for value in values), default=0.0)
+    if peak <= 1.0:
+        scale = 1.0
+    elif peak <= 255:
+        scale = 255.0
+    elif peak <= 1000:
+        scale = 1000.0
+    else:
+        scale = 65535.0
+    return [max(0.0, min(1.0, value / scale)) for value in values]
 
 
 def normalize_status(status: Any) -> list[dict[str, str]]:
@@ -113,6 +138,21 @@ def service_calls(info: dict[str, Any], status: list[dict[str, Any]]) -> list[di
                 add("light.turn_on", rgb_color=[r, g, b])
             except ValueError:
                 pass
+
+    if "rgbw" in values and domain == "light":
+        channels = _channels(values["rgbw"], 4)
+        if channels:
+            add("light.turn_on", rgbw_color=[round(v * 255) for v in channels[:4]])
+
+    if "rgbcw" in values and domain == "light":
+        channels = _channels(values["rgbcw"], 5)
+        if channels:
+            add("light.turn_on", rgbww_color=[round(v * 255) for v in channels[:5]])
+
+    if "xy" in values and domain == "light":
+        channels = _channels(values["xy"], 2)
+        if channels:
+            add("light.turn_on", xy_color=[round(channels[0], 4), round(channels[1], 4)])
 
     if "percent" in values and domain == "cover":
         try:
