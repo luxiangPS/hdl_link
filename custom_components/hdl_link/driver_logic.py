@@ -5,6 +5,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+try:  # 包内导入（HA 运行时）
+    from .cover_codec import tilt_from_angle
+except ImportError:  # 单测以顶层模块方式导入
+    from cover_codec import tilt_from_angle
+
 _SEPARATORS = re.compile(r"[,;:/\s]+")
 
 
@@ -198,10 +203,7 @@ def service_calls(info: dict[str, Any], status: list[dict[str, Any]]) -> list[di
             add("fan.turn_on", percentage=pct)
 
     if "angle" in values and domain == "cover":
-        try:
-            tilt = max(0, min(100, int(float(values["angle"]))))
-        except ValueError:
-            tilt = None
+        tilt = tilt_from_angle(values["angle"])
         if tilt is not None:
             add("cover.set_cover_tilt_position", tilt_position=tilt)
 

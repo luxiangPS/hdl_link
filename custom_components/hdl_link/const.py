@@ -86,8 +86,9 @@ SPK_PLATFORM: Final[dict[str, tuple[str, str]]] = {
     "sensor.water": ("binary_sensor", "水浸"),
     "sensor.help": ("binary_sensor", "紧急求助"),
     "sensor.dryContact": ("binary_sensor", "干接点"),
-    # 窗帘
-    "curtain.shades": ("cover", "卷帘/遮阳"),
+    # 窗帘（spk 与属性定义对齐网关固件 linkSpkAttributes.json）
+    "curtain.shades": ("cover", "百叶帘"),
+    "curtain.dream": ("cover", "开合帘（梦幻帘）"),
     "curtain.roller": ("cover", "卷帘"),
     "curtain.trietex": ("cover", "开合帘"),
     "curtain.switch": ("cover", "开关停窗帘"),
@@ -132,6 +133,19 @@ KEY_COLORFUL: Final = "colorful"
 KEY_FADE_TIME: Final = "fade_time"
 KEY_POSITION: Final = "position"
 KEY_PERCENT: Final = "percent"
+KEY_ANGLE: Final = "angle"
+
+# 窗帘：具备位置百分比（percent 0-100）的 spk
+COVER_POSITION_SPKS: Final = (
+    "curtain.shades",
+    "curtain.dream",
+    "curtain.roller",
+    "curtain.trietex",
+)
+# 窗帘：具备叶片角度（angle 0 ~ -360）的 spk
+COVER_TILT_SPKS: Final = ("curtain.shades",)
+# 窗帘：只有开/关/停三态
+COVER_SWITCH_SPKS: Final = ("curtain.switch",)
 
 # 灯：spk -> HA 的色彩模式集合（字符串，避免 const 依赖 HA 组件）
 # onoff / brightness / color_temp / rgb / rgbw / rgbww / xy

@@ -69,6 +69,14 @@ def main():
                                     [{"key": "percent", "value": "35"}])[0]
     check("窗帘位置参数", c["service"] == "cover.set_cover_position" and c["data"]["position"] == 35, c)
 
+    c = driver_bridge.service_calls({"entity_id": "cover.x", "spk": "curtain.shades"},
+                                    [{"key": "angle", "value": "-180"}])[0]
+    check("百叶角度→tilt", c["service"] == "cover.set_cover_tilt_position"
+          and c["data"]["tilt_position"] == 50, c)
+    c = driver_bridge.service_calls({"entity_id": "cover.x", "spk": "curtain.shades"},
+                                    [{"key": "angle", "value": "-360"}])[0]
+    check("角度 -360→tilt 100", c["data"]["tilt_position"] == 100, c)
+
     print("[5] 暖通")
     check("空调开", calls({"entity_id": "climate.a", "spk": "hvac.ac"},
                           [{"key": "on_off", "value": "on"}]) == ["climate.turn_on"])
