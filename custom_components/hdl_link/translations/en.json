@@ -44,10 +44,12 @@
         }
       },
       "secret": {
-        "title": "Local encryption key (optional)",
-        "description": "The gateway pushes property updates as locally encrypted payloads. Enter the 16-character local key supplied by the installer to decode them in real time. Leave it empty to rely on polling only; control and state still work.",
-        "data": {
-          "local_secret": "Local encryption key (16 chars)"
+        "title": "Local secret (optional)",
+        "description": "Pick one way to get the local secret: fetch it with your HDL account, type the 16-character secret, or skip and use polling only.",
+        "menu_options": {
+          "secret_cloud": "Fetch with my HDL account (recommended)",
+          "secret_manual": "Enter the 16-character secret",
+          "secret_skip": "Skip (polling only)"
         }
       },
       "scenes": {
@@ -63,6 +65,28 @@
         "data": {
           "host": "Gateway IP"
         }
+      },
+      "secret_manual": {
+        "title": "Enter the local secret",
+        "description": "Paste the 16-character secret from your installer. Leaving it empty is the same as skipping.",
+        "data": {
+          "local_secret": "Local secret (16 characters)"
+        }
+      },
+      "secret_cloud": {
+        "title": "Fetch the gateway secret with your HDL account",
+        "description": "Sign in to HDL Cloud with your HDL account to look up the local secret of the house this gateway belongs to. Credentials are used for this sign-in only and are never stored.",
+        "data": {
+          "account": "HDL account (phone / email)",
+          "password": "HDL password"
+        }
+      },
+      "secret_house": {
+        "title": "Choose the house",
+        "description": "This account has several houses and the local secret is per house. Pick the one this gateway belongs to.",
+        "data": {
+          "house": "House"
+        }
       }
     },
     "error": {
@@ -71,7 +95,13 @@
       "no_selection": "Select at least one function.",
       "need_host": "Pick a gateway from the list, or fill in the gateway IP / subnet.",
       "invalid_host": "Unrecognized address. Use an IP (e.g. 192.168.1.150) or a subnet (e.g. 192.168.1.0/24).",
-      "wrong_gateway": "A different HDL gateway answered on this address (gateway id mismatch). Enter the new address of the original gateway, or add this gateway as a new hub."
+      "wrong_gateway": "A different HDL gateway answered on this address (gateway id mismatch). Enter the new address of the original gateway, or add this gateway as a new hub.",
+      "cloud_need_credentials": "Enter both the HDL account and password",
+      "cloud_auth_failed": "Wrong HDL account or password",
+      "cloud_unavailable": "Cannot reach HDL Cloud, check the internet connection",
+      "cloud_no_home": "No house found for this account",
+      "cloud_no_secret": "No secret available for this house, enter it manually instead",
+      "cloud_error": "HDL Cloud returned an error, try again later"
     },
     "abort": {
       "already_configured": "This gateway is already configured.",
@@ -86,6 +116,7 @@
         "title": "HDL LINK Options",
         "description": "Gateway {host}, currently {count} function(s). What do you want to change?",
         "menu_options": {
+          "cloud": "Get the device key with an HDL account",
           "rescan": "Sync new functions and scenes",
           "basic": "Polling and local secret",
           "vad": "Driverless reverse control (Studio/panel controls HA)"
@@ -138,13 +169,34 @@
           "vad_oid": "Device oid (16 hex)",
           "vad_entities": "HA entities to expose to HDL"
         }
+      },
+      "cloud": {
+        "title": "Get the device key with an HDL account",
+        "description": "Sign in to HDL Cloud with your HDL account, then the integration looks up the local key of your home and applies it to this entry. The credentials are used for this login only and are not stored.",
+        "data": {
+          "account": "HDL account (phone / e-mail)",
+          "password": "HDL password"
+        }
+      },
+      "cloud_house": {
+        "title": "Choose a home",
+        "description": "This account has several homes. The local key differs per home, so pick the one this gateway belongs to.",
+        "data": {
+          "house": "Home"
+        }
       }
     },
     "error": {
       "vad_mac": "MAC must be 16 hex chars (colons allowed).",
       "vad_oid": "oid must be 16 hex chars.",
       "vad_key": "Provide macKey or Secret.",
-      "vad_entities": "Select at least one entity."
+      "vad_entities": "Select at least one entity.",
+      "cloud_need_credentials": "Enter both the HDL account and the password",
+      "cloud_auth_failed": "Wrong HDL account or password",
+      "cloud_unavailable": "Cannot reach HDL Cloud, check the internet connection",
+      "cloud_no_home": "No home found under this account",
+      "cloud_no_secret": "This home has no usable key, fill it in manually instead",
+      "cloud_error": "HDL Cloud returned an error, try again later"
     }
   }
 }

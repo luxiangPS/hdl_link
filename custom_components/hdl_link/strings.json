@@ -45,9 +45,11 @@
       },
       "secret": {
         "title": "本地加密密钥（可选）",
-        "description": "网关的状态上报为本地加密载荷。填入部署方提供的 16 位本地密钥后，集成可实时解析上报；留空则只按轮询周期取状态，控制与读取不受影响。",
-        "data": {
-          "local_secret": "本地加密密钥（16 位）"
+        "description": "选一种方式拿密钥：用 HDL 账号自动取（推荐）、手动填部署方给的 16 位密钥、或跳过只用轮询。",
+        "menu_options": {
+          "secret_cloud": "用 HDL 账号自动获取（推荐）",
+          "secret_manual": "手动填写 16 位密钥",
+          "secret_skip": "跳过（只用轮询）"
         }
       },
       "scenes": {
@@ -63,6 +65,28 @@
         "data": {
           "host": "网关 IP"
         }
+      },
+      "secret_manual": {
+        "title": "手动填写本地加密密钥",
+        "description": "填入部署方提供的 16 位本地密钥。留空等同跳过，只按轮询周期取状态。",
+        "data": {
+          "local_secret": "本地加密密钥（16 位）"
+        }
+      },
+      "secret_cloud": {
+        "title": "用 HDL 账号获取设备密钥",
+        "description": "输入 HDL 账号与密码，集成登录 HDL 云端后按住宅（房屋）查询本地密钥并自动填入。账号密码只用于本次登录，不会写进配置。",
+        "data": {
+          "account": "HDL 账号（手机号 / 邮箱）",
+          "password": "HDL 账号密码"
+        }
+      },
+      "secret_house": {
+        "title": "选择住宅",
+        "description": "该账号下有多套住宅，本地密钥按住宅区分，请选择这台网关所属的住宅。",
+        "data": {
+          "house": "住宅"
+        }
       }
     },
     "error": {
@@ -71,7 +95,13 @@
       "no_selection": "请至少勾选一个功能。",
       "need_host": "请从列表选择一台网关，或在「网关 IP 或网段」里填写地址。",
       "invalid_host": "填写的地址无法识别，请填 IP（如 192.168.1.150）或网段（如 192.168.1.0/24）。",
-      "wrong_gateway": "这个地址上是另一台 HDL 网关（网关编号不一致）。请填写原网关的新地址，或改用「添加中枢」接入这台新网关。"
+      "wrong_gateway": "这个地址上是另一台 HDL 网关（网关编号不一致）。请填写原网关的新地址，或改用「添加中枢」接入这台新网关。",
+      "cloud_need_credentials": "请填写 HDL 账号与密码",
+      "cloud_auth_failed": "HDL 账号或密码不正确",
+      "cloud_unavailable": "连不上 HDL 云端，请检查外网后重试",
+      "cloud_no_home": "该账号下没有可用住宅",
+      "cloud_no_secret": "该住宅没有可用密钥，可改用手动填写",
+      "cloud_error": "HDL 云端返回错误，请稍后重试"
     },
     "abort": {
       "already_configured": "该网关已经完成接入。",
@@ -86,6 +116,7 @@
         "title": "HDL LINK 选项",
         "description": "网关 {host}，当前接入 {count} 个功能。选择要修改的内容：",
         "menu_options": {
+          "cloud": "用 HDL 账号获取设备密钥",
           "rescan": "同步新功能与场景",
           "basic": "轮询与本地密钥",
           "vad": "无驱动反向控制（Studio / 面板可控 HA）"
@@ -138,13 +169,34 @@
           "vad_oid": "设备 oid（16 位 hex）",
           "vad_entities": "要暴露给 HDL 的 HA 实体"
         }
+      },
+      "cloud": {
+        "title": "用 HDL 账号获取设备密钥",
+        "description": "输入 HDL 账号与密码，登录 HDL 云端后按住宅（房屋）查询本地密钥，取到后写入本条目。账号密码只用于本次登录，不会保存。",
+        "data": {
+          "account": "HDL 账号（手机号 / 邮箱）",
+          "password": "HDL 账号密码"
+        }
+      },
+      "cloud_house": {
+        "title": "选择住宅",
+        "description": "该账号下有多个住宅，本地密钥按住宅区分，请选择这台网关所在的住宅。",
+        "data": {
+          "house": "住宅"
+        }
       }
     },
     "error": {
       "vad_mac": "MAC 需为 16 位十六进制（可带冒号）。",
       "vad_oid": "oid 需为 16 位十六进制。",
       "vad_key": "macKey 与 Secret 至少填一个。",
-      "vad_entities": "请至少勾选一个实体。"
+      "vad_entities": "请至少勾选一个实体。",
+      "cloud_need_credentials": "请填写 HDL 账号与密码",
+      "cloud_auth_failed": "HDL 账号或密码不正确",
+      "cloud_unavailable": "连不上 HDL 云端，请检查外网后重试",
+      "cloud_no_home": "该账号下没有可用住宅",
+      "cloud_no_secret": "该住宅没有可用密钥，可改用手动填写",
+      "cloud_error": "HDL 云端返回错误，请稍后重试"
     }
   }
 }

@@ -40,6 +40,7 @@ from .const import (
     SPK_PLATFORM,
     SPK_PREFIX_PLATFORM,
 )
+from .cloud import HdlCloud, HdlCloudError, async_login_and_houses
 from .discovery import LAST_SCAN, async_scan, expand_hosts
 from .gateway import FunctionInfo, HdlGateway, GatewayInfo
 from .protocol import LinkError
@@ -47,6 +48,23 @@ from .protocol import LinkError
 LOGGER = logging.getLogger(__name__)
 
 MANUAL_HOST = "__manual__"
+
+#: 密钥步骤的三个入口（菜单项 id 必须同时是 async_step_<id> 方法名）
+SECRET_CLOUD = "secret_cloud"
+SECRET_MANUAL = "secret_manual"
+SECRET_SKIP = "secret_skip"
+
+CONF_CLOUD_ACCOUNT = "account"
+CONF_CLOUD_PASSWORD = "password"
+
+#: 云端错误码 → 表单错误键（这几个都会显示成中文提示）
+CLOUD_ERRORS = {
+    "cloud_auth_failed",
+    "cloud_unavailable",
+    "cloud_no_home",
+    "cloud_no_secret",
+    "cloud_error",
+}
 
 # 快捷操作用「菜单」实现：菜单项点击即提交，页面立刻按新勾选刷新，
 # 不需要先选下拉再点一次提交（HA 的表单不会因为改下拉而重绘）。
@@ -177,6 +195,10 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._last_scenes: list[str] = []
         self._local_secret: str = ""
         self._found: list[GatewayInfo] | None = None
+        # HDL 账号取密钥时的临时状态（密码只在内存里，不进 config entry）
+        self._cloud_account: str = ""
+        self._cloud_password: str = ""
+        self._houses: list[dict[str, Any]] = []
 
     # ---------------------------------------------------------------- 第 1 步
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -540,15 +562,134 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
 
     # ---------------------------------------------------------------- 第 3 步
     async def async_step_secret(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """可选的本地加密密钥：填了才解析网关主动上报（实时状态），不填则纯轮询。"""
+        """本地密钥：三条路——HDL 账号自动取、手动填、跳过（纯轮询）。"""
+        return self.async_show_menu(
+            step_id="secret",
+            menu_options=[SECRET_CLOUD, SECRET_MANUAL, SECRET_SKIP],
+            description_placeholders={"gateway": self._info.name if self._info else ""},
+        )
+
+    async def async_step_secret_manual(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """手动填写 16 位密钥。"""
         if user_input is not None:
             self._local_secret = str(user_input.get(CONF_LOCAL_SECRET) or "").strip()
             return self.async_create_entry(title=self._title(), data=self._entry_data())
         return self.async_show_form(
-            step_id="secret",
+            step_id="secret_manual",
             data_schema=vol.Schema({vol.Optional(CONF_LOCAL_SECRET, default=""): str}),
             errors={},
         )
+
+    async def async_step_secret_skip(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """不填密钥：只用轮询拿状态。"""
+        self._local_secret = ""
+        return self.async_create_entry(title=self._title(), data=self._entry_data())
+
+    # ------------------------------------------------------- HDL 账号取密钥
+    async def async_step_secret_cloud(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """用 HDL 账号登录云端，取住宅的 localSecret。"""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            account = str(user_input.get(CONF_CLOUD_ACCOUNT) or "").strip()
+            password = str(user_input.get(CONF_CLOUD_PASSWORD) or "")
+            if not account or not password:
+                errors["base"] = "cloud_need_credentials"
+            else:
+                cloud = HdlCloud(self.hass)
+                try:
+                    houses = await self._cloud_login(cloud, account, password)
+                except HdlCloudError as err:
+                    LOGGER.warning("HDL 云端登录失败: %s %s", err.code, err.message)
+                    errors["base"] = err.code if err.code in CLOUD_ERRORS else "cloud_auth_failed"
+                else:
+                    self._houses = houses
+                    if len(houses) == 1:
+                        return await self._cloud_finish(cloud, houses[0])
+                    return await self.async_step_secret_house()
+        return self.async_show_form(
+            step_id="secret_cloud",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CLOUD_ACCOUNT, default=self._cloud_account): selector.TextSelector(
+                        selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
+                    ),
+                    vol.Required(CONF_CLOUD_PASSWORD): selector.TextSelector(
+                        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                    ),
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_secret_house(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """账号下有多个住宅时让用户挑一个（住宅决定密钥）。"""
+        errors: dict[str, str] = {}
+        options = [
+            selector.SelectOptionDict(value=str(h.get("id")), label=str(h.get("name")))
+            for h in self._houses
+        ]
+        if user_input is not None:
+            picked = str(user_input.get("house") or "")
+            house = next((h for h in self._houses if str(h.get("id")) == picked), None)
+            if house is None:
+                errors["base"] = "cloud_no_home"
+            else:
+                cloud = HdlCloud(self.hass)
+                try:
+                    await self._cloud_login(cloud, self._cloud_account, self._cloud_password)
+                    return await self._cloud_finish(cloud, house)
+                except HdlCloudError as err:
+                    LOGGER.warning("HDL 云端取密钥失败: %s %s", err.code, err.message)
+                    errors["base"] = err.code if err.code in CLOUD_ERRORS else "cloud_no_secret"
+        return self.async_show_form(
+            step_id="secret_house",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("house", default=options[0]["value"] if options else ""): (
+                        selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=options, mode=selector.SelectSelectorMode.DROPDOWN
+                            )
+                        )
+                    )
+                }
+            ),
+            errors=errors,
+        )
+
+    async def _cloud_login(self, cloud: HdlCloud, account: str, password: str) -> list[dict[str, Any]]:
+        self._cloud_account = account
+        self._cloud_password = password
+        await cloud.async_login(account, password)
+        return await cloud.async_houses()
+
+    async def _cloud_finish(self, cloud: HdlCloud, house: dict[str, Any]) -> ConfigFlowResult:
+        try:
+            self._local_secret = await cloud.async_secret_for_house(house)
+        except HdlCloudError as err:
+            LOGGER.warning("住宅 %s 取密钥失败: %s", house.get("name"), err.code)
+            return self.async_show_form(
+                step_id="secret_cloud",
+                data_schema=vol.Schema(
+                    {
+                        vol.Required(CONF_CLOUD_ACCOUNT, default=self._cloud_account): str,
+                        vol.Required(CONF_CLOUD_PASSWORD): selector.TextSelector(
+                            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                        ),
+                    }
+                ),
+                errors={"base": err.code if err.code in CLOUD_ERRORS else "cloud_no_secret"},
+            )
+        LOGGER.info("已从 HDL 云端取到住宅「%s」的本地密钥", house.get("name"))
+        return self.async_create_entry(title=self._title(), data=self._entry_data())
 
     # ---------------------------------------------------------------- 组装
     def _title(self) -> str:
@@ -638,6 +779,10 @@ class HdlLinkOptionsFlow(OptionsFlow):
         self._last_entities: list[str] = []
         self._last_scenes: list[str] = []
         self._initialized = False
+        self._cloud_account = ""
+        self._cloud_password = ""
+        self._cloud_client: HdlCloud | None = None
+        self._houses: list[dict[str, Any]] = []
 
     def _merged(self) -> dict[str, Any]:
         return {**self.config_entry.data, **self.config_entry.options}
@@ -645,7 +790,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_show_menu(
             step_id="init",
-            menu_options=["rescan", "basic", "vad"],
+            menu_options=["cloud", "rescan", "basic", "vad"],
             description_placeholders={
                 "host": str(self.config_entry.data.get(CONF_HOST, "")),
                 "count": str(len(self.config_entry.data.get(CONF_ENTITIES, []))),
@@ -965,6 +1110,90 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 }
             ),
             description_placeholders={"host": self.config_entry.data.get(CONF_HOST, "")},
+        )
+
+    # ---------------------------------------------------------------- 云端取密钥
+    async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """已接入的条目也能用 HDL 账号重新取一次密钥（换网关 / 密钥轮换时用）。"""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            account = str(user_input.get(CONF_CLOUD_ACCOUNT) or "").strip()
+            password = str(user_input.get(CONF_CLOUD_PASSWORD) or "")
+            if not account or not password:
+                errors["base"] = "cloud_need_credentials"
+            else:
+                try:
+                    client, houses = await async_login_and_houses(self.hass, account, password)
+                except HdlCloudError as err:
+                    LOGGER.warning("HDL 云端登录失败: %s %s", err.code, err.message)
+                    errors["base"] = err.code if err.code in CLOUD_ERRORS else "cloud_auth_failed"
+                else:
+                    self._cloud_account = account
+                    self._cloud_password = password
+                    self._cloud_client = client
+                    self._houses = houses
+                    if len(houses) == 1:
+                        return await self._cloud_save(houses[0])
+                    return await self.async_step_cloud_house()
+        return self._cloud_form(errors)
+
+    def _cloud_form(self, errors: dict[str, str]) -> ConfigFlowResult:
+        return self.async_show_form(
+            step_id="cloud",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CLOUD_ACCOUNT, default=self._cloud_account): selector.TextSelector(
+                        selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
+                    ),
+                    vol.Required(CONF_CLOUD_PASSWORD): selector.TextSelector(
+                        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                    ),
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_cloud_house(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        options = [
+            selector.SelectOptionDict(value=str(h.get("id")), label=str(h.get("name")))
+            for h in self._houses
+        ]
+        if user_input is not None:
+            picked = str(user_input.get("house") or "")
+            house = next((h for h in self._houses if str(h.get("id")) == picked), None)
+            if house is None:
+                errors["base"] = "cloud_no_home"
+            else:
+                return await self._cloud_save(house)
+        return self.async_show_form(
+            step_id="cloud_house",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("house", default=options[0]["value"] if options else ""): (
+                        selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=options, mode=selector.SelectSelectorMode.DROPDOWN
+                            )
+                        )
+                    )
+                }
+            ),
+            errors=errors,
+        )
+
+    async def _cloud_save(self, house: dict[str, Any]) -> ConfigFlowResult:
+        client = self._cloud_client or HdlCloud(self.hass)
+        try:
+            secret = await client.async_secret_for_house(house)
+        except HdlCloudError as err:
+            LOGGER.warning("住宅 %s 取密钥失败: %s", house.get("name"), err.code)
+            return self._cloud_form({"base": err.code if err.code in CLOUD_ERRORS else "cloud_no_secret"})
+        LOGGER.info("已从 HDL 云端取到住宅「%s」的本地密钥", house.get("name"))
+        return self.async_create_entry(
+            data={**self.config_entry.options, CONF_LOCAL_SECRET: secret}
         )
 
     # ---------------------------------------------------------------- 反向控制
