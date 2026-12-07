@@ -13,6 +13,20 @@ import * as THREE from './vendor/three.module.min.js';
 const WS_GET = 'hdl_link/spatial/get';
 const WS_SET = 'hdl_link/spatial/set';
 
+// 进房间的优先顺序：先空间里真有实体的设备，通道按键这类排最后
+const DEVICE_PRIORITY = {
+  light: 0,
+  climate: 1,
+  cover: 2,
+  fan: 3,
+  media_player: 4,
+  sensor: 5,
+  binary_sensor: 6,
+  switch: 7,
+  button: 8,
+};
+const ROOM_CAP = 26;
+
 const CSS = `
   :host { display: block; }
   .wrap {
@@ -48,6 +62,8 @@ const CSS = `
     background: rgba(12,26,38,.78); border: 1px solid rgba(90,140,170,.2); }
   .chip.on { color: #ffc894; border-color: rgba(255,176,102,.36); background: rgba(46,32,18,.6); }
   .chip.cool.on { color: #9eefff; border-color: rgba(110,242,255,.36); background: rgba(12,44,56,.6); }
+  .chip.more { color: #7fb6cf; border-style: dashed; cursor: pointer; }
+  .chip.more:hover { color: #bdf6ff; border-color: rgba(110,242,255,.5); }
 
   .tools { position: absolute; right: 16px; top: 14px; display: flex; gap: 8px; }
   .btn { font-size: 11.5px; padding: 6px 11px; border-radius: 8px; cursor: pointer;
@@ -1221,16 +1237,32 @@ class RoomView {
 
   _apply(res) {
     this.room = res.room;
+    this._all = res.devices || [];
     this.scene.setRoom(res.room);
-    this.scene.setDevices(res.devices || []);
-    this.scene.setStates((eid) => this.hass.states[eid]);
+    this._render();
+  }
 
-    this.el.room.textContent = `· ${res.room.name}`;
+  // 一个客厅可能挂着上百个通道按键，全塞进房间会糊成一片：
+  // 按「先灯空调窗帘、后通道按键」的优先级取前若干个进房间，
+  // 其余折叠成一个计数，点一下才展开，保证默认视角永远清爽。
+  _render() {
+    const all = this._all || [];
+    const rank = (d) => DEVICE_PRIORITY[d.domain] ?? 9;
+    const sorted = [...all].sort(
+      (a, b) => rank(a) - rank(b) || String(a.name).localeCompare(String(b.name), 'zh')
+    );
+    const shown = this._showAll ? sorted : sorted.slice(0, ROOM_CAP);
+    const hidden = sorted.length - shown.length;
+
+    this.scene.setDevices(shown);
+    this.scene.setStates((eid) => this.hass?.states?.[eid]);
+
+    this.el.room.textContent = `· ${this.room.name}`;
     this.el.meta.textContent =
-      `${res.room.w} × ${res.room.d} × ${res.room.h} m · ${res.devices.length} 个设备`;
+      `${this.room.w} × ${this.room.d} × ${this.room.h} m · ${shown.length}/${all.length} 个设备`;
 
     this.el.chips.innerHTML = '';
-    (res.devices || []).slice(0, 8).forEach((d) => {
+    shown.slice(0, 8).forEach((d) => {
       const chip = document.createElement('div');
       chip.className = 'chip' + (d.domain === 'climate' ? ' cool' : '');
       chip.textContent = d.name;
@@ -1238,9 +1270,19 @@ class RoomView {
       chip.addEventListener('click', () => this._controlByEntity(d.entity_id));
       this.el.chips.appendChild(chip);
     });
+    if (hidden > 0 || this._showAll) {
+      const more = document.createElement('div');
+      more.className = 'chip more';
+      more.textContent = this._showAll ? '收起' : `还有 ${hidden} 个`;
+      more.addEventListener('click', () => {
+        this._showAll = !this._showAll;
+        this._render();
+      });
+      this.el.chips.appendChild(more);
+    }
 
-    this.el.empty.style.display = res.devices.length ? 'none' : 'grid';
-    this._status(res.devices.length ? '拖动旋转 · 点击控制' : '没有可放置的设备', '');
+    this.el.empty.style.display = all.length ? 'none' : 'grid';
+    this._status(all.length ? '拖动旋转 · 点击控制' : '没有可放置的设备', '');
   }
 
   _controlByEntity(entityId) {

@@ -81,6 +81,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigEntry) -> bool:
     """注册服务与前端资源（不依赖连接，启动顺序无关）。"""
     _async_register_services(hass)
     await _async_register_frontend(hass)
+    await _async_register_panel(hass)
     return True
 
 
@@ -179,7 +180,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await exporter.async_start()
     hass.data.setdefault(DOMAIN, {})[f"{entry.entry_id}_vad"] = exporter
 
-    await _async_register_panel(hass)
     return True
 
 
