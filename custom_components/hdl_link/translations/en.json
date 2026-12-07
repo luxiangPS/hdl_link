@@ -21,13 +21,10 @@
         "title": "Step 3 of 3 - Choose functions and scenes",
         "description": "{host} ({oid}) exposes {total} functions: {supported} can be added, {unsupported} types are not supported yet. {scene_count} scenes available.\n\nLocal key: {key_state}\n\n{hint}",
         "menu_options": {
-          "bulk_all_entities": "Select all functions",
-          "bulk_all_scenes": "Select all scenes",
-          "bulk_all_both": "Select all functions and scenes",
-          "bulk_clear_entities": "Clear selected functions",
-          "bulk_clear_scenes": "Clear selected scenes",
-          "bulk_clear_all": "Clear all selections",
-          "bulk_pick": "Pick one by one"
+          "bulk_finish_both": "Add everything (functions + scenes)",
+          "bulk_finish_entities": "Add functions only",
+          "bulk_finish_scenes": "Add scenes only",
+          "bulk_pick": "Pick manually"
         },
         "sections": {
           "功能": {

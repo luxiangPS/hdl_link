@@ -21,13 +21,10 @@
         "title": "第 3 / 3 步 · 选择功能与场景",
         "description": "{host}（{oid}）共 {total} 个功能，其中 {supported} 个可接入，{unsupported} 个类型暂不支持；另有 {scene_count} 个场景。\n\n本地密钥：{key_state}\n\n{hint}",
         "menu_options": {
-          "bulk_all_entities": "全选功能",
-          "bulk_all_scenes": "全选场景",
-          "bulk_all_both": "全选功能与场景",
-          "bulk_clear_entities": "清除已选功能",
-          "bulk_clear_scenes": "清除已选场景",
-          "bulk_clear_all": "全部清除已选",
-          "bulk_pick": "手动逐个挑选"
+          "bulk_finish_both": "全部接入（功能 + 场景）",
+          "bulk_finish_entities": "只接入功能",
+          "bulk_finish_scenes": "只接入场景",
+          "bulk_pick": "手动挑选"
         },
         "sections": {
           "功能": {

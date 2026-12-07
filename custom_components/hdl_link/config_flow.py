@@ -116,6 +116,12 @@ BULK_STEPS: dict[str, str] = {
 BULK_PICK = "bulk_pick"
 MENU_OPTIONS = (*BULK_STEPS, BULK_PICK)
 
+# 首次接入的菜单：只有「一步接入」和「手动挑」两种意图，点一下就到结果
+FINISH_ALL = "bulk_finish_both"
+FINISH_FUNCS = "bulk_finish_entities"
+FINISH_SCENES = "bulk_finish_scenes"
+SETUP_MENU = (FINISH_ALL, FINISH_FUNCS, FINISH_SCENES, BULK_PICK)
+
 # 功能 / 场景各自放在可折叠分组里，已选数量多的时候默认收起，点开才看全部
 SECTION_FUNCS = "功能"
 SECTION_SCENES = "场景"
@@ -239,6 +245,22 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         """搜索网关；搜不到时可直接填网关 IP 或网段（跨网段部署靠这一步）。"""
         errors: dict[str, str] = {}
         manual_value = ""
+
+        # 只发现一台网关时不需要用户再选一次：直接连上走下去
+        if user_input is None:
+            if self._found is None:
+                self._found = await async_scan([])
+            if len(self._found) == 1:
+                only_host = self._found[0].host
+                try:
+                    self._info, self._functions, self._scenes = await async_load_gateway(only_host)
+                except LinkError as err:
+                    LOGGER.warning("自动连接 %s 失败，改由用户填写: %s", only_host, err)
+                else:
+                    LOGGER.info("只发现一台网关 %s，自动连接", only_host)
+                    self._async_check_duplicate(self._info)
+                    await self._apply_cloud_key()
+                    return await self.async_step_entities()
 
         if user_input is not None:
             manual_value = str(user_input.get("manual_host") or "").strip()
@@ -385,12 +407,35 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             self._scene_sids = scenes
             return await self._finish()
 
-        # 首屏是批量动作菜单：点一下即提交，回到勾选页时列表已经按新选择刷新
+        # 首屏是「一步接入」菜单：全部接入 / 只要功能 / 只要场景 / 手动挑
         return self.async_show_menu(
             step_id="entities",
-            menu_options=list(MENU_OPTIONS),
+            menu_options=list(SETUP_MENU),
             description_placeholders=self._placeholders(supported, scene_options),
         )
+
+    # ------------------------------------------------ 一步接入（点一下即完成）
+    async def _finish_with(self, entities: bool, scenes: bool) -> ConfigFlowResult:
+        if entities:
+            self._selected = [f.sid for f in self._functions if platform_of_function(f)]
+        if scenes:
+            self._scene_sids = [str(o["value"]) for o in self._scene_options()]
+        return await self._finish()
+
+    async def async_step_bulk_finish_both(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._finish_with(True, True)
+
+    async def async_step_bulk_finish_entities(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._finish_with(True, False)
+
+    async def async_step_bulk_finish_scenes(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._finish_with(False, True)
 
     # ------------------------------------------------------- 菜单里的批量动作
     async def async_step_bulk_pick(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -520,6 +565,8 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景。"
         else:
             hint = f"当前已选 {n_e} 个功能、{n_s} 个场景。"
+            if not n_e and not n_s:
+                hint = "选「全部接入」一步完成；也可以只接功能、只接场景，或手动挑。"
         return {
             "host": self._info.host,
             "oid": self._info.oid,
