@@ -209,6 +209,11 @@ class RoomScene {
     this.ray = new THREE.Raycaster();
     this.mouse = new THREE.Vector2();
     this.pointer = new THREE.Vector2();
+    // 轨道视角：目标值由拖拽写入，实际值缓动跟随
+    this.viewYaw = Math.PI / 4;
+    this.viewPitch = 0.3;
+    this.targetYaw = this.viewYaw;
+    this.targetPitch = this.viewPitch;
     this.surfaces = {};
 
     this._bindPointer();
@@ -248,10 +253,15 @@ class RoomScene {
 
     // 观察方向固定（45° 斜角 + 23° 俯角），与房间尺寸无关；
     // 视锥和画面位置全部按包围盒反算，因此任何尺寸的房间都会正居中、不留偏侧的空白
-    const dir = new THREE.Vector3(-10.75, -4.94, -10.75).normalize();
+    const cp = Math.cos(this.viewPitch);
+    const dir = new THREE.Vector3(
+      Math.sin(this.viewYaw) * cp,
+      Math.sin(this.viewPitch),
+      Math.cos(this.viewYaw) * cp
+    );
     const center = new THREE.Vector3(0, h * 0.45, 0);
 
-    cam.position.copy(center).addScaledVector(dir, -26);
+    cam.position.copy(center).addScaledVector(dir, 26);
     cam.lookAt(center);
     cam.updateMatrixWorld();
 
@@ -364,7 +374,7 @@ class RoomScene {
         color: 0x0d1f2e,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.1,
       })
     );
     ceil.rotation.x = Math.PI / 2;
@@ -386,6 +396,19 @@ class RoomScene {
     glass.rotation.y = -Math.PI / 2;
     glass.position.set(X1, h / 2, 0);
     this.shell.add(glass);
+
+    const front = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({
+        color: 0x2a6d8c,
+        transparent: true,
+        opacity: 0.035,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    front.position.set(0, h / 2, Z1);
+    this.shell.add(front);
 
     this.surfaces = { floor, wall: back, left, ceiling: ceil };
 
@@ -592,6 +615,51 @@ class RoomScene {
       g.add(vent);
       dev.vent = vent;
 
+      // 出风口的风：几缕冷色光点向外下方飘散，仅在运行时可见
+      const windCone = makeCone(0.52, 1.7, 0x9fdcff, 0.7);
+      windCone.rotation.x = -Math.PI / 2 + 0.25;
+      windCone.position.set(0, -0.33, 0.94);
+      g.add(windCone);
+      dev.windCone = windCone;
+
+      // 三条飘动的气流线，比纯光点更像风
+      dev.windLines = [];
+      for (let k = 0; k < 3; k += 1) {
+        const pts = [];
+        for (let i = 0; i < 9; i += 1) pts.push(new THREE.Vector3(0, 0, 0));
+        const line = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.LineBasicMaterial({
+            color: 0xcdefff,
+            transparent: true,
+            opacity: 0,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          })
+        );
+        g.add(line);
+        dev.windLines.push({ line, phase: k * 0.8 });
+      }
+
+      dev.wind = [];
+      for (let i = 0; i < 7; i += 1) {
+        const sp = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: GLOW_TEX,
+            color: 0xd9f6ff,
+            transparent: true,
+            opacity: 0,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        sp.userData.phase = i / 7;
+        sp.userData.lane = (i - 2) * 0.2;
+        sp.scale.setScalar(0.24);
+        g.add(sp);
+        dev.wind.push(sp);
+      }
+
     } else if (dev.domain === 'cover') {
       dev.panels = [];
       const mat = new THREE.MeshStandardMaterial({
@@ -725,7 +793,7 @@ class RoomScene {
 
       if (on !== dev.on && this._ready) {
         dev.flash = 1;
-        if (on) this._spawnShock(dev.targetPos, dev.domain === 'climate' ? 0x6ef2ff : 0xffb066, 1.6);
+        if (on && dev.domain !== 'climate') this._spawnShock(dev.targetPos, 0xffb066, 1.1);
       }
       dev.on = on;
       dev.target = level;
@@ -741,37 +809,52 @@ class RoomScene {
       old.m.geometry.dispose();
       old.m.material.dispose();
     }
-    const make = (opacity, dur, mul) => {
+    const make = (base, dur, mul) => {
       const m = new THREE.Mesh(
         new THREE.PlaneGeometry(2, 2),
         new THREE.MeshBasicMaterial({
           map: RING_TEX,
           color,
           transparent: true,
-          opacity,
+          opacity: 0,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
           side: THREE.DoubleSide,
         })
       );
       m.rotation.x = -Math.PI / 2;
-      m.position.set(pos.x, 0.02, pos.z);
+      m.position.set(pos.x, 0.05, pos.z);
       m.scale.setScalar(0.3);
       this.scene.add(m);
-      this.shocks.push({ m, life: 0, dur, radius: (radius || 3) * mul });
+      this.shocks.push({ m, life: 0, base, dur, radius: (radius || 3) * mul });
     };
-    make(0.8, 1.05, 1);
-    make(0, 1.3, 1.3);
+    make(0.62, 1.05, 1);
+    make(0.26, 1.32, 1.28);
   }
 
   /* ---- 交互 ---- */
   _bindPointer() {
     const el = this.renderer.domElement;
+    let drag = null;
+    let moved = false;
+    let swallowClick = false;
 
     el.addEventListener('pointermove', (ev) => {
       const rect = el.getBoundingClientRect();
       this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+
+      if (drag) {
+        const dx = ev.clientX - drag.x;
+        const dy = ev.clientY - drag.y;
+        if (!moved && Math.hypot(dx, dy) < 5) return;
+        moved = true;
+        swallowClick = true;
+        el.style.cursor = 'grabbing';
+        this.targetYaw = drag.yaw + dx * 0.009;
+        this.targetPitch = THREE.MathUtils.clamp(drag.pitch + dy * 0.007, 0.08, 0.95);
+        return;
+      }
 
       if (this.assignMode && this.selected) {
         const p = this._projectToSurface(this.selected.surface);
@@ -796,7 +879,31 @@ class RoomScene {
       }
     });
 
+    el.addEventListener('pointerdown', (ev) => {
+      if (this.assignMode || ev.button !== 0) return;
+      drag = { x: ev.clientX, y: ev.clientY, yaw: this.targetYaw, pitch: this.targetPitch };
+      moved = false;
+      el.setPointerCapture?.(ev.pointerId);
+    });
+
+    el.addEventListener('pointerup', (ev) => {
+      if (!drag) return;
+      drag = null;
+      el.style.cursor = '';
+      el.releasePointerCapture?.(ev.pointerId);
+      // click 紧跟 pointerup 触发，延后一帧再放开，避免把拖拽当成点击
+      setTimeout(() => {
+        swallowClick = false;
+      }, 0);
+    });
+
+    el.addEventListener('pointercancel', () => {
+      drag = null;
+      el.style.cursor = '';
+    });
+
     el.addEventListener('click', (ev) => {
+      if (swallowClick) return;
       const dev = this._pick(ev);
       if (this.assignMode) {
         if (dev) {
@@ -923,6 +1030,19 @@ class RoomScene {
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
 
+      // 视角缓动：拖拽写入目标值，实际角度追上去，避免生硬
+      const ease = Math.min(1, dt * 13);
+      let refit = false;
+      if (Math.abs(this.targetYaw - this.viewYaw) > 1e-4) {
+        this.viewYaw += (this.targetYaw - this.viewYaw) * ease;
+        refit = true;
+      }
+      if (Math.abs(this.targetPitch - this.viewPitch) > 1e-4) {
+        this.viewPitch += (this.targetPitch - this.viewPitch) * ease;
+        refit = true;
+      }
+      if (refit) this._fitCamera();
+
       this.devices.forEach((dev) => {
         dev.level += (dev.target - dev.level) * Math.min(1, dt * 5.2);
         dev.flash = Math.max(0, dev.flash - dt * 1.5);
@@ -953,6 +1073,33 @@ class RoomScene {
         if (dev.light) dev.light.intensity = dev.level * 14;
         if (dev.body) dev.body.material.opacity = 1;
         if (dev.vent) dev.vent.material.opacity = 0.12 + dev.level * 0.6;
+        if (dev.wind) {
+          if (dev.windCone) dev.windCone.material.uniforms.uOpacity.value = dev.level * 0.7;
+          if (dev.windLines) {
+            dev.windLines.forEach((w) => {
+              const arr = w.line.geometry.attributes.position.array;
+              for (let i = 0; i < 9; i += 1) {
+                const u = i / 8;
+                arr[i * 3] = Math.sin(u * 4.2 + t * 2.4 + w.phase) * 0.3 * u;
+                arr[i * 3 + 1] =
+                  -0.12 - u * 0.88 + Math.sin(u * 2.6 + t * 1.8 + w.phase) * 0.1;
+                arr[i * 3 + 2] = 0.12 + u * 1.3 + Math.sin(u * 3 + t * 1.2) * 0.08;
+              }
+              w.line.geometry.attributes.position.needsUpdate = true;
+              w.line.material.opacity = dev.level * 0.34;
+            });
+          }
+          dev.wind.forEach((sp) => {
+            const ph = (t * 0.38 + sp.userData.phase) % 1;
+            sp.position.set(
+              sp.userData.lane + Math.sin(ph * 6.3 + sp.userData.phase * 7) * 0.16,
+              -0.16 - ph * 0.95,
+              0.16 + ph * 1.8
+            );
+            sp.scale.setScalar(0.26 + ph * 0.5);
+            sp.material.opacity = dev.level * Math.sin(ph * Math.PI) * 0.85;
+          });
+        }
         if (dev.panels) {
           dev.panels.forEach((panel) => {
             const dir = panel.userData.baseZ > 0 ? 1 : -1;
@@ -974,7 +1121,7 @@ class RoomScene {
         }
         const e = 1 - Math.pow(1 - k, 3);
         s.m.scale.setScalar(0.3 + e * s.radius);
-        s.m.material.opacity = (1 - k) * 0.62;
+        s.m.material.opacity = s.base * Math.max(0, Math.min(1, (k - 0.05) * 9)) * (1 - k) * (1 - k);
       }
 
       this._updateLabels();
@@ -1093,7 +1240,7 @@ class RoomView {
     });
 
     this.el.empty.style.display = res.devices.length ? 'none' : 'grid';
-    this._status(res.devices.length ? '就绪 · 点击设备控制' : '没有可放置的设备', '');
+    this._status(res.devices.length ? '拖动旋转 · 点击控制' : '没有可放置的设备', '');
   }
 
   _controlByEntity(entityId) {
@@ -1105,6 +1252,16 @@ class RoomView {
     if (!this.hass) return;
     const state = this.hass.states[dev.entity_id];
     const name = state?.attributes?.friendly_name || dev.name;
+
+    // 不等服务返回，先给一帧视觉反馈，避免点了没反应
+    dev.flash = 1;
+    const before = state?.state;
+    this._status(`${name} · 正在下发…`, 'cool');
+
+    setTimeout(() => {
+      const now = this.hass?.states?.[dev.entity_id]?.state;
+      if (now === before) this._status(`${name} 未响应 · 检查网关连接`, '');
+    }, 3200);
 
     try {
       if (dev.domain === 'light') {
@@ -1185,7 +1342,7 @@ class RoomView {
     clearTimeout(this._statusTimer);
     this._statusTimer = setTimeout(() => {
       this.el.status.className = 'status';
-      this.el.statusText.textContent = '就绪 · 点击设备控制';
+      this.el.statusText.textContent = '拖动旋转 · 点击控制';
     }, 4200);
   }
 
