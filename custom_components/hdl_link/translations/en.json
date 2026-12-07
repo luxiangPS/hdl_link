@@ -2,11 +2,12 @@
   "config": {
     "step": {
       "user": {
-        "title": "Select HDL gateway",
-        "description": "{count} HDL gateway(s) found on this network (search uses a LAN broadcast).\nIf the list is empty, Home Assistant is usually on a different subnet than the gateway. Enter the gateway IP below (e.g. 192.168.1.150), or a subnet to probe (e.g. 192.168.1.0/24).",
-        "data": {
-          "gateway": "Discovered gateways",
-          "manual_host": "Gateway IP or subnet (optional)"
+        "title": "Sign in to HDL",
+        "description": "The key decrypts the gateway's encrypted push. Sign in with an HDL account to fetch it from the cloud, fill it in manually, or skip it for now (polling only).",
+        "menu_options": {
+          "auth_cloud": "Sign in with an HDL account (recommended)",
+          "auth_manual": "Enter the gateway key manually",
+          "auth_skip": "Skip for now (polling only)"
         }
       },
       "manual": {
@@ -43,15 +44,6 @@
           }
         }
       },
-      "secret": {
-        "title": "Local secret (optional)",
-        "description": "Pick one way to get the local secret: fetch it with your HDL account, type the 16-character secret, or skip and use polling only.",
-        "menu_options": {
-          "secret_cloud": "Fetch with my HDL account (recommended)",
-          "secret_manual": "Enter the 16-character secret",
-          "secret_skip": "Skip (polling only)"
-        }
-      },
       "scenes": {
         "title": "Select scenes",
         "description": "Found {count} scene(s) on the gateway. Selected scenes become scene buttons. You may leave it empty.",
@@ -66,26 +58,34 @@
           "host": "Gateway IP"
         }
       },
-      "secret_manual": {
-        "title": "Enter the local secret",
-        "description": "Paste the 16-character secret from your installer. Leaving it empty is the same as skipping.",
+      "gateway": {
+        "title": "Choose an HDL gateway",
+        "description": "Found {count} HDL gateway(s) on this network (discovery uses LAN broadcast).\nIf the list is empty, Home Assistant is usually not on the same subnet as the gateway (for example HA runs in a NAT-ed VM). Enter the gateway IP below, such as 192.168.1.150; a subnet such as 192.168.1.0/24 also works.",
         "data": {
-          "local_secret": "Local secret (16 characters)"
+          "gateway": "Discovered gateways",
+          "manual_host": "Gateway IP or subnet (optional)"
         }
       },
-      "secret_cloud": {
-        "title": "Fetch the gateway secret with your HDL account",
-        "description": "Sign in to HDL Cloud with your HDL account to look up the local secret of the house this gateway belongs to. Credentials are used for this sign-in only and are never stored.",
+      "auth_cloud": {
+        "title": "Sign in to HDL",
+        "description": "Enter your HDL account and password. The local key of your home is fetched automatically. Credentials are used for this sign-in only and are never stored.",
         "data": {
-          "account": "HDL account (phone / email)",
+          "account": "HDL account (phone / e-mail)",
           "password": "HDL password"
         }
       },
-      "secret_house": {
-        "title": "Choose the house",
-        "description": "This account has several houses and the local secret is per house. Pick the one this gateway belongs to.",
+      "auth_house": {
+        "title": "Choose a home",
+        "description": "This account has several homes. The local key differs per home, so pick the one this gateway belongs to.",
         "data": {
-          "house": "House"
+          "house": "Home"
+        }
+      },
+      "auth_manual": {
+        "title": "Enter the gateway key",
+        "description": "Fill in the 16-character local key provided by the installer. Leaving it empty is the same as skipping: polling only.",
+        "data": {
+          "local_secret": "Local key (16 characters)"
         }
       }
     },

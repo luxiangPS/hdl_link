@@ -2,11 +2,12 @@
   "config": {
     "step": {
       "user": {
-        "title": "选择 HDL 网关",
-        "description": "已在当前网络中发现 {count} 台 HDL 网关（自动搜索走局域网广播）。\n如果列表为空，通常是 Home Assistant 与网关不在同一网段（例如 HA 跑在虚拟机的 NAT 网段）。此时请在下方直接填写网关 IP，例如 192.168.1.150；也可以填网段让集成逐个探测，例如 192.168.1.0/24。",
-        "data": {
-          "gateway": "发现到的网关",
-          "manual_host": "网关 IP 或网段（可选）"
+        "title": "登录 HDL 账号",
+        "description": "密钥用于解开网关的加密主动上报。用 HDL 账号登录后自动从云端取；没有账号可以手动填，或先跳过（只用轮询）。",
+        "menu_options": {
+          "auth_cloud": "用 HDL 账号登录（推荐）",
+          "auth_manual": "手动填写网关密钥",
+          "auth_skip": "暂不设置（只用轮询）"
         }
       },
       "manual": {
@@ -43,15 +44,6 @@
           }
         }
       },
-      "secret": {
-        "title": "本地加密密钥（可选）",
-        "description": "选一种方式拿密钥：用 HDL 账号自动取（推荐）、手动填部署方给的 16 位密钥、或跳过只用轮询。",
-        "menu_options": {
-          "secret_cloud": "用 HDL 账号自动获取（推荐）",
-          "secret_manual": "手动填写 16 位密钥",
-          "secret_skip": "跳过（只用轮询）"
-        }
-      },
       "scenes": {
         "title": "选择场景",
         "description": "网关内共发现 {count} 个场景，勾选后会生成对应的场景按钮。可留空。",
@@ -66,26 +58,34 @@
           "host": "网关 IP"
         }
       },
-      "secret_manual": {
-        "title": "手动填写本地加密密钥",
-        "description": "填入部署方提供的 16 位本地密钥。留空等同跳过，只按轮询周期取状态。",
+      "gateway": {
+        "title": "选择 HDL 网关",
+        "description": "已在当前网络中发现 {count} 台 HDL 网关（自动搜索走局域网广播）。\n如果列表为空，通常是 Home Assistant 与网关不在同一网段（例如 HA 跑在虚拟机的 NAT 网段）。此时请在下方直接填写网关 IP，例如 192.168.1.150；也可以填网段让集成逐个探测，例如 192.168.1.0/24。",
         "data": {
-          "local_secret": "本地加密密钥（16 位）"
+          "gateway": "发现到的网关",
+          "manual_host": "网关 IP 或网段（可选）"
         }
       },
-      "secret_cloud": {
-        "title": "用 HDL 账号获取设备密钥",
-        "description": "输入 HDL 账号与密码，集成登录 HDL 云端后按住宅（房屋）查询本地密钥并自动填入。账号密码只用于本次登录，不会写进配置。",
+      "auth_cloud": {
+        "title": "登录 HDL 账号",
+        "description": "输入 HDL 账号与密码，登录后按住宅（房屋）自动取这台网关的本地密钥。账号密码只用于本次登录，不会写进配置。",
         "data": {
           "account": "HDL 账号（手机号 / 邮箱）",
           "password": "HDL 账号密码"
         }
       },
-      "secret_house": {
+      "auth_house": {
         "title": "选择住宅",
         "description": "该账号下有多套住宅，本地密钥按住宅区分，请选择这台网关所属的住宅。",
         "data": {
           "house": "住宅"
+        }
+      },
+      "auth_manual": {
+        "title": "填写网关密钥",
+        "description": "填入部署方提供的 16 位本地密钥。留空等同跳过，只按轮询周期取状态。",
+        "data": {
+          "local_secret": "本地加密密钥（16 位）"
         }
       }
     },
