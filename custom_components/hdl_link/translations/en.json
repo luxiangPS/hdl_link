@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Sign in to HDL",
-        "description": "The key decrypts the gateway's encrypted push. Sign in with an HDL account to fetch it from the cloud, fill it in manually, or skip it for now (polling only).",
+        "description": "Not signed in to HDL yet. Signing in fetches this gateway's key automatically and is remembered until the token expires. You can also enter the key manually or skip for now.",
         "menu_options": {
           "auth_cloud": "Sign in with an HDL account (recommended)",
           "auth_manual": "Enter the gateway key manually",
@@ -68,17 +68,10 @@
       },
       "auth_cloud": {
         "title": "Sign in to HDL",
-        "description": "Enter your HDL account and password. The local key of your home is fetched automatically. Credentials are used for this sign-in only and are never stored.",
+        "description": "Enter your HDL account and password. The token is stored locally, so adding another gateway needs no second sign-in while it is valid. Credentials are never written to the config.",
         "data": {
           "account": "HDL account (phone / e-mail)",
           "password": "HDL password"
-        }
-      },
-      "auth_house": {
-        "title": "Choose a home",
-        "description": "This account has several homes. The local key differs per home, so pick the one this gateway belongs to.",
-        "data": {
-          "house": "Home"
         }
       },
       "auth_manual": {
@@ -101,7 +94,8 @@
       "cloud_unavailable": "Cannot reach HDL Cloud, check the internet connection",
       "cloud_no_home": "No house found for this account",
       "cloud_no_secret": "No secret available for this house, enter it manually instead",
-      "cloud_error": "HDL Cloud returned an error, try again later"
+      "cloud_error": "HDL Cloud returned an error, try again later",
+      "cloud_rate_limited": "HDL Cloud is rate limiting; please retry in a moment"
     },
     "abort": {
       "already_configured": "This gateway is already configured.",
@@ -172,17 +166,10 @@
       },
       "cloud": {
         "title": "Get the device key with an HDL account",
-        "description": "Sign in to HDL Cloud with your HDL account, then the integration looks up the local key of your home and applies it to this entry. The credentials are used for this login only and are not stored.",
+        "description": "With a valid local token the key is fetched directly; sign-in is only asked after the token expires. The key is matched to the gateway's own home automatically.",
         "data": {
           "account": "HDL account (phone / e-mail)",
           "password": "HDL password"
-        }
-      },
-      "cloud_house": {
-        "title": "Choose a home",
-        "description": "This account has several homes. The local key differs per home, so pick the one this gateway belongs to.",
-        "data": {
-          "house": "Home"
         }
       }
     },
@@ -196,7 +183,8 @@
       "cloud_unavailable": "Cannot reach HDL Cloud, check the internet connection",
       "cloud_no_home": "No home found under this account",
       "cloud_no_secret": "This home has no usable key, fill it in manually instead",
-      "cloud_error": "HDL Cloud returned an error, try again later"
+      "cloud_error": "HDL Cloud returned an error, try again later",
+      "cloud_rate_limited": "HDL Cloud is rate limiting; please retry in a moment"
     }
   }
 }

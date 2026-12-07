@@ -11,6 +11,7 @@ MANUFACTURER: Final = "HDL（河东科技）"
 # ------------------------------------------------------------------ 配置键
 CONF_HOST: Final = "host"
 CONF_PORT: Final = "port"
+CONF_HOME_ID: Final = "home_id"      # 云端住宅 id，网关自己被分配的住宅
 CONF_GW_ID: Final = "gw_id"          # 网关 oid，LINK topic 中的 ${gw_id}
 CONF_GW_NAME: Final = "gw_name"
 CONF_ENTITIES: Final = "entities"    # [{"sid","spk","oid","name"}]

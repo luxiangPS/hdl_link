@@ -43,6 +43,8 @@ class GatewayInfo:
     model: str
     mac: str
     gateway_id: str = ""
+    #: 网关自己上报的住宅 id（云端 localSecret 按它归属），未入网时为空
+    home_id: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
 

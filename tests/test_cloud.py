@@ -48,7 +48,35 @@ check("缺 homeName 时用 name", homes[1]["name"], "番禺")
 check("包裹在 list 字段里", len(C.house_options({"list": [{"id": 1, "homeName": "A"}]})), 1)
 check("空数据", C.house_options(None), [])
 
-print("[4] 错误码")
+print("[4] 按 homeId 自动匹配住宅")
+raw_homes = C.house_options([
+    {"id": 11, "homeId": 2129833816596877314, "homeName": "自宅", "localSecret": "aaa"},
+    {"id": 33, "homeId": 44, "homeName": "别处", "localSecret": "bbb"},
+])
+picked = C.pick_house(raw_homes, "2129833816596877314")
+check("命中 homeId 取到对应住宅", picked and picked["secret"], "aaa")
+check("未命中返回 None", C.pick_house(raw_homes, "999"), None)
+check("homeId 为空返回 None", C.pick_house(raw_homes, ""), None)
+check("数字 homeId 也能匹配", C.pick_house(raw_homes, 44)["secret"], "bbb")
+check("唯一住宅时无需 homeId", C.pick_house(raw_homes[:1], "")["secret"], "aaa")
+
+print("[5] 令牌会话")
+client = C.HdlCloud()
+check("未登录不算有效", client.is_valid(), False)
+client._token = "t"
+client._prefix = "Bearer"
+client._expires_at = C.time.time() + 600
+check("有令牌且未过期", client.is_valid(), True)
+state = client.to_state()
+check("落盘字段", sorted(k for k in state), ["account", "expires_at", "region", "token"])
+back = C.HdlCloud.from_state(None, state)
+check("回读令牌", (back._token, back._region.startswith("http")), ("t", True))
+check("回读后仍有效", back.is_valid(), True)
+client._expires_at = C.time.time() + 10
+check("不足 60 秒视为过期", client.is_valid(), False)
+check("空状态登录不出令牌", C.HdlCloud.from_state(None, {}).is_valid(), False)
+
+print("[6] 错误码")
 try:
     C._payload({"code": 10001, "message": "token expired"})
 except C.HdlCloudError as err:

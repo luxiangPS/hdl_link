@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "登录 HDL 账号",
-        "description": "密钥用于解开网关的加密主动上报。用 HDL 账号登录后自动从云端取；没有账号可以手动填，或先跳过（只用轮询）。",
+        "description": "还没有登录 HDL 账号。登录后会自动从云端取这台网关的密钥，有效期内不必重复登录；也可以手动填密钥或先跳过。",
         "menu_options": {
           "auth_cloud": "用 HDL 账号登录（推荐）",
           "auth_manual": "手动填写网关密钥",
@@ -68,17 +68,10 @@
       },
       "auth_cloud": {
         "title": "登录 HDL 账号",
-        "description": "输入 HDL 账号与密码，登录后按住宅（房屋）自动取这台网关的本地密钥。账号密码只用于本次登录，不会写进配置。",
+        "description": "输入 HDL 账号与密码。登录成功后令牌会保存在本机，有效期内再添加网关无需重复登录。账号密码只用于这次登录，不会写进配置。",
         "data": {
           "account": "HDL 账号（手机号 / 邮箱）",
           "password": "HDL 账号密码"
-        }
-      },
-      "auth_house": {
-        "title": "选择住宅",
-        "description": "该账号下有多套住宅，本地密钥按住宅区分，请选择这台网关所属的住宅。",
-        "data": {
-          "house": "住宅"
         }
       },
       "auth_manual": {
@@ -101,7 +94,8 @@
       "cloud_unavailable": "连不上 HDL 云端，请检查外网后重试",
       "cloud_no_home": "该账号下没有可用住宅",
       "cloud_no_secret": "该住宅没有可用密钥，可改用手动填写",
-      "cloud_error": "HDL 云端返回错误，请稍后重试"
+      "cloud_error": "HDL 云端返回错误，请稍后重试",
+      "cloud_rate_limited": "HDL 云端限流了，请等一会儿再试"
     },
     "abort": {
       "already_configured": "该网关已经完成接入。",
@@ -172,17 +166,10 @@
       },
       "cloud": {
         "title": "用 HDL 账号获取设备密钥",
-        "description": "输入 HDL 账号与密码，登录 HDL 云端后按住宅（房屋）查询本地密钥，取到后写入本条目。账号密码只用于本次登录，不会保存。",
+        "description": "本地已有有效令牌时可直接取密钥；令牌过期才会要求重新登录。密钥按这台网关所属住宅自动匹配，不需要选择住宅。",
         "data": {
           "account": "HDL 账号（手机号 / 邮箱）",
           "password": "HDL 账号密码"
-        }
-      },
-      "cloud_house": {
-        "title": "选择住宅",
-        "description": "该账号下有多个住宅，本地密钥按住宅区分，请选择这台网关所在的住宅。",
-        "data": {
-          "house": "住宅"
         }
       }
     },
@@ -196,7 +183,8 @@
       "cloud_unavailable": "连不上 HDL 云端，请检查外网后重试",
       "cloud_no_home": "该账号下没有可用住宅",
       "cloud_no_secret": "该住宅没有可用密钥，可改用手动填写",
-      "cloud_error": "HDL 云端返回错误，请稍后重试"
+      "cloud_error": "HDL 云端返回错误，请稍后重试",
+      "cloud_rate_limited": "HDL 云端限流了，请等一会儿再试"
     }
   }
 }

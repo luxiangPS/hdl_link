@@ -13,12 +13,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 from typing import Any
 
 import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 
 #: Studio 桌面端使用的应用标识
 APP_KEY = "HDL-STUDIO-SYSTEM"
@@ -34,6 +36,14 @@ HOME_LIST_PATH = "/home-wisdom/program/home/list"
 APPLY_SECRET_PATH = "/iot-cloud/mgmt/community/houseExtend/applyLocalSecret"
 
 TIMEOUT = aiohttp.ClientTimeout(total=25)
+
+#: 令牌落盘位置（config/.storage/hdl_link.cloud），有效期内不再重复登录
+STORE_KEY = "hdl_link.cloud"
+STORE_VERSION = 1
+#: 提前量：临到期 60 秒就当过期，避免刚好卡在边界上
+EXPIRY_SKEW = 60
+
+LOGGER = logging.getLogger(__name__)
 
 
 class HdlCloudError(Exception):
@@ -138,22 +148,66 @@ def house_options(data: Any) -> list[dict[str, Any]]:
 
 
 class HdlCloud:
-    """一次会话内的云端调用（令牌只在内存里）。"""
+    """云端会话：令牌有效期内复用，过期才需要重新登录。"""
 
-    def __init__(self, hass: HomeAssistant) -> None:
-        self._session = async_get_clientsession(hass)
+    def __init__(self, hass: HomeAssistant | None = None) -> None:
+        # hass 允许为空：纯逻辑（令牌/住宅匹配）不需要 HTTP 会话
+        self._hass = hass
+        self._session = async_get_clientsession(hass) if hass is not None else None
+        self._relaxed: aiohttp.ClientSession | None = None
         self._region = DEFAULT_REGION_URL
         self._token = ""
+        self._account = ""
+        self._expires_at = 0.0
+
+    # ------------------------------------------------------------ 令牌状态
+    @property
+    def account(self) -> str:
+        return self._account
+
+    @property
+    def expires_at(self) -> float:
+        return self._expires_at
+
+    def is_valid(self) -> bool:
+        """本地还有未过期的令牌就不必再登录。"""
+        return bool(self._token) and time.time() < self._expires_at - EXPIRY_SKEW
+
+    def to_state(self) -> dict[str, Any]:
+        return {
+            "account": self._account,
+            "token": self._token,
+            "expires_at": self._expires_at,
+            "region": self._region,
+        }
+
+    @classmethod
+    def from_state(cls, hass: HomeAssistant | None, state: dict[str, Any]) -> "HdlCloud":
+        client = cls(hass)
+        client._account = str(state.get("account") or "")
+        client._token = str(state.get("token") or "")
+        client._expires_at = float(state.get("expires_at") or 0)
+        client._region = str(state.get("region") or DEFAULT_REGION_URL).rstrip("/")
+        return client
 
     async def _post(self, url: str, body: dict[str, Any], auth: bool = False) -> Any:
         headers = {"Content-Type": "application/json", "language": "zh"}
         if auth and self._token:
             headers["Authorization"] = self._token
+        if self._session is None:
+            raise HdlCloudError("cloud_unavailable", "缺少 HTTP 会话（未绑定 hass）")
         try:
-            async with self._session.post(url, json=body, headers=headers, timeout=TIMEOUT) as resp:
-                if resp.status >= 400:
-                    raise HdlCloudError("cloud_unavailable", f"HTTP {resp.status}")
-                payload = await resp.json(content_type=None)
+            payload = await self._send(self._session, url, body, headers)
+        except aiohttp.ClientConnectorCertificateError as err:
+            # HDL 云端部分区域用自签证书，严格校验会直接握手失败：退一步不校验证书，仅记一条告警
+            LOGGER.warning("HDL 云端证书校验失败，改用不校验证书的连接: %s", err)
+            self._session = self._relaxed_session()
+            try:
+                payload = await self._send(self._session, url, body, headers)
+            except HdlCloudError:
+                raise
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err2:
+                raise HdlCloudError("cloud_unavailable", str(err2)) from err2
         except HdlCloudError:
             raise
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
@@ -161,6 +215,24 @@ class HdlCloud:
         if not isinstance(payload, dict):
             raise HdlCloudError("cloud_unavailable", "响应不是 JSON 对象")
         return _payload(payload)
+
+    @staticmethod
+    async def _send(
+        session: aiohttp.ClientSession, url: str, body: dict[str, Any], headers: dict[str, str]
+    ) -> Any:
+        async with session.post(url, json=body, headers=headers, timeout=TIMEOUT) as resp:
+            if resp.status in (401, 403):
+                raise HdlCloudError("cloud_auth_failed", f"HTTP {resp.status} 令牌无效或已过期")
+            if resp.status == 429:
+                raise HdlCloudError("cloud_rate_limited", "HTTP 429 请求太频繁")
+            if resp.status >= 400:
+                raise HdlCloudError("cloud_unavailable", f"HTTP {resp.status}")
+            return await resp.json(content_type=None)
+
+    def _relaxed_session(self) -> aiohttp.ClientSession:
+        if self._relaxed is None:
+            self._relaxed = async_get_clientsession(self._hass, verify_ssl=False)
+        return self._relaxed
 
     async def async_region(self, account: str) -> str:
         body = signed({"account": account})
@@ -184,6 +256,13 @@ class HdlCloud:
         prefix = str(data.get("headerPrefix") or "")
         token = str(data["accessToken"])
         self._token = token if token.lower().startswith("bearer ") else f"{prefix}{token}"
+        self._account = account
+        try:
+            expires_in = float(data.get("expiresIn") or 0)
+        except (TypeError, ValueError):
+            expires_in = 0.0
+        # expiresIn 单位是秒；没给就按 30 分钟算，宁可早一点重登也不要打到 401
+        self._expires_at = time.time() + (expires_in or 1800)
         return self._token
 
     async def async_houses(self) -> list[dict[str, Any]]:
@@ -223,6 +302,59 @@ class HdlCloud:
         if len(houses) == 1:
             return await self.async_secret_for_house(houses[0]), houses
         raise HdlCloudError("cloud_need_house", "账号下有多个住宅，需要选择")
+
+    async def async_secret_for_home(self, home_id: Any) -> str:
+        """按网关自己上报的 homeId 在住宅列表里找到对应住宅并取密钥。"""
+        houses = await self.async_houses()
+        if not houses:
+            raise HdlCloudError("cloud_no_home", "账号下没有住宅")
+        house = pick_house(houses, home_id)
+        if house is None:
+            raise HdlCloudError("cloud_no_home", f"账号下找不到 homeId={home_id} 的住宅")
+        return await self.async_secret_for_house(house)
+
+
+def pick_house(houses: list[dict[str, Any]], home_id: Any) -> dict[str, Any] | None:
+    """住宅列表里按 homeId 找；没给 homeId 时，只有唯一住宅才敢直接用。"""
+    if home_id not in (None, "", 0, "0"):
+        for house in houses:
+            if str(house.get("home_id")) == str(home_id) or str(house.get("id")) == str(home_id):
+                return house
+        return None
+    return houses[0] if len(houses) == 1 else None
+
+
+async def async_load_session(hass: HomeAssistant) -> HdlCloud | None:
+    """读本地保存的云端会话；没有或已过期都返回 None（需要重新登录）。"""
+    store = Store(hass, STORE_VERSION, STORE_KEY)
+    try:
+        state = await store.async_load()
+    except Exception as err:  # noqa: BLE001 - 读不出来就当没登录
+        LOGGER.warning("读取 HDL 云端会话失败，按未登录处理: %s", err)
+        return None
+    LOGGER.debug("已读取云端会话: %s", store.path)
+    if not isinstance(state, dict) or not state.get("token"):
+        return None
+    client = HdlCloud.from_state(hass, state)
+    if client.is_valid():
+        return client
+    LOGGER.info("HDL 云端令牌已过期，需要重新登录")
+    await async_clear_session(hass)
+    return None
+
+
+async def async_save_session(hass: HomeAssistant, client: HdlCloud) -> None:
+    """令牌落盘：有效期内再开集成不再要账号密码。"""
+    store = Store(hass, STORE_VERSION, STORE_KEY)
+    await store.async_save(client.to_state())
+
+
+async def async_clear_session(hass: HomeAssistant) -> None:
+    """令牌失效或账号出错时清掉，避免一直拿坏令牌去请求。"""
+    store = Store(hass, STORE_VERSION, STORE_KEY)
+    await store.async_remove()
+
+
 async def async_login_and_houses(
     hass: HomeAssistant, account: str, password: str
 ) -> tuple[HdlCloud, list[dict[str, Any]]]:
