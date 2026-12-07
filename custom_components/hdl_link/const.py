@@ -77,9 +77,15 @@ SPK_PLATFORM: Final[dict[str, tuple[str, str]]] = {
     "sensor.light": ("sensor", "照度"),
     "sensor.co2": ("sensor", "CO₂"),
     "sensor.pm25": ("sensor", "PM2.5"),
+    "sensor.pm10": ("sensor", "PM10"),
     "sensor.tvoc": ("sensor", "TVOC"),
+    # 空气质量一体机（一个功能点带 温度/湿度/CO₂/PM2.5/TVOC）
+    "sensor.environment.hailin": ("sensor", "空气质量"),
     # 二元传感器
     "sensor.pir": ("binary_sensor", "人体感应"),
+    "sensor.pir_hold": ("binary_sensor", "人体存在"),
+    "sensor.megahealth": ("binary_sensor", "人体存在（毫米波）"),
+    "sensor.hdl_mmw_pose": ("binary_sensor", "人体存在（毫米波）"),
     "sensor.doorwindow": ("binary_sensor", "门磁"),
     "sensor.smoke": ("binary_sensor", "烟雾"),
     "sensor.gas": ("binary_sensor", "燃气"),
@@ -94,9 +100,13 @@ SPK_PLATFORM: Final[dict[str, tuple[str, str]]] = {
     "curtain.switch": ("cover", "开关停窗帘"),
     # 暖通
     "hvac.ac": ("climate", "空调"),
-    "hvac.fan": ("fan", "风机"),
-    "hvac.airFresh": ("humidifier", "新风"),
     "hvac.cac": ("climate", "中央空调"),
+    "hvac.floorHeat": ("climate", "地暖"),
+    "hvac.fan": ("fan", "风机"),
+    "hvac.fan.tuya_ef101": ("fan", "风机（涂鸦）"),
+    "hvac.airFresh": ("fan", "新风"),
+    "hvac.airFresh.jinmao": ("fan", "新风（金茂）"),
+    "hvac.air.tuya_epi345": ("fan", "空气净化（涂鸦）"),
 }
 
 # 缺少上表条目时按前缀兜底
@@ -115,6 +125,8 @@ PLATFORM_TITLES: Final[dict[str, str]] = {
     "sensor": "数值传感器",
     "binary_sensor": "二元传感器",
     "cover": "窗帘",
+    "climate": "暖通",
+    "fan": "风机 / 新风",
     "button": "场景",
 }
 
@@ -186,12 +198,32 @@ SENSOR_KEYS: Final[dict[str, tuple[str, str, str | None]]] = {
     "sensor.light": ("illuminance", "illuminance", "lx"),
     "sensor.co2": ("co2", "carbon_dioxide", "ppm"),
     "sensor.pm25": ("pm25", "pm25", "µg/m³"),
+    "sensor.pm10": ("pm10", "pm10", "µg/m³"),
     "sensor.tvoc": ("tvoc", None, "µg/m³"),
+}
+
+#: 一个功能点带多个数值属性的（一体式空气质量）
+MULTI_SENSOR_KEYS: Final[dict[str, tuple[tuple[str, str, str | None, str], ...]]] = {
+    "sensor.environment.hailin": (
+        ("temperature", "temperature", "°C", "温度"),
+        ("humidity", "humidity", "%", "湿度"),
+        ("co2", "carbon_dioxide", "ppm", "CO₂"),
+        ("pm25", "pm25", "µg/m³", "PM2.5"),
+        ("tvoc", None, "µg/m³", "TVOC"),
+    ),
+}
+
+#: 挂在二元传感器功能点上的附加数值实体（毫米波人体存在带照度）
+EXTRA_SENSOR_KEYS: Final[dict[str, tuple[tuple[str, str, str | None, str], ...]]] = {
+    "sensor.hdl_mmw_pose": (("lux", "illuminance", "lx", "照度"),),
 }
 
 BINARY_SENSOR_KEYS: Final[dict[str, tuple[str, str]]] = {
     # spk: (属性键候选, HA device_class)
     "sensor.pir": ("people_status", "motion"),
+    "sensor.pir_hold": ("people_status", "occupancy"),
+    "sensor.hdl_mmw_pose": ("people_status", "occupancy"),
+    "sensor.megahealth": ("people_status", "occupancy"),
     "sensor.doorwindow": ("door_status", "door"),
     "sensor.smoke": ("smoke_status", "smoke"),
     "sensor.gas": ("gas_status", "gas"),

@@ -17,6 +17,7 @@ PARALLEL_UPDATES = 0
 
 DEVICE_CLASS_MAP = {
     "motion": BinarySensorDeviceClass.MOTION,
+    "occupancy": BinarySensorDeviceClass.OCCUPANCY,
     "door": BinarySensorDeviceClass.DOOR,
     "smoke": BinarySensorDeviceClass.SMOKE,
     "gas": BinarySensorDeviceClass.GAS,
@@ -26,6 +27,7 @@ DEVICE_CLASS_MAP = {
 
 TYPE_LABEL = {
     "motion": "人体感应",
+    "occupancy": "人体存在",
     "door": "门磁",
     "smoke": "烟感",
     "gas": "燃气",
@@ -71,7 +73,11 @@ class HdlBinarySensor(HdlEntity, BinarySensorEntity):
         raw = self.value(self._key)
         if raw is None:
             return None
-        return str(raw).strip().lower() in ON_VALUES
+        text = str(raw).strip().lower()
+        # 有些人体存在传感器回 0–5 的人数字段（0 表示无人）
+        if text.isdigit():
+            return int(text) > 0
+        return text in ON_VALUES
 
     @property
     def available(self) -> bool:
