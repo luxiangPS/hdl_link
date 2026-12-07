@@ -71,6 +71,7 @@ CLOUD_ERRORS = {
     "cloud_auth_failed",
     "cloud_unavailable",
     "cloud_rate_limited",
+    "cloud_not_configured",
     "cloud_no_home",
     "cloud_no_secret",
     "cloud_error",

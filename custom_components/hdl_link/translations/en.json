@@ -95,7 +95,8 @@
       "cloud_no_home": "No house found for this account",
       "cloud_no_secret": "No secret available for this house, enter it manually instead",
       "cloud_error": "HDL Cloud returned an error, try again later",
-      "cloud_rate_limited": "HDL Cloud is rate limiting; please retry in a moment"
+      "cloud_rate_limited": "HDL Cloud is rate limiting; please retry in a moment",
+      "cloud_not_configured": "Cloud signing credentials missing: put them in hdl_link_cloud.json in the config folder"
     },
     "abort": {
       "already_configured": "This gateway is already configured.",
@@ -184,7 +185,8 @@
       "cloud_no_home": "No home found under this account",
       "cloud_no_secret": "This home has no usable key, fill it in manually instead",
       "cloud_error": "HDL Cloud returned an error, try again later",
-      "cloud_rate_limited": "HDL Cloud is rate limiting; please retry in a moment"
+      "cloud_rate_limited": "HDL Cloud is rate limiting; please retry in a moment",
+      "cloud_not_configured": "Cloud signing credentials missing: put them in hdl_link_cloud.json in the config folder"
     }
   }
 }

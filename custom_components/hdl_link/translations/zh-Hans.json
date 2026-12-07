@@ -95,7 +95,8 @@
       "cloud_no_home": "该账号下没有可用住宅",
       "cloud_no_secret": "该住宅没有可用密钥，可改用手动填写",
       "cloud_error": "HDL 云端返回错误，请稍后重试",
-      "cloud_rate_limited": "HDL 云端限流了，请等一会儿再试"
+      "cloud_rate_limited": "HDL 云端限流了，请等一会儿再试",
+      "cloud_not_configured": "缺少云端签名凭据：请把凭据放在配置目录的 hdl_link_cloud.json"
     },
     "abort": {
       "already_configured": "该网关已经完成接入。",
@@ -184,7 +185,8 @@
       "cloud_no_home": "该账号下没有可用住宅",
       "cloud_no_secret": "该住宅没有可用密钥，可改用手动填写",
       "cloud_error": "HDL 云端返回错误，请稍后重试",
-      "cloud_rate_limited": "HDL 云端限流了，请等一会儿再试"
+      "cloud_rate_limited": "HDL 云端限流了，请等一会儿再试",
+      "cloud_not_configured": "缺少云端签名凭据：请把凭据放在配置目录的 hdl_link_cloud.json"
     }
   }
 }

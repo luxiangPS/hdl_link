@@ -1,19 +1,15 @@
-"""HDL 云端接口：登录拿令牌 → 拉住宅列表 → 取住宅本地密钥（localSecret）。
+"""HDL 云端对接：登录拿令牌 → 拉住宅列表 → 取住宅本地密钥。
 
-对齐 HDL Studio 的调用方式：
-  POST /smart-footstone/region/regionByUserAccount      账号归属区域
-  POST /basis-footstone/mgmt/user/oauth/login           账号密码登录
-  POST /home-wisdom/program/home/list                   住宅列表（含 localSecret）
-  POST /iot-cloud/mgmt/community/houseExtend/applyLocalSecret  申请/查询住宅密钥
-
-签名规则（与 Studio 一致）：参数按 key 升序、跳过空值拼成 k=v&...，
-去掉末尾 & 后追加 SECRET_KEY，取 MD5 小写十六进制。
+签名凭据不写进代码：放 HA 配置目录下的 `hdl_link_cloud.json`
+（或用环境变量 HDL_CLOUD_APP_KEY / HDL_CLOUD_APP_SECRET），文件不入版本库。
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import os
 import time
 from typing import Any
 
@@ -22,9 +18,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
-#: Studio 桌面端使用的应用标识
-APP_KEY = "HDL-STUDIO-SYSTEM"
-APP_SECRET = "SeJ8Y88vbakcnvHDG1tDUqzLWYstuO"
+#: 签名凭据的来源：配置目录下的这个文件（不入版本库），或两个环境变量
+CRED_FILE = "hdl_link_cloud.json"
+ENV_APP_KEY = "HDL_CLOUD_APP_KEY"
+ENV_APP_SECRET = "HDL_CLOUD_APP_SECRET"
 
 #: 区域查询走中心服务器，登录与后续业务走账号归属区域
 CENTRE_URL = "https://nearest.hdlcontrol.com"
@@ -61,8 +58,30 @@ def _render(value: Any) -> str:
     return str(value)
 
 
-def sign_params(params: dict[str, Any]) -> str:
-    """按 Studio 的 GetLoginSign 规则算签名。"""
+def load_credentials(config_dir: str | None) -> tuple[str, str]:
+    """读签名凭据（appKey / 签名密钥）。先环境变量，再配置目录里的 JSON；读不到返回空。"""
+    app_key = os.environ.get(ENV_APP_KEY, "").strip()
+    app_secret = os.environ.get(ENV_APP_SECRET, "").strip()
+    if app_key and app_secret:
+        return app_key, app_secret
+    if not config_dir:
+        return "", ""
+    path = os.path.join(config_dir, CRED_FILE)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    return (
+        str(data.get("app_key") or "").strip(),
+        str(data.get("app_secret") or "").strip(),
+    )
+
+
+def sign_params(params: dict[str, Any], secret: str) -> str:
+    """按云端约定的规则算签名（密钥由调用方提供）。"""
     parts = []
     for key in sorted(params):
         value = params[key]
@@ -72,24 +91,15 @@ def sign_params(params: dict[str, Any]) -> str:
         if text == "":
             continue
         parts.append(f"{key}={text}")
-    return hashlib.md5(("&".join(parts) + APP_SECRET).encode()).hexdigest()
+    return hashlib.md5(("&".join(parts) + secret).encode()).hexdigest()
 
 
-def signed(params: dict[str, Any], secret: str = APP_SECRET) -> dict[str, Any]:
-    """补上 appKey / timestamp / sign（sign 用给定密钥，便于自测）。"""
+def signed(params: dict[str, Any], secret: str, app_key: str) -> dict[str, Any]:
+    """补上 appKey / timestamp / sign。"""
     body = dict(params)
-    body["appKey"] = APP_KEY
+    body["appKey"] = app_key
     body["timestamp"] = int(time.time())
-    parts = []
-    for key in sorted(body):
-        value = body[key]
-        if value is None:
-            continue
-        text = _render(value)
-        if text == "":
-            continue
-        parts.append(f"{key}={text}")
-    body["sign"] = hashlib.md5(("&".join(parts) + secret).encode()).hexdigest()
+    body["sign"] = sign_params(body, secret)
     return body
 
 
@@ -156,6 +166,10 @@ class HdlCloud:
         self._session = async_get_clientsession(hass) if hass is not None else None
         self._relaxed: aiohttp.ClientSession | None = None
         self._region = DEFAULT_REGION_URL
+        self._app_key = ""
+        self._app_secret = ""
+        if hass is not None:
+            self._app_key, self._app_secret = load_credentials(hass.config.config_dir)
         self._token = ""
         self._account = ""
         self._expires_at = 0.0
@@ -234,8 +248,23 @@ class HdlCloud:
             self._relaxed = async_get_clientsession(self._hass, verify_ssl=False)
         return self._relaxed
 
+    def _require_credentials(self) -> None:
+        """签名凭据缺失时给出明确提示，而不是发一个必然被拒的请求。"""
+        if not self._app_key or not self._app_secret:
+            if self._hass is not None:
+                self._app_key, self._app_secret = load_credentials(self._hass.config.config_dir)
+        if not self._app_key or not self._app_secret:
+            raise HdlCloudError(
+                "cloud_not_configured",
+                f"缺少签名凭据：请在配置目录放置 {CRED_FILE}，或设置 {ENV_APP_KEY} / {ENV_APP_SECRET}",
+            )
+
+    def _signed(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_credentials()
+        return signed(params, self._app_secret, self._app_key)
+
     async def async_region(self, account: str) -> str:
-        body = signed({"account": account})
+        body = self._signed({"account": account})
         data = await self._post(CENTRE_URL + REGION_PATH, body)
         if isinstance(data, dict) and data.get("regionUrl"):
             self._region = str(data["regionUrl"]).rstrip("/")
@@ -243,7 +272,7 @@ class HdlCloud:
 
     async def async_login(self, account: str, password: str) -> str:
         await self.async_region(account)
-        body = signed(
+        body = self._signed(
             {
                 "account": account,
                 "loginPwd": password,
@@ -270,7 +299,7 @@ class HdlCloud:
         return house_options(data)
 
     async def async_apply_secret(self, house_id: Any) -> str:
-        body = signed({"houseId": house_id})
+        body = self._signed({"houseId": house_id})
         data = await self._post(self._region + APPLY_SECRET_PATH, body, auth=True)
         return extract_secret(data)
 
