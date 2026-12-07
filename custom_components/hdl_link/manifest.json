@@ -5,7 +5,11 @@
     "@HDL"
   ],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom"
+  ],
   "after_dependencies": [],
   "documentation": "https://github.com/luxiangPS/hdl_link",
   "integration_type": "hub",
@@ -16,9 +20,5 @@
   ],
   "quality_scale": "bronze",
   "requirements": [],
-  "version": "3.6.2"
+  "version": "3.7.0"
 }
-
-
-
-

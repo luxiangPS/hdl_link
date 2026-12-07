@@ -1,0 +1,1202 @@
+/* HDL LINK 空间视图
+ *
+ * 一个模块同时提供两种形态：
+ *   hdl-link-room-card    Lovelace 卡片，可拖进任意面板
+ *   hdl-link-room-panel   侧边栏全屏视图
+ *
+ * 房间与设备坐标由后端 WebSocket 提供（hdl_link/spatial/*），
+ * Three.js 走同目录 vendor 本地加载，不依赖外网。
+ */
+
+import * as THREE from './vendor/three.module.min.js';
+
+const WS_GET = 'hdl_link/spatial/get';
+const WS_SET = 'hdl_link/spatial/set';
+
+const CSS = `
+  :host { display: block; }
+  .wrap {
+    position: relative; width: 100%; height: 100%; overflow: hidden;
+    border-radius: var(--ha-card-border-radius, 14px);
+    background: radial-gradient(120% 90% at 50% 6%, #0a1a2b 0%, #05090f 58%, #03060a 100%);
+    color: #dbe7f2; font-family: var(--ha-font-family-body, -apple-system, "PingFang SC", sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+  .scene { position: absolute; inset: 0; }
+  .scene canvas { display: block; width: 100% !important; height: 100% !important; }
+  .labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+
+  .lbl {
+    position: absolute; left: 0; top: 0; padding: 3px 9px; border-radius: 999px;
+    font-size: 11px; white-space: nowrap; transition: opacity .25s, border-color .25s, color .25s;
+    background: rgba(9,20,32,.74); border: 1px solid rgba(110,242,255,.22);
+    color: #a9d8e8; backdrop-filter: blur(8px);
+  }
+  .lbl.on { border-color: rgba(255,176,102,.55); color: #ffd9b0; }
+  .lbl.sel { border-color: rgba(110,242,255,.9); color: #bdf6ff;
+    box-shadow: 0 0 0 3px rgba(110,242,255,.12), 0 0 18px rgba(110,242,255,.35); }
+
+  .hud { position: absolute; left: 16px; top: 14px; display: flex; flex-direction: column; gap: 10px;
+    max-width: 46%; }
+  .title { display: flex; align-items: center; gap: 8px; font-size: 13px; letter-spacing: .06em;
+    color: #e8f4ff; font-weight: 600; }
+  .title span { font-weight: 400; color: #7fb4c9; letter-spacing: .02em; }
+  .meta { font-size: 10.5px; color: #5d7e93; letter-spacing: .04em; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+  .chip { font-size: 11px; padding: 3px 8px; border-radius: 7px; color: #86b0c4;
+    background: rgba(12,26,38,.78); border: 1px solid rgba(90,140,170,.2); }
+  .chip.on { color: #ffc894; border-color: rgba(255,176,102,.36); background: rgba(46,32,18,.6); }
+  .chip.cool.on { color: #9eefff; border-color: rgba(110,242,255,.36); background: rgba(12,44,56,.6); }
+
+  .tools { position: absolute; right: 16px; top: 14px; display: flex; gap: 8px; }
+  .btn { font-size: 11.5px; padding: 6px 11px; border-radius: 8px; cursor: pointer;
+    color: #9fd8e8; background: rgba(12,26,38,.8); border: 1px solid rgba(110,242,255,.22);
+    transition: .2s; user-select: none; }
+  .btn:hover { background: rgba(110,242,255,.12); border-color: rgba(110,242,255,.5); }
+  .btn.active { color: #c9f6ff; background: rgba(110,242,255,.15);
+    border-color: rgba(110,242,255,.68); box-shadow: inset 0 0 18px rgba(60,220,255,.18); }
+
+  .status { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 999px;
+    font-size: 12px; color: #9dbccd; white-space: nowrap; max-width: 90%;
+    background: rgba(10,22,34,.8); border: 1px solid rgba(90,140,170,.22);
+    backdrop-filter: blur(10px); transition: .35s; }
+  .status i { width: 6px; height: 6px; border-radius: 50%; background: #4b8ba3; flex: none;
+    box-shadow: 0 0 10px rgba(75,139,163,.9); transition: .3s; }
+  .status.warm { color: #ffd2a4; border-color: rgba(255,176,102,.4); }
+  .status.warm i { background: #ffb066; box-shadow: 0 0 14px #ffb066; }
+  .status.cool { color: #adeeff; border-color: rgba(110,242,255,.4); }
+  .status.cool i { background: #6ef2ff; box-shadow: 0 0 14px #6ef2ff; }
+
+  .hint { position: absolute; right: 16px; bottom: 18px; font-size: 10.5px; color: #55788d;
+    text-align: right; line-height: 1.7; opacity: 0; transition: .3s; }
+  .hint.on { opacity: 1; }
+  .hint b { color: #bdf6ff; font-weight: 500; }
+
+  .empty { position: absolute; inset: 0; display: grid; place-items: center;
+    font-size: 12.5px; color: #5d7e93; }
+`;
+
+/* ---------------- 纹理 ---------------- */
+function radialTex(inner, mid) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  gr.addColorStop(0, inner);
+  gr.addColorStop(0.42, mid || 'rgba(255,255,255,.24)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function ringTex() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  gr.addColorStop(0, 'rgba(255,255,255,0)');
+  gr.addColorStop(0.56, 'rgba(255,255,255,0)');
+  gr.addColorStop(0.74, 'rgba(255,255,255,.75)');
+  gr.addColorStop(0.86, 'rgba(255,255,255,.26)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function wallTex() {
+  const c = document.createElement('canvas');
+  c.width = 8;
+  c.height = 256;
+  const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 256);
+  gr.addColorStop(0, '#1b3f55');
+  gr.addColorStop(0.34, '#133245');
+  gr.addColorStop(0.72, '#0c2130');
+  gr.addColorStop(1, '#07131d');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 8, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+const HALO_TEX = radialTex('rgba(255,255,255,.95)', 'rgba(200,235,255,.28)');
+const GLOW_TEX = radialTex('rgba(255,255,255,1)', 'rgba(170,235,255,.35)');
+const RING_TEX = ringTex();
+const WALL_TEX = wallTex();
+
+const WARM = new THREE.Color(0xffb066);
+const COOL = new THREE.Color(0x6ef2ff);
+
+/* ---------------- 光锥 ---------------- */
+function makeCone(radius, height, color, strength) {
+  const geo = new THREE.ConeGeometry(radius, height, 36, 1, true);
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uColor: { value: new THREE.Color(color) },
+      uOpacity: { value: 0 },
+      uStrength: { value: strength || 0.52 },
+    },
+    vertexShader: `
+      varying float vH;
+      void main(){
+        vH = (position.y + ${(height / 2).toFixed(3)}) / ${height.toFixed(3)};
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor; uniform float uOpacity; uniform float uStrength;
+      varying float vH;
+      void main(){
+        float a = pow(clamp(vH, 0.0, 1.0), 1.6);
+        gl_FragColor = vec4(uColor, a * uStrength * uOpacity);
+      }`,
+  });
+  return new THREE.Mesh(geo, mat);
+}
+
+/* ---------------- 场景 ---------------- */
+class RoomScene {
+  constructor(container, labels, hooks) {
+    this.container = container;
+    this.labelHost = labels;
+    this.hooks = hooks || {};
+    this.devices = [];
+    this.shocks = [];
+    this.room = { w: 6.4, d: 5.2, h: 2.8 };
+    this.assignMode = false;
+    this.selected = null;
+    this.placed = [];
+    this._tmp = new THREE.Vector3();
+    this._raf = 0;
+    this._visible = true;
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.fog = new THREE.FogExp2(0x04070d, 0.016);
+
+    this.camera = new THREE.OrthographicCamera(-5, 5, 3, -3, 0.1, 200);
+
+    this.scene.add(new THREE.HemisphereLight(0x3f7f9e, 0x061019, 1.35));
+    const key = new THREE.DirectionalLight(0x8fd6f0, 1.0);
+    key.position.set(5, 9, 7);
+    this.scene.add(key);
+    const fill = new THREE.DirectionalLight(0x2f6f8f, 0.5);
+    fill.position.set(-6, 4, -4);
+    this.scene.add(fill);
+
+    this.shell = new THREE.Group();
+    this.scene.add(this.shell);
+
+    this.ray = new THREE.Raycaster();
+    this.mouse = new THREE.Vector2();
+    this.pointer = new THREE.Vector2();
+    this.surfaces = {};
+
+    this._bindPointer();
+    this._observe();
+    this._loop();
+  }
+
+  /* ---- 尺寸自适应 ---- */
+  _observe() {
+    this.ro = new ResizeObserver(() => this._resize());
+    this.ro.observe(this.container);
+    this._resize();
+  }
+
+  _resize() {
+    const w = this.container.clientWidth || 600;
+    const h = this.container.clientHeight || 400;
+    if (w === this.width && h === this.height) return;
+    this.width = w;
+    this.height = h;
+    this.renderer.setSize(w, h, false);
+    this._fitCamera();
+  }
+
+  _fitCamera() {
+    const { w, d, h } = this.room;
+    const aspect = Math.max(this.width, 1) / Math.max(this.height, 1);
+
+    // 以 6.4×5.2×2.8 的客厅为基准，按对角跨度等比缩放视锥，
+    // 保证不同尺寸的房间在同一个俯角下构图一致（不会小房间糊满屏）
+    const spanX = (w + d) * 0.707;
+    const k = spanX / 8.2;
+
+    let viewH = 7.9 * k;
+    let viewW = viewH * aspect;
+    const needW = spanX * 1.16;
+    if (viewW < needW) {
+      viewW = needW;
+      viewH = viewW / aspect;
+    }
+
+    this.camera.left = -viewW / 2;
+    this.camera.right = viewW / 2;
+    this.camera.top = viewH / 2;
+    this.camera.bottom = -viewH / 2;
+    this.camera.position.set(9.6, 8.0, 11.7);
+    this.camera.lookAt(-1.15 * k, 1.32 * k, 0.95 * k);
+    this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld();
+  }
+
+  /* ---- 房间外壳 ---- */
+  setRoom(room) {
+    const changed =
+      !this.room ||
+      room.w !== this.room.w ||
+      room.d !== this.room.d ||
+      room.h !== this.room.h;
+    this.room = { w: room.w, d: room.d, h: room.h };
+    if (changed || !this.shell.children.length) {
+      this._buildShell();
+      this._fitCamera();
+    }
+  }
+
+  _buildShell() {
+    while (this.shell.children.length) {
+      const child = this.shell.children.pop();
+      child.geometry?.dispose?.();
+      if (child.material) {
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        mats.forEach((m) => m.dispose?.());
+      }
+    }
+
+    const { w, d, h } = this.room;
+    const X0 = -w / 2;
+    const X1 = w / 2;
+    const Z0 = -d / 2;
+    const Z1 = d / 2;
+
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, d),
+      new THREE.MeshStandardMaterial({ color: 0x101d29, roughness: 0.8, metalness: 0.28 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.userData.surface = 'floor';
+    this.shell.add(floor);
+
+    // 地面网格按房间实际长宽生成（GridHelper 只能是正方形，会溢出房间边界）
+    const pts = [];
+    for (let x = -w / 2; x <= w / 2 + 1e-6; x += 0.8) pts.push(x, 0, -d / 2, x, 0, d / 2);
+    for (let z = -d / 2; z <= d / 2 + 1e-6; z += 0.8) pts.push(-w / 2, 0, z, w / 2, 0, z);
+    const gridGeo = new THREE.BufferGeometry();
+    gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    const grid = new THREE.LineSegments(
+      gridGeo,
+      new THREE.LineBasicMaterial({ color: 0x27607d, transparent: true, opacity: 0.42 })
+    );
+    grid.position.y = 0.004;
+    this.shell.add(grid);
+
+    const wallMat = new THREE.MeshBasicMaterial({ map: WALL_TEX, side: THREE.DoubleSide });
+    const back = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat);
+    back.position.set(0, h / 2, Z0);
+    back.userData.surface = 'wall';
+    this.shell.add(back);
+
+    const left = new THREE.Mesh(new THREE.PlaneGeometry(d, h), wallMat);
+    left.rotation.y = Math.PI / 2;
+    left.position.set(X0, h / 2, 0);
+    left.userData.surface = 'left';
+    this.shell.add(left);
+
+    const ceil = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, d),
+      new THREE.MeshBasicMaterial({
+        color: 0x0a1826,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.06,
+      })
+    );
+    ceil.rotation.x = Math.PI / 2;
+    ceil.position.y = h;
+    ceil.userData.surface = 'ceiling';
+    this.shell.add(ceil);
+
+    const glass = new THREE.Mesh(
+      new THREE.PlaneGeometry(d, h),
+      new THREE.MeshBasicMaterial({
+        color: 0x2a6d8c,
+        transparent: true,
+        opacity: 0.05,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    glass.rotation.y = -Math.PI / 2;
+    glass.position.set(X1, h / 2, 0);
+    this.shell.add(glass);
+
+    this.surfaces = { floor, wall: back, left, ceiling: ceil };
+
+    const line = (pts, color, opacity) => {
+      const geo = new THREE.BufferGeometry().setFromPoints(
+        pts.map((p) => new THREE.Vector3(p[0], p[1], p[2]))
+      );
+      this.shell.add(
+        new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity }))
+      );
+    };
+
+    line([[X0, 0, Z0], [X1, 0, Z0]], 0x5fd8f5, 0.45);
+    line([[X0, 0, Z1], [X1, 0, Z1]], 0x5fd8f5, 0.2);
+    line([[X0, 0, Z0], [X0, 0, Z1]], 0x5fd8f5, 0.2);
+    line([[X1, 0, Z0], [X1, 0, Z1]], 0x5fd8f5, 0.2);
+    line([[X0, 0, Z0], [X0, h, Z0]], 0x2fd3f5, 0.22);
+    line([[X1, 0, Z0], [X1, h, Z0]], 0x2fd3f5, 0.12);
+    line([[X0, 0, Z1], [X0, h, Z1]], 0x2fd3f5, 0.1);
+    line([[X0, h, Z0], [X1, h, Z0]], 0x3aa8c9, 0.16);
+    line([[X0, h, Z0], [X0, h, Z1]], 0x3aa8c9, 0.1);
+  }
+
+  /* ---- 设备 ---- */
+  setDevices(list) {
+    // 已存在且域相同的复用，避免每帧重建
+    const keep = new Map(this.devices.map((d) => [d.entity_id, d]));
+    const next = [];
+
+    list.forEach((item) => {
+      const prev = keep.get(item.entity_id);
+      let dev = prev;
+      if (!dev || dev.domain !== item.domain) {
+        if (dev) this._removeDevice(dev);
+        dev = this._createDevice(item);
+      }
+      dev.data = item;
+      dev.targetPos.set(item.x, item.y, item.z);
+      dev.group.position.copy(dev.targetPos);
+      dev.hit.position.copy(dev.targetPos);
+      next.push(dev);
+    });
+
+    this.devices.forEach((d) => {
+      if (!next.includes(d)) this._removeDevice(d);
+    });
+    this.devices = next;
+  }
+
+  _createDevice(item) {
+    const group = new THREE.Group();
+    this.scene.add(group);
+
+    const label = document.createElement('div');
+    label.className = 'lbl';
+    label.textContent = item.name;
+    this.labelHost.appendChild(label);
+
+    const dev = {
+      entity_id: item.entity_id,
+      domain: item.domain,
+      name: item.name,
+      surface: item.surface,
+      group,
+      label,
+      targetPos: new THREE.Vector3(item.x, item.y, item.z),
+      level: 0,
+      target: 0,
+      flash: 0,
+      on: false,
+    };
+
+    const hit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.55, 0.55, 0.55),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hit.userData.device = dev;
+    this.scene.add(hit);
+    dev.hit = hit;
+
+    this._buildFixture(dev);
+    return dev;
+  }
+
+  _buildFixture(dev) {
+    const h = this.room.h;
+    const g = dev.group;
+    const isCeilingLight = dev.domain === 'light' && dev.surface === 'ceiling';
+
+    if (isCeilingLight) {
+      const housing = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.36, 0.4, 0.07, 36),
+        new THREE.MeshStandardMaterial({ color: 0x0c1f2e, metalness: 0.8, roughness: 0.28 })
+      );
+      housing.position.y = 0.045;
+      g.add(housing);
+
+      const face = new THREE.Mesh(
+        new THREE.CircleGeometry(0.33, 36),
+        new THREE.MeshBasicMaterial({ color: 0xffb066, transparent: true, opacity: 0.2 })
+      );
+      face.rotation.x = Math.PI / 2;
+      face.position.y = 0.004;
+      g.add(face);
+      dev.face = face;
+
+      const cone = makeCone(1.15, h, 0xffb066, 0.58);
+      cone.position.y = -h / 2;
+      g.add(cone);
+      dev.cone = cone;
+
+      const outer = makeCone(1.85, h, 0xffb066, 0.22);
+      outer.position.y = -h / 2;
+      g.add(outer);
+      dev.outer = outer;
+
+      const pool = this._makePool(1.35);
+      pool.position.y = -dev.targetPos.y + 0.018;
+      g.add(pool);
+      dev.pool = pool;
+
+      const halo = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: HALO_TEX,
+          color: 0xffb066,
+          transparent: true,
+          opacity: 0.5,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      halo.scale.setScalar(1.9);
+      g.add(halo);
+      dev.halo = halo;
+
+      const light = new THREE.PointLight(0xffb066, 0, 9, 2);
+      light.position.y = -0.3;
+      g.add(light);
+      dev.light = light;
+
+    } else if (dev.domain === 'light') {
+      const shade = new THREE.Mesh(
+        new THREE.SphereGeometry(0.17, 22, 16),
+        new THREE.MeshBasicMaterial({ color: 0xffb066, transparent: true, opacity: 0.22 })
+      );
+      g.add(shade);
+      dev.face = shade;
+
+      const halo = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: HALO_TEX,
+          color: 0xffb066,
+          transparent: true,
+          opacity: 0.4,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      halo.scale.setScalar(1.2);
+      g.add(halo);
+      dev.halo = halo;
+
+      const pool = this._makePool(1.0);
+      pool.position.y = -dev.targetPos.y + 0.02;
+      g.add(pool);
+      dev.pool = pool;
+
+    } else if (dev.domain === 'climate') {
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(1.0, 0.3, 0.22),
+        new THREE.MeshStandardMaterial({ color: 0x0e2130, metalness: 0.55, roughness: 0.42 })
+      );
+      g.add(body);
+      dev.body = body;
+
+      const vent = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.88, 0.05),
+        new THREE.MeshBasicMaterial({ color: 0x6ef2ff, transparent: true, opacity: 0.15 })
+      );
+      vent.position.set(0, -0.12, 0.115);
+      g.add(vent);
+      dev.vent = vent;
+
+    } else if (dev.domain === 'cover') {
+      dev.panels = [];
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x2f6280,
+        roughness: 0.7,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.34,
+      });
+      for (let i = 0; i < 2; i += 1) {
+        const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.0, Math.min(2.1, h - 0.6)), mat);
+        panel.rotation.y = Math.PI / 2;
+        panel.userData.baseZ = i === 0 ? -0.5 : 0.5;
+        panel.position.z = panel.userData.baseZ;
+        g.add(panel);
+        dev.panels.push(panel);
+      }
+
+    } else if (dev.domain === 'sensor' || dev.domain === 'binary_sensor') {
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.2, 0.045),
+        new THREE.MeshStandardMaterial({ color: 0x0e2231, metalness: 0.6, roughness: 0.4 })
+      );
+      g.add(body);
+      const led = new THREE.Mesh(
+        new THREE.CircleGeometry(0.026, 14),
+        new THREE.MeshBasicMaterial({ color: 0x6ef2ff, transparent: true, opacity: 0.5 })
+      );
+      led.position.set(0.045, 0.055, 0.024);
+      g.add(led);
+      dev.face = led;
+
+    } else {
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(0.26, 0.34, 0.06),
+        new THREE.MeshStandardMaterial({ color: 0x0d2231, metalness: 0.65, roughness: 0.35 })
+      );
+      g.add(body);
+      const face = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.2, 0.26),
+        new THREE.MeshBasicMaterial({ color: 0x1d6f8c, transparent: true, opacity: 0.6 })
+      );
+      face.position.z = 0.032;
+      g.add(face);
+      dev.face = face;
+    }
+  }
+
+  _makePool(radius) {
+    const m = new THREE.Mesh(
+      new THREE.CircleGeometry(radius, 40),
+      new THREE.MeshBasicMaterial({
+        map: GLOW_TEX,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        color: 0xffb066,
+      })
+    );
+    m.rotation.x = -Math.PI / 2;
+    return m;
+  }
+
+  _removeDevice(dev) {
+    this.scene.remove(dev.group);
+    this.scene.remove(dev.hit);
+    dev.hit.geometry.dispose();
+    dev.hit.material.dispose();
+    dev.label.remove();
+    dev.group.traverse((obj) => {
+      obj.geometry?.dispose?.();
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((m) => m.dispose?.());
+      }
+    });
+    if (this.selected === dev) this.selected = null;
+  }
+
+  /* ---- 状态同步 ---- */
+  setStates(getState) {
+    this.devices.forEach((dev) => {
+      const state = getState(dev.entity_id);
+      let on = false;
+      let level = 0;
+
+      if (state) {
+        const domain = dev.domain;
+        if (domain === 'light') {
+          on = state.state === 'on';
+          const bri = state.attributes.brightness;
+          level = on ? (typeof bri === 'number' ? Math.max(0.12, bri / 255) : 1) : 0;
+        } else if (domain === 'climate') {
+          on = state.state !== 'off' && state.state !== 'unavailable';
+          level = on ? 0.75 : 0;
+        } else if (domain === 'cover') {
+          const pos = state.attributes.current_position;
+          on = typeof pos === 'number' ? pos > 5 : state.state === 'open';
+          level = typeof pos === 'number' ? pos / 100 : on ? 1 : 0;
+        } else if (domain === 'fan') {
+          on = state.state === 'on';
+          level = on ? 0.7 : 0;
+        } else {
+          on = state.state === 'on';
+          level = on ? 0.5 : 0;
+        }
+      }
+
+      if (on !== dev.on && this._ready) {
+        dev.flash = 1;
+        if (on) this._spawnShock(dev.targetPos, dev.domain === 'climate' ? 0x6ef2ff : 0xffb066, 1.6);
+      }
+      dev.on = on;
+      dev.target = level;
+    });
+    this._ready = true;
+  }
+
+  /* ---- 冲击波 ---- */
+  _spawnShock(pos, color, radius) {
+    while (this.shocks.length > 4) {
+      const old = this.shocks.shift();
+      this.scene.remove(old.m);
+      old.m.geometry.dispose();
+      old.m.material.dispose();
+    }
+    const make = (opacity, dur, mul) => {
+      const m = new THREE.Mesh(
+        new THREE.PlaneGeometry(2, 2),
+        new THREE.MeshBasicMaterial({
+          map: RING_TEX,
+          color,
+          transparent: true,
+          opacity,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+        })
+      );
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(pos.x, 0.02, pos.z);
+      m.scale.setScalar(0.3);
+      this.scene.add(m);
+      this.shocks.push({ m, life: 0, dur, radius: (radius || 3) * mul });
+    };
+    make(0.8, 1.05, 1);
+    make(0, 1.3, 1.3);
+  }
+
+  /* ---- 交互 ---- */
+  _bindPointer() {
+    const el = this.renderer.domElement;
+
+    el.addEventListener('pointermove', (ev) => {
+      const rect = el.getBoundingClientRect();
+      this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+
+      if (this.assignMode && this.selected) {
+        const p = this._projectToSurface(this.selected.surface);
+        if (p) {
+          this.selected.targetPos.copy(p);
+          this.selected.group.position.copy(p);
+          this.selected.hit.position.copy(p);
+          if (this._ghost) {
+            this._ghost.visible = true;
+            this._ghost.position.set(p.x, 0.03, p.z);
+          }
+          if (this._dropLine) {
+            this._dropLine.visible = true;
+            this._dropLine.geometry.setFromPoints([
+              p.clone(),
+              new THREE.Vector3(p.x, 0, p.z),
+            ]);
+            this._dropLine.geometry.attributes.position.needsUpdate = true;
+          }
+          this.hooks.onDrag?.(this.selected, p);
+        }
+      }
+    });
+
+    el.addEventListener('click', (ev) => {
+      const dev = this._pick(ev);
+      if (this.assignMode) {
+        if (dev) {
+          this.select(dev);
+        } else if (this.selected) {
+          this.hooks.onPlace?.(this.selected, this.selected.targetPos);
+        }
+        return;
+      }
+      if (dev) this.hooks.onPick?.(dev);
+    });
+  }
+
+  _pick(ev) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.mouse.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    this.mouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    this.ray.setFromCamera(this.mouse, this.camera);
+    const hit = this.ray.intersectObjects(this.devices.map((d) => d.hit), false)[0];
+    return hit ? hit.object.userData.device : null;
+  }
+
+  _projectToSurface(surface) {
+    this.ray.setFromCamera(this.pointer, this.camera);
+    const target = this.surfaces[surface] || this.surfaces.wall;
+    const hit = this.ray.intersectObject(target, false)[0];
+    if (!hit) return null;
+
+    const { w, d, h } = this.room;
+    const p = hit.point.clone();
+    p.x = THREE.MathUtils.clamp(p.x, -w / 2 + 0.25, w / 2 - 0.25);
+    p.z = THREE.MathUtils.clamp(p.z, -d / 2 + 0.12, d / 2 - 0.25);
+    p.y = THREE.MathUtils.clamp(p.y, 0.1, h - 0.04);
+
+    if (surface === 'ceiling') p.y = h - 0.06;
+    if (surface === 'wall') p.z = -d / 2 + 0.08;
+    if (surface === 'left') p.x = -w / 2 + 0.09;
+    if (surface === 'floor') p.y = 0;
+    return p;
+  }
+
+  setAssignMode(on) {
+    this.assignMode = on;
+    if (on) {
+      if (!this._ghost) {
+        this._ghost = new THREE.Mesh(
+          new THREE.RingGeometry(0.16, 0.2, 30),
+          new THREE.MeshBasicMaterial({
+            color: 0x6ef2ff,
+            transparent: true,
+            opacity: 0.85,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            blending: THREE.AdditiveBlending,
+          })
+        );
+        this._ghost.rotation.x = -Math.PI / 2;
+        this._ghost.visible = false;
+        this.scene.add(this._ghost);
+      }
+      if (!this._dropLine) {
+        this._dropLine = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+          new THREE.LineBasicMaterial({ color: 0x6ef2ff, transparent: true, opacity: 0.4 })
+        );
+        this._dropLine.visible = false;
+        this.scene.add(this._dropLine);
+      }
+    } else {
+      if (this._ghost) this._ghost.visible = false;
+      if (this._dropLine) this._dropLine.visible = false;
+      this.selected = null;
+      this.devices.forEach((d) => d.label.classList.remove('sel'));
+    }
+  }
+
+  select(dev) {
+    this.selected = dev;
+    this.devices.forEach((d) => d.label.classList.toggle('sel', d === dev));
+    this.hooks.onSelect?.(dev);
+  }
+
+  /* ---- 标签 ---- */
+  _updateLabels() {
+    const placed = [];
+    const showAll = this.assignMode;
+    this.devices.forEach((dev) => {
+      this._tmp
+        .set(
+          dev.targetPos.x,
+          dev.targetPos.y + (dev.surface === 'ceiling' ? -0.4 : 0.34),
+          dev.targetPos.z
+        )
+        .project(this.camera);
+
+      const x = (this._tmp.x * 0.5 + 0.5) * this.width;
+      let y = (-this._tmp.y * 0.5 + 0.5) * this.height;
+
+      const primary = dev.domain === 'light' || dev.domain === 'climate' || dev.domain === 'cover';
+      if (!showAll && !primary) {
+        dev.label.style.opacity = '0';
+        return;
+      }
+      for (let i = 0; i < 8; i += 1) {
+        const clash = placed.some((p) => Math.abs(p.x - x) < 92 && Math.abs(p.y - y) < 24);
+        if (!clash) break;
+        y += 26;
+      }
+      placed.push({ x, y });
+
+      dev.label.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px)`;
+      dev.label.style.opacity = x > -60 && x < this.width + 60 ? '1' : '0';
+      dev.label.classList.toggle('on', dev.on && dev.domain !== 'sensor');
+    });
+  }
+
+  /* ---- 渲染循环 ---- */
+  _loop() {
+    const clock = new THREE.Clock();
+    const tick = () => {
+      this._raf = requestAnimationFrame(tick);
+      if (!this._visible) return;
+
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+
+      this.devices.forEach((dev) => {
+        dev.level += (dev.target - dev.level) * Math.min(1, dt * 5.2);
+        dev.flash = Math.max(0, dev.flash - dt * 1.5);
+        const L = Math.min(1, dev.level + dev.flash * 0.35);
+
+        if (dev.face) {
+          if (dev.domain === 'light') dev.face.material.color.copy(COOL).lerp(WARM, dev.level);
+          dev.face.material.opacity = 0.16 + L * 0.76;
+        }
+        if (dev.cone) {
+          dev.cone.material.uniforms.uOpacity.value = L * (0.9 + Math.sin(t * 2.1) * 0.04);
+        }
+        if (dev.outer) {
+          dev.outer.material.uniforms.uOpacity.value = L * (0.24 + Math.sin(t * 1.7) * 0.03);
+        }
+        if (dev.pool) {
+          dev.pool.material.opacity = dev.level * 0.9;
+          dev.pool.scale.setScalar(0.84 + dev.level * 0.28);
+          dev.pool.material.color.copy(COOL).lerp(WARM, dev.level);
+        }
+        if (dev.halo) {
+          dev.halo.material.opacity = 0.2 + dev.level * 0.5;
+          dev.halo.material.color.copy(dev.domain === 'climate' ? COOL : WARM);
+        }
+        if (dev.light) dev.light.intensity = dev.level * 14;
+        if (dev.body) dev.body.material.opacity = 1;
+        if (dev.vent) dev.vent.material.opacity = 0.12 + dev.level * 0.6;
+        if (dev.panels) {
+          dev.panels.forEach((panel) => {
+            const dir = panel.userData.baseZ > 0 ? 1 : -1;
+            panel.position.z = panel.userData.baseZ + dev.level * 0.62 * dir;
+          });
+        }
+      });
+
+      for (let i = this.shocks.length - 1; i >= 0; i -= 1) {
+        const s = this.shocks[i];
+        s.life += dt;
+        const k = s.life / s.dur;
+        if (k >= 1) {
+          this.scene.remove(s.m);
+          s.m.geometry.dispose();
+          s.m.material.dispose();
+          this.shocks.splice(i, 1);
+          continue;
+        }
+        const e = 1 - Math.pow(1 - k, 3);
+        s.m.scale.setScalar(0.3 + e * s.radius);
+        s.m.material.opacity = (1 - k) * 0.62;
+      }
+
+      this._updateLabels();
+      this.renderer.render(this.scene, this.camera);
+    };
+    tick();
+  }
+
+  setVisible(visible) {
+    this._visible = visible;
+  }
+
+  dispose() {
+    cancelAnimationFrame(this._raf);
+    this.ro?.disconnect();
+    this.devices.forEach((d) => this._removeDevice(d));
+    this.devices = [];
+    this._buildShell();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}
+
+/* ---------------- 视图（卡片与面板共用） ---------------- */
+class RoomView {
+  constructor(root, config) {
+    this.config = config || {};
+    this.roomId = this.config.room || 'living';
+    this.hass = null;
+    this.assign = false;
+
+    root.innerHTML = `
+      <div class="wrap">
+        <div class="scene"></div>
+        <div class="labels"></div>
+        <div class="hud">
+          <div class="title">HDL LINK <span class="room">空间视图</span></div>
+          <div class="meta">—</div>
+          <div class="chips"></div>
+        </div>
+        <div class="tools">
+          <div class="btn assign">编辑位置</div>
+        </div>
+        <div class="status"><i></i><span>正在读取空间…</span></div>
+        <div class="hint">点击设备选中 · 移动鼠标定位 · <b>单击落位</b></div>
+        <div class="empty" style="display:none">该房间还没有可放置的设备</div>
+      </div>`;
+
+    this.el = {
+      wrap: root.querySelector('.wrap'),
+      scene: root.querySelector('.scene'),
+      labels: root.querySelector('.labels'),
+      room: root.querySelector('.room'),
+      meta: root.querySelector('.meta'),
+      chips: root.querySelector('.chips'),
+      assign: root.querySelector('.assign'),
+      status: root.querySelector('.status'),
+      statusText: root.querySelector('.status span'),
+      hint: root.querySelector('.hint'),
+      empty: root.querySelector('.empty'),
+    };
+
+    this.scene = new RoomScene(this.el.scene, this.el.labels, {
+      onPick: (dev) => this._control(dev),
+      onSelect: (dev) => this._status(`${dev.name} · 移动鼠标定位`, 'cool'),
+      onDrag: (dev, p) => this._status(`${dev.name} · ${this._where(dev.surface, p)}`, 'cool'),
+      onPlace: (dev, p) => this._save(dev, p),
+    });
+
+    this.el.assign.addEventListener('click', () => this._toggleAssign());
+
+    this.observer = new IntersectionObserver(
+      (entries) => this.scene.setVisible(entries[0].isIntersecting),
+      { threshold: 0.05 }
+    );
+    this.observer.observe(root);
+  }
+
+  setHass(hass) {
+    const first = !this.hass;
+    this.hass = hass;
+    if (first) this._load();
+    else if (this.scene.devices.length) {
+      this.scene.setStates((eid) => hass.states[eid]);
+    }
+    this.observer.observe(this.el.wrap);
+  }
+
+  async _load() {
+    try {
+      const res = await this.hass.callWS({ type: WS_GET, room_id: this.roomId });
+      this._apply(res);
+    } catch (err) {
+      this._status('读取空间失败：' + (err?.message || err), '');
+    }
+  }
+
+  _apply(res) {
+    this.room = res.room;
+    this.scene.setRoom(res.room);
+    this.scene.setDevices(res.devices || []);
+    this.scene.setStates((eid) => this.hass.states[eid]);
+
+    this.el.room.textContent = `· ${res.room.name}`;
+    this.el.meta.textContent =
+      `${res.room.w} × ${res.room.d} × ${res.room.h} m · ${res.devices.length} 个设备`;
+
+    this.el.chips.innerHTML = '';
+    (res.devices || []).slice(0, 8).forEach((d) => {
+      const chip = document.createElement('div');
+      chip.className = 'chip' + (d.domain === 'climate' ? ' cool' : '');
+      chip.textContent = d.name;
+      chip.dataset.entity = d.entity_id;
+      chip.addEventListener('click', () => this._controlByEntity(d.entity_id));
+      this.el.chips.appendChild(chip);
+    });
+
+    this.el.empty.style.display = res.devices.length ? 'none' : 'grid';
+    this._status(res.devices.length ? '就绪 · 点击设备控制' : '没有可放置的设备', '');
+  }
+
+  _controlByEntity(entityId) {
+    const dev = this.scene.devices.find((d) => d.entity_id === entityId);
+    if (dev) this._control(dev);
+  }
+
+  async _control(dev) {
+    if (!this.hass) return;
+    const state = this.hass.states[dev.entity_id];
+    const name = state?.attributes?.friendly_name || dev.name;
+
+    try {
+      if (dev.domain === 'light') {
+        if (state?.state === 'on') {
+          await this.hass.callService('light', 'turn_off', { entity_id: dev.entity_id });
+          this._status(`${name} 已关`, '');
+        } else {
+          await this.hass.callService('light', 'turn_on', { entity_id: dev.entity_id });
+          const k = state?.attributes?.color_temp_kelvin;
+          this._status(`${name} 已开${k ? ` · ${k}K 暖光` : ''}`, 'warm');
+        }
+      } else if (dev.domain === 'climate') {
+        const off = state?.state === 'off';
+        await this.hass.callService('climate', off ? 'turn_on' : 'turn_off', {
+          entity_id: dev.entity_id,
+        });
+        this._status(`${name} ${off ? '已启动' : '已停止'}`, 'cool');
+      } else if (dev.domain === 'cover') {
+        await this.hass.callService('cover', 'toggle', { entity_id: dev.entity_id });
+        this._status(`${name} 正在动作`, 'cool');
+      } else if (dev.domain === 'switch' || dev.domain === 'fan') {
+        await this.hass.callService('homeassistant', 'toggle', { entity_id: dev.entity_id });
+        this._status(`${name} 已切换`, '');
+      } else {
+        const val = state ? state.state : '—';
+        this._status(`${name} · ${val} ${state?.attributes?.unit_of_measurement || ''}`, 'cool');
+      }
+    } catch (err) {
+      this._status('控制失败：' + (err?.message || err), '');
+    }
+  }
+
+  _toggleAssign() {
+    this.assign = !this.assign;
+    this.el.assign.classList.toggle('active', this.assign);
+    this.el.hint.classList.toggle('on', this.assign);
+    this.scene.setAssignMode(this.assign);
+    this._status(
+      this.assign ? '编辑位置 · 点设备后移动鼠标，单击落位' : '位置已保存',
+      this.assign ? 'cool' : ''
+    );
+  }
+
+  async _save(dev, p) {
+    this.scene._spawnShock(p, 0x6ef2ff, 1.4);
+    const payload = {
+      type: WS_SET,
+      room_id: this.roomId,
+      devices: [
+        {
+          entity_id: dev.entity_id,
+          surface: dev.surface,
+          x: p.x,
+          y: p.y,
+          z: p.z,
+        },
+      ],
+    };
+    try {
+      await this.hass.callWS(payload);
+      this._status(`已落位 · ${dev.name} → ${this._where(dev.surface, p)}`, 'cool');
+    } catch (err) {
+      this._status('保存失败：' + (err?.message || err), '');
+    }
+  }
+
+  _where(surface, p) {
+    const f = (n) => Number(n).toFixed(1);
+    if (surface === 'ceiling') return `天花板 (${f(p.x)}, ${f(p.z)})`;
+    if (surface === 'wall') return `后墙 高 ${f(p.y)}m 左 ${f(p.x + this.room.w / 2)}m`;
+    if (surface === 'left') return `左墙 高 ${f(p.y)}m 深 ${f(p.z + this.room.d / 2)}m`;
+    return `地面 (${f(p.x)}, ${f(p.z)})`;
+  }
+
+  _status(text, mode) {
+    this.el.status.className = 'status' + (mode ? ` ${mode}` : '');
+    this.el.statusText.textContent = text;
+    clearTimeout(this._statusTimer);
+    this._statusTimer = setTimeout(() => {
+      this.el.status.className = 'status';
+      this.el.statusText.textContent = '就绪 · 点击设备控制';
+    }, 4200);
+  }
+
+  dispose() {
+    clearTimeout(this._statusTimer);
+    this.observer?.disconnect();
+    this.scene.dispose();
+  }
+}
+
+/* ---------------- Lovelace 卡片 ---------------- */
+class HdlLinkRoomCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this.shadowRoot.innerHTML = `<style>${CSS}</style><div class="host"></div>`;
+    this._host = this.shadowRoot.querySelector('.host');
+  }
+
+  static getStubConfig() {
+    return { room: 'living' };
+  }
+
+  setConfig(config) {
+    this._config = config || {};
+    this._boot();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._boot();
+    this._view?.setHass(hass);
+  }
+
+  _boot() {
+    if (this._view || !this._hass || !this._config) return;
+    this._host.style.height = `${this._config.height || 460}px`;
+    this._host.style.display = 'block';
+    this._view = new RoomView(this._host, this._config);
+    this._view.setHass(this._hass);
+  }
+
+  getCardSize() {
+    return 8;
+  }
+
+  disconnectedCallback() {
+    this._view?.dispose();
+    this._view = null;
+  }
+}
+
+/* ---------------- 侧边栏面板 ---------------- */
+class HdlLinkRoomPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this.shadowRoot.innerHTML = `
+      <style>${CSS}
+        :host { display: block; height: 100vh; }
+        .host { height: 100%; }
+      </style>
+      <div class="host"></div>`;
+    this._host = this.shadowRoot.querySelector('.host');
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._view) {
+      this._view = new RoomView(this._host, { room: 'living' });
+    }
+    this._view.setHass(hass);
+  }
+
+  set narrow(_v) {}
+
+  connectedCallback() {
+    this.style.background = '#03060a';
+  }
+
+  disconnectedCallback() {
+    this._view?.dispose();
+    this._view = null;
+  }
+}
+
+customElements.define('hdl-link-room-card', HdlLinkRoomCard);
+customElements.define('hdl-link-room-panel', HdlLinkRoomPanel);
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: 'hdl-link-room-card',
+  name: 'HDL LINK 空间视图',
+  description: '按真实尺寸把设备摆进 3D 房间，点哪控哪',
+  preview: false,
+});
+
+console.info('%c HDL LINK 空间视图已加载 ', 'color:#6ef2ff;background:#04121a');

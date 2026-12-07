@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 
 import voluptuous as vol
 
@@ -24,6 +25,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 
+from . import websocket_api as hdl_ws
 from .const import CONF_GW_ID, DOMAIN, MANUFACTURER
 from .coordinator import HdlCoordinator
 from .protocol import LinkError
@@ -43,6 +45,11 @@ PLATFORMS: list[Platform] = [
 ]
 
 HEARTBEAT_INTERVAL = 30
+
+FRONTEND_URL = "/hdl_link_static"
+FRONTEND_JS = "hdl-link-room-card.js"
+PANEL_PATH = "hdl-room"
+PANEL_ELEMENT = "hdl-link-room-panel"
 
 SERVICE_BIND = "bind"
 SERVICE_SCENE_LIST = "scene_list"
@@ -71,9 +78,58 @@ BIND_SCHEMA = vol.Schema(
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigEntry) -> bool:
-    """注册服务（不依赖 HTTP / 面板，启动顺序无关）。"""
+    """注册服务与前端资源（不依赖连接，启动顺序无关）。"""
     _async_register_services(hass)
+    await _async_register_frontend(hass)
     return True
+
+
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """挂静态资源、加载卡片脚本、注册 WebSocket 接口。
+
+    静态目录一次性注册：卡片与侧边栏面板共用同一个 JS 模块，
+    Three.js 从 vendor 本地加载，不依赖外网 CDN（HA 主机常在内网）。
+    """
+    if hass.data.get(f"{DOMAIN}_frontend_ready"):
+        return
+    hass.data[f"{DOMAIN}_frontend_ready"] = True
+
+    from homeassistant.components.http import StaticPathConfig
+    from homeassistant.components.frontend import add_extra_js_url
+
+    front_dir = Path(__file__).parent / "frontend"
+    try:
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(FRONTEND_URL, str(front_dir), False)]
+        )
+    except Exception as err:  # noqa: BLE001 - 已注册或宿主不支持时降级
+        LOGGER.warning("HDL LINK 静态目录注册失败（%s），空间视图将不可用", err)
+
+    add_extra_js_url(hass, f"{FRONTEND_URL}/{FRONTEND_JS}")
+    hdl_ws.async_register(hass)
+
+
+async def _async_register_panel(hass: HomeAssistant) -> None:
+    """在侧边栏加一个「HDL 空间」全屏视图（有配置条目时才挂）。"""
+    if hass.data.get(f"{DOMAIN}_panel_ready"):
+        return
+    hass.data[f"{DOMAIN}_panel_ready"] = True
+
+    from homeassistant.components import panel_custom
+
+    try:
+        await panel_custom.async_register_panel(
+            hass,
+            frontend_url_path=PANEL_PATH,
+            webcomponent_name=PANEL_ELEMENT,
+            sidebar_title="HDL 空间",
+            sidebar_icon="mdi:home-floor-0",
+            module_url=f"{FRONTEND_URL}/{FRONTEND_JS}",
+            embed_iframe=False,
+            require_admin=False,
+        )
+    except ValueError as err:
+        LOGGER.debug("侧边栏面板已存在: %s", err)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -122,6 +178,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     exporter = VadExporter(hass, entry, coordinator.gateway.host)
     await exporter.async_start()
     hass.data.setdefault(DOMAIN, {})[f"{entry.entry_id}_vad"] = exporter
+
+    await _async_register_panel(hass)
     return True
 
 
