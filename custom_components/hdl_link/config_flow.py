@@ -221,6 +221,8 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._cloud_account: str = ""
         self._cloud_password: str = ""
         self._cloud_client: HdlCloud | None = None
+        # 密钥状态：在勾选页回显，让用户清楚到底有没有拿到密钥
+        self._key_state: str = ""
 
     # ---------------------------------------------------------------- 第 1 步
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -309,7 +311,10 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="gateway",
             data_schema=schema,
             errors=errors,
-            description_placeholders={"count": str(len(found))},
+            description_placeholders={
+                "count": str(len(found)),
+                "account_note": self._account_note(),
+            },
         )
 
     # ---------------------------------------------------------------- 手动 IP
@@ -327,6 +332,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 if not self._functions:
                     errors["base"] = "no_functions"
                 else:
+                    await self._apply_cloud_key()
                     return await self.async_step_entities()
         return self.async_show_form(
             step_id="manual",
@@ -525,6 +531,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             "e_total": str(len(supported)),
             "s_chosen": str(n_s),
             "s_total": str(len(scene_options)),
+            "key_state": self._key_text(),
             "hint": hint,
         }
 
@@ -639,19 +646,24 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         """按网关上报的 homeId 直接取密钥，不弹住宅选择；失败只记日志，不阻塞接入。"""
         client = self._cloud_client
         if client is None or not client.is_valid() or self._info is None:
+            if not self._key_state:
+                self._key_state = "none"
             return
         home_id = self._info.home_id
         if not home_id:
             LOGGER.info("网关 %s 没有上报 homeId，跳过云端取密钥", self._info.host)
+            self._key_state = "no_home"
             return
         try:
             self._local_secret = await client.async_secret_for_home(home_id)
         except HdlCloudError as err:
             LOGGER.warning("按 homeId=%s 取密钥失败: %s %s", home_id, err.code, err.message)
+            self._key_state = f"failed:{err.code}"
             if err.code in ("cloud_token_expired", "cloud_auth_failed"):
                 await async_clear_session(self.hass)
         else:
             LOGGER.info("已按 homeId=%s 取到本地密钥", home_id)
+            self._key_state = "auto"
             await async_save_session(self.hass, client)
 
     async def async_step_auth_manual(
@@ -660,6 +672,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         """手动填部署方给的 16 位密钥。"""
         if user_input is not None:
             self._local_secret = str(user_input.get(CONF_LOCAL_SECRET) or "").strip()
+            self._key_state = "manual" if self._local_secret else "none"
             return await self.async_step_gateway()
         return self.async_show_form(
             step_id=AUTH_MANUAL,
@@ -672,7 +685,57 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """不设密钥：只用轮询拿状态。"""
         self._local_secret = ""
+        self._key_state = "none"
         return await self.async_step_gateway()
+
+    def _t(self, zh: str, en: str) -> str:
+        lang = str(getattr(self.hass.config, "language", "zh-Hans") or "")
+        return en if lang.lower().startswith("en") else zh
+
+    def _key_text(self) -> str:
+        """把密钥状态翻成一句话，显示在勾选页顶部。"""
+        state = self._key_state
+        if state == "auto":
+            return self._t("已自动获取（按网关上报的住宅匹配）", "fetched automatically from the reported property")
+        if state == "manual":
+            return self._t("已手动填写", "entered manually")
+        if state == "no_home":
+            return self._t(
+                "未设置：网关没有上报住宅信息，可在集成「配置」里手动填",
+                "not set: the gateway reports no property; enter it under Configure",
+            )
+        if state.startswith("failed:"):
+            code = state.split(":", 1)[1]
+            return self._t(
+                f"未取到，可在集成「配置」里重试或手动填（{code}）",
+                f"not fetched - retry or enter it under Configure ({code})",
+            )
+        return self._t("未设置（只按轮询取状态）", "not set (polling only)")
+
+    def _mask_account(self) -> str:
+        """账号脱敏：只在界面上回显"登录的是谁"，不完整显示。"""
+        acc = self._cloud_account.strip()
+        if not acc:
+            return ""
+        if "@" in acc:
+            name, _, domain = acc.partition("@")
+            head = name[:2] if len(name) > 2 else name[:1]
+            return f"{head}***@{domain}"
+        if len(acc) >= 7:
+            return f"{acc[:3]}****{acc[-4:]}"
+        return acc
+
+    def _account_note(self) -> str:
+        masked = self._mask_account()
+        if masked:
+            return self._t(
+                f"已登录 {masked}，令牌已就绪。",
+                f"Signed in as {masked}; token ready.",
+            )
+        return self._t(
+            "未登录 HDL 账号：这台网关只能手动填密钥或先跳过。",
+            "Not signed in to HDL: for this gateway you can only enter the key manually or skip.",
+        )
 
     async def _finish(self) -> ConfigFlowResult:
         return self.async_create_entry(title=self._title(), data=self._entry_data())

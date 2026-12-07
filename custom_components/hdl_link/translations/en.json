@@ -2,12 +2,12 @@
   "config": {
     "step": {
       "user": {
-        "title": "Sign in to HDL",
-        "description": "Not signed in to HDL yet. Signing in fetches this gateway's key automatically and is remembered until the token expires. You can also enter the key manually or skip for now.",
+        "title": "Connect an HDL gateway",
+        "description": "Three steps: sign in to HDL, choose the gateway, then pick the functions and scenes to expose.\n\nAfter signing in, the local key is fetched automatically from the property the gateway reports - no property picking. The token is stored locally, so adding another gateway will not ask you to sign in again.",
         "menu_options": {
-          "auth_cloud": "Sign in with an HDL account (recommended)",
-          "auth_manual": "Enter the gateway key manually",
-          "auth_skip": "Skip for now (polling only)"
+          "auth_cloud": "Sign in to HDL and fetch the key (recommended)",
+          "auth_manual": "Enter the key manually (16 characters)",
+          "auth_skip": "Skip for now, just connect"
         }
       },
       "manual": {
@@ -18,8 +18,8 @@
         }
       },
       "entities": {
-        "title": "Select functions and scenes",
-        "description": "Gateway {host} ({oid}) exposes {total} functions: {supported} supported, {unsupported} with an unsupported type; plus {scene_count} scene(s).\n{hint}",
+        "title": "Step 3 of 3 - Choose functions and scenes",
+        "description": "{host} ({oid}) exposes {total} functions: {supported} can be added, {unsupported} types are not supported yet. {scene_count} scenes available.\n\nLocal key: {key_state}\n\n{hint}",
         "menu_options": {
           "bulk_all_entities": "Select all functions",
           "bulk_all_scenes": "Select all scenes",
@@ -59,16 +59,16 @@
         }
       },
       "gateway": {
-        "title": "Choose an HDL gateway",
-        "description": "Found {count} HDL gateway(s) on this network (discovery uses LAN broadcast).\nIf the list is empty, Home Assistant is usually not on the same subnet as the gateway (for example HA runs in a NAT-ed VM). Enter the gateway IP below, such as 192.168.1.150; a subnet such as 192.168.1.0/24 also works.",
+        "title": "Step 2 of 3 - Choose a gateway",
+        "description": "{account_note}\n\n{count} HDL gateways found on this network.\nAn empty list usually means Home Assistant is on another subnet (for example a VM behind NAT): enter the gateway IP below, such as 192.168.1.150, or a subnet such as 192.168.1.0/24 to probe.",
         "data": {
           "gateway": "Discovered gateways",
           "manual_host": "Gateway IP or subnet (optional)"
         }
       },
       "auth_cloud": {
-        "title": "Sign in to HDL",
-        "description": "Enter your HDL account and password. The token is stored locally, so adding another gateway needs no second sign-in while it is valid. Credentials are never written to the config.",
+        "title": "Step 1 of 3 - Sign in to HDL",
+        "description": "The password is only used to obtain a token and is never written to the configuration. The token is stored locally; adding another gateway skips this step while it is valid.",
         "data": {
           "account": "HDL account (phone / e-mail)",
           "password": "HDL password"
