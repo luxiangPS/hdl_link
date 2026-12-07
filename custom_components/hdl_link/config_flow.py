@@ -513,7 +513,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                         )
                     }
                 ),
-                SectionConfig(collapsed=len(default) > COLLAPSE_AT),
+                SectionConfig(collapsed=len(options) > COLLAPSE_AT),
             )
         if scene_options:
             default_scenes = [] if "scenes" in self._clearing else [
@@ -533,7 +533,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                             )
                         }
                     ),
-                    SectionConfig(collapsed=len(default_scenes) > COLLAPSE_AT),
+                    SectionConfig(collapsed=len(scene_options) > COLLAPSE_AT),
                 )
             )
         return vol.Schema(schema)
@@ -919,7 +919,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
                         )
                     }
                 ),
-                SectionConfig(collapsed=len(default) > COLLAPSE_AT),
+                SectionConfig(collapsed=len(options) > COLLAPSE_AT),
             )
         if scene_items:
             default_scenes = [] if "scenes" in self._clearing else [
@@ -939,7 +939,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
                             )
                         }
                     ),
-                    SectionConfig(collapsed=len(default_scenes) > COLLAPSE_AT),
+                    SectionConfig(collapsed=len(scene_items) > COLLAPSE_AT),
                 )
             )
         return vol.Schema(schema)
