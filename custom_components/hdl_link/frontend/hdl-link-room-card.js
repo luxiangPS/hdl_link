@@ -117,9 +117,9 @@ function wallTex() {
   c.height = 256;
   const g = c.getContext('2d');
   const gr = g.createLinearGradient(0, 0, 0, 256);
-  gr.addColorStop(0, '#1b3f55');
-  gr.addColorStop(0.34, '#133245');
-  gr.addColorStop(0.72, '#0c2130');
+  gr.addColorStop(0, '#24536d');
+  gr.addColorStop(0.34, '#1a4257');
+  gr.addColorStop(0.72, '#102b3c');
   gr.addColorStop(1, '#07131d');
   g.fillStyle = gr;
   g.fillRect(0, 0, 8, 256);
@@ -135,6 +135,7 @@ const WALL_TEX = wallTex();
 
 const WARM = new THREE.Color(0xffb066);
 const COOL = new THREE.Color(0x6ef2ff);
+const OFFLINE = new THREE.Color(0x16323f);
 
 /* ---------------- 光锥 ---------------- */
 function makeCone(radius, height, color, strength) {
@@ -159,7 +160,7 @@ function makeCone(radius, height, color, strength) {
       uniform vec3 uColor; uniform float uOpacity; uniform float uStrength;
       varying float vH;
       void main(){
-        float a = pow(clamp(vH, 0.0, 1.0), 1.6);
+        float a = 0.16 + 0.84 * pow(clamp(vH, 0.0, 1.0), 1.45);
         gl_FragColor = vec4(uColor, a * uStrength * uOpacity);
       }`,
   });
@@ -194,7 +195,7 @@ class RoomScene {
 
     this.camera = new THREE.OrthographicCamera(-5, 5, 3, -3, 0.1, 200);
 
-    this.scene.add(new THREE.HemisphereLight(0x3f7f9e, 0x061019, 1.35));
+    this.scene.add(new THREE.HemisphereLight(0x4a8fae, 0x081420, 1.62));
     const key = new THREE.DirectionalLight(0x8fd6f0, 1.0);
     key.position.set(5, 9, 7);
     this.scene.add(key);
@@ -234,29 +235,64 @@ class RoomScene {
 
   _fitCamera() {
     const { w, d, h } = this.room;
-    const aspect = Math.max(this.width, 1) / Math.max(this.height, 1);
+    const W = Math.max(this.width, 1);
+    const H = Math.max(this.height, 1);
+    const aspect = W / H;
+    const cam = this.camera;
 
-    // 以 6.4×5.2×2.8 的客厅为基准，按对角跨度等比缩放视锥，
-    // 保证不同尺寸的房间在同一个俯角下构图一致（不会小房间糊满屏）
-    const spanX = (w + d) * 0.707;
-    const k = spanX / 8.2;
-
-    let viewH = 7.9 * k;
-    let viewW = viewH * aspect;
-    const needW = spanX * 1.16;
-    if (viewW < needW) {
-      viewW = needW;
-      viewH = viewW / aspect;
+    const X0 = -w / 2, X1 = w / 2, Z0 = -d / 2, Z1 = d / 2;
+    const corners = [];
+    for (const x of [X0, X1]) for (const y of [0, h]) for (const z of [Z0, Z1]) {
+      corners.push(new THREE.Vector3(x, y, z));
     }
 
-    this.camera.left = -viewW / 2;
-    this.camera.right = viewW / 2;
-    this.camera.top = viewH / 2;
-    this.camera.bottom = -viewH / 2;
-    this.camera.position.set(9.6, 8.0, 11.7);
-    this.camera.lookAt(-1.15 * k, 1.32 * k, 0.95 * k);
-    this.camera.updateProjectionMatrix();
-    this.camera.updateMatrixWorld();
+    // 观察方向固定（45° 斜角 + 23° 俯角），与房间尺寸无关；
+    // 视锥和画面位置全部按包围盒反算，因此任何尺寸的房间都会正居中、不留偏侧的空白
+    const dir = new THREE.Vector3(-10.75, -4.94, -10.75).normalize();
+    const center = new THREE.Vector3(0, h * 0.45, 0);
+
+    cam.position.copy(center).addScaledVector(dir, -26);
+    cam.lookAt(center);
+    cam.updateMatrixWorld();
+
+    const inv = new THREE.Matrix4().copy(cam.matrixWorld).invert();
+    const v = new THREE.Vector3();
+    let cx0 = Infinity, cx1 = -Infinity, cy0 = Infinity, cy1 = -Infinity;
+    corners.forEach((c) => {
+      v.copy(c).applyMatrix4(inv);
+      if (v.x < cx0) cx0 = v.x;
+      if (v.x > cx1) cx1 = v.x;
+      if (v.y < cy0) cy0 = v.y;
+      if (v.y > cy1) cy1 = v.y;
+    });
+
+    const spanCx = Math.max(cx1 - cx0, 1e-3);
+    const spanCy = Math.max(cy1 - cy0, 1e-3);
+
+    // 顶部给 HUD、底部给状态条留出空间
+    const padTop = Math.min(110, H * 0.24);
+    const padBottom = Math.min(78, H * 0.18);
+    const pv = Math.max((H - padTop - padBottom) / H, 0.3);
+
+    const viewH = Math.max(spanCy / pv, spanCx / 0.88 / aspect);
+    const viewW = viewH * aspect;
+
+    cam.left = -viewW / 2;
+    cam.right = viewW / 2;
+    cam.top = viewH / 2;
+    cam.bottom = -viewH / 2;
+
+    // 把包围盒中心推到可用区域的中心
+    const e = cam.matrixWorld.elements;
+    const right = new THREE.Vector3(e[0], e[1], e[2]);
+    const upv = new THREE.Vector3(e[4], e[5], e[6]);
+    const targetY = 1 - (padTop + (H - padBottom)) / H;
+    cam.position
+      .addScaledVector(right, (cx0 + cx1) / 2)
+      .addScaledVector(upv, (cy0 + cy1) / 2 - (targetY * viewH) / 2);
+
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
   }
 
   /* ---- 房间外壳 ---- */
@@ -325,16 +361,17 @@ class RoomScene {
     const ceil = new THREE.Mesh(
       new THREE.PlaneGeometry(w, d),
       new THREE.MeshBasicMaterial({
-        color: 0x0a1826,
+        color: 0x0d1f2e,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.06,
+        opacity: 0.16,
       })
     );
     ceil.rotation.x = Math.PI / 2;
     ceil.position.y = h;
     ceil.userData.surface = 'ceiling';
     this.shell.add(ceil);
+
 
     const glass = new THREE.Mesh(
       new THREE.PlaneGeometry(d, h),
@@ -368,8 +405,10 @@ class RoomScene {
     line([[X0, 0, Z0], [X0, h, Z0]], 0x2fd3f5, 0.22);
     line([[X1, 0, Z0], [X1, h, Z0]], 0x2fd3f5, 0.12);
     line([[X0, 0, Z1], [X0, h, Z1]], 0x2fd3f5, 0.1);
-    line([[X0, h, Z0], [X1, h, Z0]], 0x3aa8c9, 0.16);
-    line([[X0, h, Z0], [X0, h, Z1]], 0x3aa8c9, 0.1);
+    line([[X0, h, Z0], [X1, h, Z0]], 0x3aa8c9, 0.22);
+    line([[X0, h, Z0], [X0, h, Z1]], 0x3aa8c9, 0.18);
+    line([[X1, h, Z0], [X1, h, Z1]], 0x3aa8c9, 0.12);
+    line([[X0, h, Z1], [X1, h, Z1]], 0x3aa8c9, 0.07);
   }
 
   /* ---- 设备 ---- */
@@ -387,6 +426,7 @@ class RoomScene {
       }
       dev.data = item;
       dev.targetPos.set(item.x, item.y, item.z);
+      if (dev.panels) this._layoutCover(dev);
       dev.group.position.copy(dev.targetPos);
       dev.hit.position.copy(dev.targetPos);
       next.push(dev);
@@ -439,19 +479,24 @@ class RoomScene {
     const isCeilingLight = dev.domain === 'light' && dev.surface === 'ceiling';
 
     if (isCeilingLight) {
-      const housing = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.36, 0.4, 0.07, 36),
-        new THREE.MeshStandardMaterial({ color: 0x0c1f2e, metalness: 0.8, roughness: 0.28 })
+      // 吸顶底盘：贴顶面吊装，底沿与灯面齐平
+      const plate = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.3, 0.31, 0.055, 40),
+        new THREE.MeshStandardMaterial({ color: 0x14313f, metalness: 0.45, roughness: 0.55 })
       );
-      housing.position.y = 0.045;
-      g.add(housing);
+      plate.position.y = 0.052;
+      g.add(plate);
 
+      // 灯面朝下，从上方俯视时不会被盘体挡住
       const face = new THREE.Mesh(
-        new THREE.CircleGeometry(0.33, 36),
-        new THREE.MeshBasicMaterial({ color: 0xffb066, transparent: true, opacity: 0.2 })
+        new THREE.CircleGeometry(0.275, 40),
+        new THREE.MeshBasicMaterial({
+          color: 0x16323f,
+          side: THREE.DoubleSide,
+        })
       );
-      face.rotation.x = Math.PI / 2;
-      face.position.y = 0.004;
+      face.rotation.x = -Math.PI / 2;
+      face.position.y = 0.081;
       g.add(face);
       dev.face = face;
 
@@ -490,10 +535,24 @@ class RoomScene {
       dev.light = light;
 
     } else if (dev.domain === 'light') {
-      const shade = new THREE.Mesh(
-        new THREE.SphereGeometry(0.17, 22, 16),
-        new THREE.MeshBasicMaterial({ color: 0xffb066, transparent: true, opacity: 0.22 })
+      // 立式灯：细杆 + 罩体，落点在地面
+      const pole = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.022, 0.022, 1.36, 12),
+        new THREE.MeshStandardMaterial({ color: 0x1d3d4d, metalness: 0.7, roughness: 0.35 })
       );
+      pole.position.y = 0.68;
+      g.add(pole);
+
+      const shade = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.19, 0.24, 0.32, 20, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0x16323f,
+          transparent: true,
+          opacity: 0.8,
+          side: THREE.DoubleSide,
+        })
+      );
+      shade.position.y = 1.55;
       g.add(shade);
       dev.face = shade;
 
@@ -507,7 +566,8 @@ class RoomScene {
           depthWrite: false,
         })
       );
-      halo.scale.setScalar(1.2);
+      halo.scale.setScalar(1.5);
+      halo.position.y = 1.55;
       g.add(halo);
       dev.halo = halo;
 
@@ -535,25 +595,34 @@ class RoomScene {
     } else if (dev.domain === 'cover') {
       dev.panels = [];
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x2f6280,
-        roughness: 0.7,
+        color: 0x3f8bab,
+        roughness: 0.62,
         metalness: 0.05,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.46,
       });
-      for (let i = 0; i < 2; i += 1) {
-        const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.0, Math.min(2.1, h - 0.6)), mat);
+      // 四片布错落，透明度交替，暗场里也能看出褶皱走向
+      for (let i = 0; i < 4; i += 1) {
+        const m = mat.clone();
+        m.opacity = i % 2 ? 0.3 : 0.58;
+        const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 1), m);
         panel.rotation.y = Math.PI / 2;
-        panel.userData.baseZ = i === 0 ? -0.5 : 0.5;
+        panel.userData.baseZ = -0.51 + i * 0.34;
         panel.position.z = panel.userData.baseZ;
         g.add(panel);
         dev.panels.push(panel);
       }
+      const rod = new THREE.Mesh(
+        new THREE.BoxGeometry(0.075, 0.055, 1.94),
+        new THREE.MeshStandardMaterial({ color: 0x4f8ba3, metalness: 0.65, roughness: 0.3 })
+      );
+      g.add(rod);
+      this._layoutCover(dev);
 
     } else if (dev.domain === 'sensor' || dev.domain === 'binary_sensor') {
       const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.16, 0.2, 0.045),
+        new THREE.BoxGeometry(0.21, 0.27, 0.05),
         new THREE.MeshStandardMaterial({ color: 0x0e2231, metalness: 0.6, roughness: 0.4 })
       );
       g.add(body);
@@ -567,18 +636,30 @@ class RoomScene {
 
     } else {
       const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.26, 0.34, 0.06),
+        new THREE.BoxGeometry(0.34, 0.44, 0.07),
         new THREE.MeshStandardMaterial({ color: 0x0d2231, metalness: 0.65, roughness: 0.35 })
       );
       g.add(body);
       const face = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.2, 0.26),
+        new THREE.PlaneGeometry(0.27, 0.35),
         new THREE.MeshBasicMaterial({ color: 0x1d6f8c, transparent: true, opacity: 0.6 })
       );
-      face.position.z = 0.032;
+      face.position.z = 0.038;
       g.add(face);
       dev.face = face;
     }
+  }
+
+  // 帘布从落点向下垂，高度按房间净高收敛，避免穿出天花板
+  _layoutCover(dev) {
+    if (!dev.panels) return;
+    const h = this.room.h;
+    const top = Math.min(dev.targetPos.y, h - 0.06);
+    const hh = Math.max(0.7, Math.min(2.0, top - 0.1));
+    dev.panels.forEach((panel) => {
+      panel.scale.y = hh;
+      panel.position.y = -hh / 2;
+    });
   }
 
   _makePool(radius) {
@@ -848,8 +929,11 @@ class RoomScene {
         const L = Math.min(1, dev.level + dev.flash * 0.35);
 
         if (dev.face) {
-          if (dev.domain === 'light') dev.face.material.color.copy(COOL).lerp(WARM, dev.level);
-          dev.face.material.opacity = 0.16 + L * 0.76;
+          if (dev.domain === 'light') {
+            dev.face.material.color.copy(OFFLINE).lerp(WARM, dev.level);
+          } else {
+            dev.face.material.opacity = 0.16 + L * 0.76;
+          }
         }
         if (dev.cone) {
           dev.cone.material.uniforms.uOpacity.value = L * (0.9 + Math.sin(t * 2.1) * 0.04);
@@ -858,7 +942,7 @@ class RoomScene {
           dev.outer.material.uniforms.uOpacity.value = L * (0.24 + Math.sin(t * 1.7) * 0.03);
         }
         if (dev.pool) {
-          dev.pool.material.opacity = dev.level * 0.9;
+          dev.pool.material.opacity = dev.level * 1.0;
           dev.pool.scale.setScalar(0.84 + dev.level * 0.28);
           dev.pool.material.color.copy(COOL).lerp(WARM, dev.level);
         }
@@ -872,7 +956,7 @@ class RoomScene {
         if (dev.panels) {
           dev.panels.forEach((panel) => {
             const dir = panel.userData.baseZ > 0 ? 1 : -1;
-            panel.position.z = panel.userData.baseZ + dev.level * 0.62 * dir;
+            panel.position.z = panel.userData.baseZ + dev.level * 0.5 * dir;
           });
         }
       });
