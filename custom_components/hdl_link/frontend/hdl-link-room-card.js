@@ -89,6 +89,16 @@ const CSS = `
     opacity: 0; pointer-events: none;
   }
   .lbl.dim.on { opacity: 1; }
+  /* 平面图里设备名换成小字签：一屏几十个名字也要读得开，又不把图纸铺满 */
+  .lbl.plan {
+    padding: 1px 6px; font-size: 10px; letter-spacing: .01em; border-radius: 5px;
+    background: color-mix(in srgb, var(--ui-glass) 90%, transparent);
+    box-shadow: 0 1px 3px var(--ui-shadow);
+  }
+  .lbl.plan.on {
+    background: color-mix(in srgb, var(--ui-warm) 22%, var(--ui-glass));
+    border-color: color-mix(in srgb, var(--ui-warm) 55%, transparent);
+  }
 
   .hud { position: absolute; left: 18px; top: 14px; pointer-events: none; max-width: calc(100% - 220px); }
   .title { font-size: 13px; font-weight: 650; letter-spacing: .08em; color: var(--ui-ink-strong); }
@@ -1049,10 +1059,20 @@ class RoomScene {
     label.textContent = item.name;
     this.labelHost.appendChild(label);
 
+    // 平面图里名字要短：去掉「(通用开关号 17)」这类后缀，太长截到词边界上
+    const bare = String(item.name || '').replace(/[（(][^)）]*[)）]/g, '').trim() || String(item.name || '');
+    let shortName = bare;
+    if (bare.length > 11) {
+      const cut = bare.slice(0, 11);
+      const sp = cut.lastIndexOf(' ');
+      shortName = (sp >= 5 ? cut.slice(0, sp) : cut) + '…';
+    }
+
     const dev = {
       entity_id: item.entity_id,
       domain: item.domain,
       name: item.name,
+      short: shortName,
       surface: item.surface,
       room,
       group,
@@ -1861,7 +1881,7 @@ class RoomScene {
     const plan = this.viewMode === 'plan';
     this.devices.forEach((dev) => {
       // 高度压到 0：吸顶灯之类原本浮在 2.4m 的标记，俯视时才不会投到房间外面去
-      dev.group.scale.set(plan ? 0.36 : 1, plan ? 0.02 : 1, plan ? 0.36 : 1);
+      dev.group.scale.set(plan ? 0.55 : 1, plan ? 0.02 : 1, plan ? 0.55 : 1);
       dev.group.position.y = plan ? 0.02 : dev.targetPos.y;
       if (dev.cone) dev.cone.visible = !plan;
       if (dev.outer) dev.outer.visible = !plan;
@@ -1877,6 +1897,9 @@ class RoomScene {
         dev.hit.scale.setScalar(1);
       }
       if (dev.pool) dev.pool.position.y = plan ? 0 : dev.poolY;
+      // 图纸上字要短：切平面换短名，回 3D 用全名
+      const txt = plan ? dev.short || dev.name : dev.name;
+      if (dev.label.textContent !== txt) dev.label.textContent = txt;
     });
     this.roomShells.forEach((shell) => {
       (shell.paras || []).forEach((m) => (m.visible = !plan));
@@ -2086,6 +2109,8 @@ class RoomScene {
       const y = (-this._tmp.y * 0.5 + 0.5) * this.height;
       shell.label.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px)`;
       shell.label.style.opacity = x > -80 && x < this.width + 80 ? '0.9' : '0';
+      // 平面图里设备名很多，房名先占住位置，不让设备签压上来
+      if (this.viewMode === 'plan') placed.push({ x, y });
 
       if (shell.dim) {
         // 平面图里尺寸标注放进房间内侧，否则会压到下一排房间上
@@ -2099,18 +2124,18 @@ class RoomScene {
       }
     });
 
-    // 一屏只挂有限个设备名：选中/悬停的必显示，其余按重要度补，
-    // 排到名额以外的只在悬停时冒出来，避免几十个标签糊成一团
+    // 3D 里一屏只挂有限个设备名：选中/悬停的必显示，其余按重要度补，
+    // 排到名额以外的只在悬停时冒出来，避免几十个标签糊成一团。
+    // 平面图是布局图纸，反过来：每个设备都要能读出名字，否则只是一堆点
+    const plan = this.viewMode === 'plan';
     const order = { light: 0, climate: 1, cover: 2, fan: 3, media_player: 4 };
     const cand = [];
     this.devices.forEach((dev) => {
-      this._tmp
-        .set(
-          dev.targetPos.x,
-          dev.targetPos.y + (dev.surface === 'ceiling' ? -0.4 : 0.34),
-          dev.targetPos.z
-        )
-        .project(this.camera);
+      // 平面里设备都被压到地面上，名字也得跟着贴地，否则会飘到房间外
+      const py = plan
+        ? 0.08
+        : dev.targetPos.y + (dev.surface === 'ceiling' ? -0.4 : 0.34);
+      this._tmp.set(dev.targetPos.x, py, dev.targetPos.z).project(this.camera);
       cand.push({
         dev,
         x: (this._tmp.x * 0.5 + 0.5) * this.width,
@@ -2119,10 +2144,10 @@ class RoomScene {
       });
     });
 
-    const budget = this.layoutMode ? 0 : this.assignMode ? 99 : 12;
+    const budget = plan ? 120 : this.assignMode ? 99 : 12;
     const list = cand.filter((c) => c.dev === this.selected || c.dev === this.hover);
     const rest = cand
-      .filter((c) => c.dev !== this.selected && c.dev !== this.hover && c.rank < 9)
+      .filter((c) => c.dev !== this.selected && c.dev !== this.hover && (plan || c.rank < 9))
       .sort((a, b) => a.rank - b.rank);
     for (const c of rest) {
       if (list.length >= budget) break;
@@ -2130,16 +2155,46 @@ class RoomScene {
     }
     const visible = new Set(list.map((c) => c.dev));
 
-    cand.forEach(({ dev, x, y: y0 }) => {
+    // 平面标签更窄，避让间距要跟着缩小，不然会被推得太远
+    const gapX = plan ? 88 : 92;
+    const gapY = plan ? 15 : 24;
+    const stepY = plan ? 15 : 26;
+
+    const free = (px, py) =>
+      !placed.some((p) => Math.abs(p.x - px) < gapX && Math.abs(p.y - py) < gapY);
+
+    cand.forEach(({ dev, x: xv, y: y0 }) => {
+      dev.label.classList.toggle('plan', plan);
       if (!visible.has(dev)) {
         dev.label.style.opacity = '0';
         return;
       }
-      let y = y0;
-      for (let i = 0; i < 8; i += 1) {
-        const clash = placed.some((p) => Math.abs(p.x - x) < 92 && Math.abs(p.y - y) < 24);
-        if (!clash) break;
-        y += 26;
+      // 先试原位，被占就上下左右一圈圈找空位：只往下推会在墙角堆成一列
+      let x = Math.min(Math.max(xv, 34), Math.max(this.width - 34, 34));
+      let y = Math.min(Math.max(y0, 18), Math.max(this.height - 18, 18));
+      if (!free(x, y)) {
+        // 挪位只在小范围内找：挪太远会跑到别的房间甚至画布外，宁可稍挤一点
+        const tries = plan ? 4 : 8;
+        const reach = plan ? 62 : 130;
+        let found = false;
+        for (let i = 1; i <= tries && !found; i += 1) {
+          const spots = [
+            [x, y0 + i * stepY],
+            [x, y0 - i * stepY],
+            [x + i * gapX, y0],
+            [x - i * gapX, y0],
+          ];
+          for (const s of spots) {
+            if (Math.hypot(s[0] - xv, s[1] - y0) > reach) continue;
+            if (free(s[0], s[1])) {
+              x = s[0];
+              y = s[1];
+              found = true;
+              break;
+            }
+          }
+        }
+        if (!found) y = y0;
       }
       placed.push({ x, y });
       dev.label.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px)`;
