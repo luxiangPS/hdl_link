@@ -2,13 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect an HDL gateway",
-        "description": "Three steps: sign in to HDL, choose the gateway, then pick the functions and scenes to expose.\n\nAfter signing in, the local key is fetched automatically from the property the gateway reports - no property picking. The token is stored locally, so adding another gateway will not ask you to sign in again.",
-        "menu_options": {
-          "auth_cloud": "Sign in to HDL and fetch the key (recommended)",
-          "auth_manual": "Enter the key manually (16 characters)",
-          "auth_skip": "Skip for now, just connect"
-        }
+        "title": "Add an HDL gateway",
+        "description": "Three steps: sign in to HDL, choose the gateway, then pick the functions and scenes to expose.\n\nWhen you are not signed in, adding a gateway takes you to the sign-in page first: the token is stored locally and the gateway search on your LAN starts straight away. While the token is valid you will not be asked to sign in again."
       },
       "manual": {
         "title": "Enter gateway IP manually",
@@ -57,7 +52,7 @@
       },
       "gateway": {
         "title": "Step 2 of 3 - Choose a gateway",
-        "description": "{account_note}\n\n{count} HDL gateways found on this network.\nAn empty list usually means Home Assistant is on another subnet (for example a VM behind NAT): enter the gateway IP below, such as 192.168.1.150, or a subnet such as 192.168.1.0/24 to probe.",
+        "description": "{account_note}\n\nSearched your LAN automatically: {count} HDL gateway(s) found.\nAn empty list usually means Home Assistant is on another subnet (for example a VM behind NAT): enter the gateway IP below, such as 192.168.1.150, or a subnet such as 192.168.1.0/24 to probe.",
         "data": {
           "gateway": "Discovered gateways",
           "manual_host": "Gateway IP or subnet (optional)"
@@ -65,10 +60,11 @@
       },
       "auth_cloud": {
         "title": "Step 1 of 3 - Sign in to HDL",
-        "description": "The password is only used to obtain a token and is never written to the configuration. The token is stored locally; adding another gateway skips this step while it is valid.",
+        "description": "The password is only used to obtain a token and is never written to the configuration. The token is stored locally, and the LAN gateway search starts as soon as you are signed in. While the token is valid, adding another gateway skips this step.",
         "data": {
           "account": "HDL account (phone / e-mail)",
-          "password": "HDL password"
+          "password": "HDL password",
+          "skip_login": "No HDL account - skip sign-in (enter the installer key instead)"
         }
       },
       "auth_manual": {

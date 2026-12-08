@@ -57,7 +57,7 @@ LOGGER = logging.getLogger(__name__)
 
 MANUAL_HOST = "__manual__"
 
-#: 第一步（user 菜单）的三个入口（菜单项 id 必须同时是 async_step_<id> 方法名）
+#: 登录页上的"我没有账号，跳过登录"开关：关掉就按普通账号登录，打开则直接去填密钥
 AUTH_CLOUD = "auth_cloud"
 AUTH_MANUAL = "auth_manual"
 AUTH_SKIP = "auth_skip"
@@ -65,6 +65,7 @@ AUTH_OPTIONS = (AUTH_CLOUD, AUTH_MANUAL, AUTH_SKIP)
 
 CONF_CLOUD_ACCOUNT = "account"
 CONF_CLOUD_PASSWORD = "password"
+CONF_SKIP_LOGIN = "skip_login"
 
 #: 云端错误码 → 表单错误键（这几个都会显示成中文提示）
 CLOUD_ERRORS = {
@@ -232,14 +233,18 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
 
     # ---------------------------------------------------------------- 第 1 步
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """第一步：本地有未过期的云端令牌就直接进选网关，否则先登录。"""
+        """第一步：有未过期的云端令牌就直接搜网关，没有就直接去登录。
+
+        不做菜单：用户点"添加网关"就是想把网关接进来，而接网关前提是拿到本地密钥，
+        密钥来自 HDL 账号，所以没登录时一律先落在登录页，登录成功拿到令牌再往下走。
+        """
         session = await async_load_session(self.hass) if not user_input else None
         if session is not None:
             self._cloud_client = session
             self._cloud_account = session.account
             LOGGER.info("复用 HDL 云端令牌（账号 %s），无需重新登录", session.account)
             return await self.async_step_gateway()
-        return self.async_show_menu(step_id="user", menu_options=list(AUTH_OPTIONS))
+        return await self.async_step_auth_cloud()
 
     async def async_step_gateway(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """搜索网关；搜不到时可直接填网关 IP 或网段（跨网段部署靠这一步）。"""
@@ -655,6 +660,9 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         """登录 HDL 账号；令牌存下来，有效期内不再要求重复登录。"""
         errors: dict[str, str] = {}
         if user_input is not None:
+            if bool(user_input.get(CONF_SKIP_LOGIN)):
+                # 没有账号的人也得有出口：去填部署方给的 16 位密钥，留空就只用轮询
+                return await self.async_step_auth_manual()
             account = str(user_input.get(CONF_CLOUD_ACCOUNT) or "").strip()
             password = str(user_input.get(CONF_CLOUD_PASSWORD) or "")
             if not account or not password:
@@ -684,6 +692,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Required(CONF_CLOUD_PASSWORD): selector.TextSelector(
                         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                     ),
+                    vol.Optional(CONF_SKIP_LOGIN, default=False): selector.BooleanSelector(),
                 }
             ),
             errors=errors,
