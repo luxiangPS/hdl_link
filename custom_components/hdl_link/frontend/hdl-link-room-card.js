@@ -1590,8 +1590,10 @@ class RoomScene {
         const p = this._projectDevice(drag.dev, this.pointer);
         if (p) {
           drag.dev.targetPos.copy(p);
-          drag.dev.group.position.copy(p);
-          drag.dev.hit.position.copy(p);
+          // 平面视图里标记压在地面上，别让高度把它顶起来
+          const py = this.viewMode === 'plan' ? 0.02 : p.y;
+          drag.dev.group.position.set(p.x, py, p.z);
+          drag.dev.hit.position.set(p.x, py, p.z);
           this.hooks.onDrag?.(drag.dev, p);
         }
         return;
@@ -1776,15 +1778,22 @@ class RoomScene {
     this.ray.setFromCamera(pointer2 || this.pointer, this.camera);
     const hit = new THREE.Vector3();
 
-    // 平面视图：设备在当前高度所在的水平面里挪，高度保持不变
+    // 平面视图：设备在当前高度所在的水平面里挪，位置不做边界夹取，
+    // 拖到哪间房就归哪间房，房间外也算数（坐标记成该房间的局部值）
     if (this.layoutMode) {
-      const y = THREE.MathUtils.clamp(dev.targetPos.y, 0, room.h);
-      if (!this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), hit)) {
+      const y0 = THREE.MathUtils.clamp(dev.targetPos.y, 0, room.h);
+      if (!this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y0), hit)) {
         return null;
       }
-      const lx = THREE.MathUtils.clamp(hit.x - room.x, -room.w / 2 + 0.18, room.w / 2 - 0.18);
-      const lz = THREE.MathUtils.clamp(hit.z - room.z, -room.d / 2 + 0.18, room.d / 2 - 0.18);
-      return new THREE.Vector3(room.x + lx, y, room.z + lz);
+      const target = this._roomAtWorld(hit.x, hit.z) || dev.room || room;
+      if (target !== dev.room) dev.room = target;
+      let y = y0;
+      if (dev.surface === 'ceiling') y = target.h - 0.06;
+      else if (dev.surface === 'floor') y = 0;
+      else if (dev.surface === 'wall' || dev.surface === 'left' || dev.surface === 'right') {
+        y = THREE.MathUtils.clamp(y0, 0.4, Math.max(0.5, target.h - 0.12));
+      }
+      return new THREE.Vector3(hit.x, y, hit.z);
     }
 
     if (!this.ray.ray.intersectPlane(plane, hit)) return null;
@@ -1798,6 +1807,21 @@ class RoomScene {
     if (dev.surface === 'wall') ly = THREE.MathUtils.clamp(hit.y, 0.4, room.h - 0.12);
 
     return new THREE.Vector3(room.x + lx, ly, room.z + lz);
+  }
+
+  // 世界坐标落在哪间房里；不在任何房间内返回 null
+  _roomAtWorld(x, z) {
+    let best = null;
+    let bestD = Infinity;
+    this.rooms.forEach((room) => {
+      if (Math.abs(x - room.x) > room.w / 2 || Math.abs(z - room.z) > room.d / 2) return;
+      const d = Math.hypot(x - room.x, z - room.z);
+      if (d < bestD) {
+        bestD = d;
+        best = room;
+      }
+    });
+    return best;
   }
 
   // 从设备库拖进来的落点：返回 {room, surface, x, y, z}（房间局部坐标）
