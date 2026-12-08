@@ -52,7 +52,7 @@
       },
       "gateway": {
         "title": "Step 2 of 3 - Choose a gateway",
-        "description": "{account_note}\n\nSearched your LAN automatically: {count} HDL gateway(s) found.\nAn empty list usually means Home Assistant is on another subnet (for example a VM behind NAT): enter the gateway IP below, such as 192.168.1.150, or a subnet such as 192.168.1.0/24 to probe.",
+        "description": "{account_note}\n\nSearched your LAN automatically: {count} HDL gateway(s) found.\nPick the one to connect and submit; the next step is choosing functions and scenes.\nAn empty list usually means Home Assistant is on another subnet (for example a VM behind NAT): enter the gateway IP below, such as 192.168.1.150, or a subnet such as 192.168.1.0/24 to probe.",
         "data": {
           "gateway": "Discovered gateways",
           "manual_host": "Gateway IP or subnet (optional)"

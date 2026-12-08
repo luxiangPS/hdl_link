@@ -251,21 +251,9 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         manual_value = ""
 
-        # 只发现一台网关时不需要用户再选一次：直接连上走下去
-        if user_input is None:
-            if self._found is None:
-                self._found = await async_scan([])
-            if len(self._found) == 1:
-                only_host = self._found[0].host
-                try:
-                    self._info, self._functions, self._scenes = await async_load_gateway(only_host)
-                except LinkError as err:
-                    LOGGER.warning("自动连接 %s 失败，改由用户填写: %s", only_host, err)
-                else:
-                    LOGGER.info("只发现一台网关 %s，自动连接", only_host)
-                    self._async_check_duplicate(self._info)
-                    await self._apply_cloud_key()
-                    return await self.async_step_entities()
+        # 进到这一步先把局域网搜一遍并缓存：后面反复渲染表单不用重搜
+        if user_input is None and self._found is None:
+            self._found = await async_scan([])
 
         if user_input is not None:
             manual_value = str(user_input.get("manual_host") or "").strip()
@@ -300,10 +288,15 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     LOGGER.warning("连接 %s 失败: %s", host, err)
                     errors["base"] = "cannot_connect"
                 else:
-                    self._async_check_duplicate(self._info)
-                    # 知道是哪台网关之后，按它上报的 homeId 自动取密钥，不问用户
-                    await self._apply_cloud_key()
-                    return await self.async_step_entities()
+                    if not self._functions and not self._scenes:
+                        # 连上了但网关里没有功能也没场景：多半选错了网关，留在这一步让用户换一台
+                        LOGGER.warning("网关 %s 没有读到功能与场景，停在选网关步骤", host)
+                        errors["base"] = "no_functions"
+                    else:
+                        self._async_check_duplicate(self._info)
+                        # 知道是哪台网关之后，按它上报的 homeId 自动取密钥，不问用户
+                        await self._apply_cloud_key()
+                        return await self.async_step_entities()
 
         if self._found is None:
             self._found = await async_scan([])
