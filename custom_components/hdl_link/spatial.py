@@ -1,13 +1,12 @@
-"""空间坐标：3D 房间视图里，每个实体在物理空间中的位置。
+"""空间坐标：楼层 → 房间 → 实体的三级模型。
 
 设计要点
 --------
-- 存的是「米」：房间以中心为原点，x 向右、z 向外、y 从地面起算，
-  这样前端拿到就能用正交相机一比一还原，不需要再猜比例。
-- 与集成配置解耦：放独立的 Store，不进 config entry options，
-  改坐标不会触发集成重载（重载会断开与网关的长连接）。
-- 首次打开自动排布：按实体域分到天花板 / 墙面 / 地面并沿该面均分，
-  用户不用先填一遍坐标就能看到房间；不满意再拖。
+- 楼层层内以米为单位：房间给的是「中心点 + 宽深高」，实体坐标是房间局部坐标
+  （以房间中心为原点，x 向右、z 向内、y 从地面起算），渲染时叠上房间偏移即可。
+- 与集成配置解耦：放独立的 Store，改坐标不触发集成重载（重载会断开与网关的长连接）。
+- 户型模板：一房一厅 / 两房一厅 / 三房两厅 / 自定义，套用后按实体名里的
+  房间关键词（客厅、主卧、厨房…）自动分房，分不到的落在第一个房间。
 """
 
 from __future__ import annotations
@@ -20,16 +19,17 @@ from homeassistant.helpers.storage import Store
 
 LOGGER = logging.getLogger(__name__)
 
+# 存储版本保持 1：结构变化交给 _normalize 就地升级，
+# 避免 HA Store 在版本号变化时要求单独的迁移函数。
 STORAGE_VERSION = 1
 STORAGE_KEY = "hdl_link.spatial"
 
-DEFAULT_ROOM_WIDTH = 6.4
-DEFAULT_ROOM_DEPTH = 5.2
 DEFAULT_ROOM_HEIGHT = 2.8
 DEFAULT_ROOM_ID = "living"
-DEFAULT_ROOM_NAME = "客厅"
+DEFAULT_FLOOR_ID = "f1"
+ROOM_GAP = 0.18
 
-# 实体域 → 默认贴附面。灯和风扇挂天花板，空调/传感器上新墙，窗帘挂左墙。
+# 实体域 → 默认贴附面。灯和风扇挂天花板，空调/开关上新墙，窗帘挂左墙。
 SURFACE_BY_DOMAIN: dict[str, str] = {
     "light": "ceiling",
     "fan": "ceiling",
@@ -42,7 +42,57 @@ SURFACE_BY_DOMAIN: dict[str, str] = {
     "cover": "left",
 }
 
-SURFACES = ("ceiling", "wall", "left", "floor")
+SURFACES = ("ceiling", "wall", "left", "right", "floor")
+
+# 房间类型 → 名字里出现这些词就归到该房间
+ROOM_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "living": ("客厅", "起居", "living", "大厅"),
+    "dining": ("餐厅", "dining", "餐桌"),
+    "master": ("主卧", "主卧室", "master"),
+    "bedroom": ("次卧", "客卧", "卧室", "bedroom", "儿童房"),
+    "study": ("书房", "study", "工作间"),
+    "kitchen": ("厨房", "kitchen", "餐厨"),
+    "bath": ("卫生间", "浴室", "洗手间", "主卫", "客卫", "bath"),
+    "balcony": ("阳台", "balcony"),
+    "hall": ("走廊", "通道", "玄关", "过道", "hall"),
+}
+
+# 户型模板：每一行是从左到右的房间 (名称, 类型, 宽, 深)
+TEMPLATES: dict[str, dict[str, Any]] = {
+    "1b1l": {
+        "name": "一房一厅",
+        "rooms": 4,
+        "rows": [
+            [("客厅", "living", 4.6, 4.0), ("卧室", "bedroom", 3.6, 3.2)],
+            [("厨房", "kitchen", 2.6, 2.2), ("卫生间", "bath", 2.0, 1.9)],
+        ],
+    },
+    "2b1l": {
+        "name": "两房一厅",
+        "rooms": 5,
+        "rows": [
+            [("客厅", "living", 5.0, 4.2), ("主卧", "master", 3.8, 3.4)],
+            [("次卧", "bedroom", 3.2, 3.0), ("厨房", "kitchen", 2.6, 2.2),
+             ("卫生间", "bath", 2.0, 1.9)],
+        ],
+    },
+    "3b2l": {
+        "name": "三房两厅",
+        "rooms": 8,
+        "rows": [
+            [("客厅", "living", 5.2, 4.4), ("餐厅", "dining", 3.4, 3.0)],
+            [("主卧", "master", 3.8, 3.4), ("次卧", "bedroom", 3.2, 3.0),
+             ("书房", "study", 2.8, 2.6)],
+            [("厨房", "kitchen", 2.8, 2.4), ("卫生间", "bath", 2.2, 2.0),
+             ("阳台", "balcony", 2.4, 1.8)],
+        ],
+    },
+    "custom": {
+        "name": "自定义",
+        "rooms": 1,
+        "rows": [[("客厅", "living", 5.2, 4.2)]],
+    },
+}
 
 
 def _r(value: float) -> float:
@@ -67,7 +117,7 @@ def auto_layout(entity_ids: list[str], width: float, depth: float, height: float
         count = len(items)
 
         if surface == "ceiling":
-            cols = 2 if count > 2 else max(count, 1)
+            cols = max(2, min(4, int(round(count ** 0.5)) or 2))
             rows = (count + cols - 1) // cols
             for i, entity_id in enumerate(items):
                 col = i % cols
@@ -80,12 +130,16 @@ def auto_layout(entity_ids: list[str], width: float, depth: float, height: float
                 }
 
         elif surface == "floor":
+            cols = max(2, min(4, int(round(count ** 0.5)) or 2))
+            rows = (count + cols - 1) // cols
             for i, entity_id in enumerate(items):
+                col = i % cols
+                row = i // cols
                 layout[entity_id] = {
                     "surface": "floor",
-                    "x": _r(-width / 4 + width / 2 * ((i + 0.5) / max(count, 1))),
+                    "x": _r(-width / 2 + width * (col + 1) / (cols + 1)),
                     "y": 0.0,
-                    "z": _r(depth / 4),
+                    "z": _r(-depth / 2 + depth * (row + 1) / (rows + 1)),
                 }
 
         elif surface == "left":
@@ -98,11 +152,12 @@ def auto_layout(entity_ids: list[str], width: float, depth: float, height: float
                 }
 
         else:  # 后墙：上下两排，避免全挤在同一高度
+            half = max(1, (count + 1) // 2)
             for i, entity_id in enumerate(items):
                 upper = i % 2 == 0
                 layout[entity_id] = {
                     "surface": "wall",
-                    "x": _r(-width / 2 + width * ((i // 2) + 1) / ((count + 1) // 2 + 1)),
+                    "x": _r(-width / 2 + width * ((i // 2) + 1) / (half + 1)),
                     "y": _r(height * (0.78 if upper else 0.55)),
                     "z": _r(-depth / 2 + 0.08),
                 }
@@ -110,116 +165,443 @@ def auto_layout(entity_ids: list[str], width: float, depth: float, height: float
     return layout
 
 
+def build_rooms(rows: list[list[tuple[str, str, float, float]]], height: float) -> list[dict]:
+    """把「一行一行的房间」排成不重叠的平面，整体居中到原点。"""
+    rooms: list[dict] = []
+    z_cursor = 0.0
+
+    for row in rows:
+        row_w = sum(item[2] for item in row) + ROOM_GAP * (len(row) - 1)
+        row_d = max(item[3] for item in row)
+        x_cursor = -row_w / 2
+        for name, rtype, w, d in row:
+            rooms.append(
+                {
+                    "name": name,
+                    "type": rtype,
+                    "w": float(w),
+                    "d": float(d),
+                    "x": _r(x_cursor + w / 2),
+                    "z": _r(z_cursor + row_d / 2),
+                }
+            )
+            x_cursor += w + ROOM_GAP
+        z_cursor += row_d + ROOM_GAP
+
+    total_d = z_cursor - ROOM_GAP if rows else 0.0
+    for room in rooms:
+        room["z"] = _r(room["z"] - total_d / 2)
+        room["h"] = float(height)
+    return rooms
+
+
+def _match_room(name: str, rooms: list[dict]) -> str | None:
+    """按名字里的房间关键词挑房间，挑不到返回 None。"""
+    for room in rooms:
+        for word in ROOM_KEYWORDS.get(room.get("type", ""), ()):
+            if word and word.lower() in name.lower():
+                return room["id"]
+    return None
+
+
 class SpatialStore:
-    """房间尺寸 + 实体坐标的持久化。"""
+    """楼层 + 房间 + 实体坐标的持久化。"""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
-        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
-        self._data: dict[str, Any] = {"rooms": {}}
+        self._store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, STORAGE_KEY, minor_version=1
+        )
+        self._data: dict[str, Any] = {"floors": {}, "order": [], "active": None}
         self._loaded = False
+
+    # ---- 存取 ----
 
     async def async_load(self) -> None:
         if self._loaded:
             return
         data = await self._store.async_load()
-        if isinstance(data, dict) and isinstance(data.get("rooms"), dict):
-            self._data = data
+        self._data = self._normalize(data)
         self._loaded = True
 
-    @property
-    def rooms(self) -> dict[str, dict]:
-        return self._data.setdefault("rooms", {})
+    def _normalize(self, data: Any) -> dict[str, Any]:
+        """兼容 1.x 的单房间存储：把旧的 living 房间升成 1 层 1 房。"""
+        if not isinstance(data, dict):
+            return {"floors": {}, "order": [], "active": None}
 
-    def room(self, room_id: str) -> dict | None:
-        room = self.rooms.get(room_id)
-        return dict(room) if room else None
+        floors = data.get("floors")
+        if isinstance(floors, dict) and floors:
+            order = [f for f in data.get("order", []) if f in floors]
+            for fid in floors:
+                if fid not in order:
+                    order.append(fid)
+            active = data.get("active") if data.get("active") in floors else order[0]
+            return {"floors": floors, "order": order, "active": active}
 
-    async def async_ensure_room(
-        self, room_id: str, entity_ids: list[str], name: str | None = None
-    ) -> dict:
-        """取房间；不存在就按默认尺寸建一个，并把没定过位的实体自动排进去。"""
-        await self.async_load()
-        room = self.rooms.get(room_id)
-        if room is None:
-            room = {
-                "id": room_id,
-                "name": name or (DEFAULT_ROOM_NAME if room_id == DEFAULT_ROOM_ID else room_id),
-                "w": DEFAULT_ROOM_WIDTH,
-                "d": DEFAULT_ROOM_DEPTH,
-                "h": DEFAULT_ROOM_HEIGHT,
-                "devices": {},
-            }
-            self.rooms[room_id] = room
-
-        devices: dict[str, dict] = room.setdefault("devices", {})
-        missing = [eid for eid in entity_ids if eid not in devices]
-        if missing:
-            devices.update(
-                auto_layout(missing, room["w"], room["d"], room["h"])
-            )
-            await self.async_save()
-
-        # 已经不在集成里的实体，顺手清掉，免得房间越积越脏
-        alive = set(entity_ids)
-        stale = [eid for eid in list(devices) if eid not in alive]
-        for eid in stale:
-            devices.pop(eid, None)
-        if stale:
-            await self.async_save()
-
-        return dict(room)
-
-    async def async_update_room(
-        self,
-        room_id: str,
-        *,
-        name: str | None = None,
-        width: float | None = None,
-        depth: float | None = None,
-        height: float | None = None,
-        devices: list[dict] | None = None,
-    ) -> dict:
-        await self.async_load()
-        room = self.rooms.setdefault(
-            room_id,
-            {
-                "id": room_id,
-                "name": name or room_id,
-                "w": DEFAULT_ROOM_WIDTH,
-                "d": DEFAULT_ROOM_DEPTH,
-                "h": DEFAULT_ROOM_HEIGHT,
-                "devices": {},
-            },
-        )
-
-        if name:
-            room["name"] = name
-        if width:
-            room["w"] = _r(min(max(float(width), 2.0), 30.0))
-        if depth:
-            room["d"] = _r(min(max(float(depth), 2.0), 30.0))
-        if height:
-            room["h"] = _r(min(max(float(height), 2.0), 12.0))
-
-        if devices:
-            stored: dict[str, dict] = room.setdefault("devices", {})
-            for item in devices:
-                entity_id = str(item.get("entity_id") or "").strip()
-                if not entity_id:
-                    continue
-                surface = str(item.get("surface") or "wall")
-                if surface not in SURFACES:
-                    surface = "wall"
-                stored[entity_id] = {
-                    "surface": surface,
-                    "x": _r(item.get("x", 0)),
-                    "y": _r(item.get("y", 1.5)),
-                    "z": _r(item.get("z", 0)),
+        rooms = data.get("rooms")
+        if isinstance(rooms, dict) and rooms:
+            new_rooms: dict[str, dict] = {}
+            offset = 0.0
+            for rid, room in rooms.items():
+                width = float(room.get("w") or 6.4)
+                depth = float(room.get("d") or 5.2)
+                new_rooms[rid] = {
+                    "id": rid,
+                    "name": room.get("name") or rid,
+                    "type": "living",
+                    "w": width,
+                    "d": depth,
+                    "h": float(room.get("h") or DEFAULT_ROOM_HEIGHT),
+                    "x": _r(offset + width / 2),
+                    "z": 0.0,
+                    "devices": room.get("devices") or {},
                 }
+                offset += width + ROOM_GAP
+            floor = {"id": DEFAULT_FLOOR_ID, "name": "1 层", "rooms": new_rooms}
+            return {
+                "floors": {DEFAULT_FLOOR_ID: floor},
+                "order": [DEFAULT_FLOOR_ID],
+                "active": DEFAULT_FLOOR_ID,
+            }
 
-        await self.async_save()
-        return dict(room)
+        return {"floors": {}, "order": [], "active": None}
 
     async def async_save(self) -> None:
         await self._store.async_save(self._data)
+
+    @property
+    def floors(self) -> dict[str, dict]:
+        return self._data.setdefault("floors", {})
+
+    @property
+    def floor_order(self) -> list[str]:
+        order = self._data.setdefault("order", [])
+        clean: list[str] = []
+        for fid in order:
+            if fid in self.floors and fid not in clean:
+                clean.append(fid)
+        for fid in self.floors:
+            if fid not in clean:
+                clean.append(fid)
+        if clean != order:
+            self._data["order"] = clean
+        return clean
+
+    @property
+    def active_floor_id(self) -> str | None:
+        active = self._data.get("active")
+        if active in self.floors:
+            return active
+        order = self.floor_order
+        return order[0] if order else None
+
+    def floor(self, floor_id: str | None = None) -> dict | None:
+        fid = floor_id or self.active_floor_id
+        return self.floors.get(fid) if fid else None
+
+    def rooms(self, floor_id: str | None = None) -> dict[str, dict]:
+        floor = self.floor(floor_id)
+        return (floor or {}).get("rooms") or {}
+
+    # ---- 初始化 / 迁移 ----
+
+    async def async_ensure(self, entity_ids: list[str]) -> dict:
+        """保证至少有一层一房，并把没落位的实体分进去。"""
+        await self.async_load()
+
+        if not self.floors:
+            await self.async_apply_template("2b1l", 1, entity_ids, save=False)
+        if self.floor() is None:
+            await self.async_apply_template("2b1l", 1, entity_ids, save=False)
+
+        await self._distribute(entity_ids)
+        await self._drop_stale(entity_ids)
+        await self.async_save()
+        return self._data
+
+    def all_devices(self) -> dict[str, tuple[str, dict]]:
+        """entity_id → (room_id, pos)。"""
+        found: dict[str, tuple[str, dict]] = {}
+        for floor in self.floors.values():
+            for room in (floor.get("rooms") or {}).values():
+                for eid, pos in (room.get("devices") or {}).items():
+                    found[eid] = (room["id"], pos)
+        return found
+
+    async def _distribute(self, entity_ids: list[str]) -> None:
+        """把还没落位的实体按名字分到对应房间，再按面均分。"""
+        placed = self.all_devices()
+        missing = [eid for eid in entity_ids if eid not in placed]
+        if not missing:
+            return
+
+        floor = self.floor()
+        rooms = list((floor or {}).get("rooms", {}).values())
+        if not rooms:
+            return
+
+        states = self._hass.states
+        buckets: dict[str, list[str]] = {room["id"]: [] for room in rooms}
+        # 名字里看不出房间的（HDL 的「通道 01」这种）按房间轮流摊开，
+        # 全塞进第一个房间会让 3D 视图一个房间挤上百个设备
+        cursor = 0
+        for eid in missing:
+            state = states.get(eid)
+            name = str(state.attributes.get("friendly_name") or "") if state else ""
+            if not name:
+                name = eid.split(".", 1)[-1]
+            target = _match_room(name, rooms)
+            if not target:
+                target = rooms[cursor % len(rooms)]["id"]
+                cursor += 1
+            buckets[target].append(eid)
+
+        for room in rooms:
+            eids = buckets.get(room["id"]) or []
+            if not eids:
+                continue
+            room.setdefault("devices", {}).update(
+                auto_layout(eids, room["w"], room["d"], room["h"])
+            )
+
+    async def _drop_stale(self, entity_ids: list[str]) -> None:
+        alive = set(entity_ids)
+        for floor in self.floors.values():
+            for room in (floor.get("rooms") or {}).values():
+                devices = room.get("devices") or {}
+                for eid in [e for e in devices if e not in alive]:
+                    devices.pop(eid, None)
+
+    # ---- 户型 ----
+
+    async def async_apply_template(
+        self, template_id: str, floors: int, entity_ids: list[str], save: bool = True
+    ) -> dict:
+        """按户型重建楼层结构（会清掉原有房间布局）。"""
+        await self.async_load()
+        template = TEMPLATES.get(template_id) or TEMPLATES["2b1l"]
+        levels = max(1, min(4, int(floors or 1)))
+
+        new_floors: dict[str, dict] = {}
+        order: list[str] = []
+
+        for index in range(levels):
+            fid = f"f{index + 1}"
+            rooms: dict[str, dict] = {}
+            for i, spec in enumerate(build_rooms(template["rows"], DEFAULT_ROOM_HEIGHT)):
+                rid = f"{fid}-r{i + 1}"
+                rooms[rid] = {
+                    "id": rid,
+                    "name": spec["name"],
+                    "type": spec["type"],
+                    "w": spec["w"],
+                    "d": spec["d"],
+                    "h": spec["h"],
+                    "x": spec["x"],
+                    "z": spec["z"],
+                    "devices": {},
+                }
+            new_floors[fid] = {"id": fid, "name": f"{index + 1} 层", "rooms": rooms}
+            order.append(fid)
+
+        self._data = {"floors": new_floors, "order": order, "active": order[0]}
+        await self._distribute(entity_ids)
+        if save:
+            await self.async_save()
+        return self._data
+
+    async def async_floor_action(
+        self, action: str, floor_id: str | None, name: str | None, entity_ids: list[str]
+    ) -> dict:
+        await self.async_load()
+
+        if action == "add":
+            index = len(self.floor_order) + 1
+            fid = f"f{index}"
+            while fid in self.floors:
+                index += 1
+                fid = f"f{index}"
+
+            # 新楼层照抄当前楼层的房间结构（尺寸、名字、相对位置），
+            # 家具/设备留空，等用户从设备库拖进来
+            source = self.floor()
+            rooms: dict[str, dict] = {}
+            if source is not None:
+                for old in (source.get("rooms") or {}).values():
+                    rid = f"{fid}-r{old['id'].rsplit('-r', 1)[-1]}"
+                    rooms[rid] = {
+                        "id": rid,
+                        "name": old.get("name"),
+                        "type": old.get("type"),
+                        "w": old.get("w"),
+                        "d": old.get("d"),
+                        "h": old.get("h"),
+                        "x": old.get("x"),
+                        "z": old.get("z"),
+                        "devices": {},
+                    }
+            if not rooms:
+                for i, spec in enumerate(build_rooms(TEMPLATES["custom"]["rows"], DEFAULT_ROOM_HEIGHT)):
+                    rid = f"{fid}-r{i + 1}"
+                    rooms[rid] = {
+                        "id": rid,
+                        "name": spec["name"],
+                        "type": spec["type"],
+                        "w": spec["w"],
+                        "d": spec["d"],
+                        "h": spec["h"],
+                        "x": spec["x"],
+                        "z": spec["z"],
+                        "devices": {},
+                    }
+            self.floors[fid] = {"id": fid, "name": name or f"{index} 层", "rooms": rooms}
+            # 直接写 _data["order"]：floor_order 属性带补写副作用，用它 append 会重复
+            self._data.setdefault("order", []).append(fid)
+            self._data["active"] = fid
+
+        elif action == "remove" and floor_id and len(self.floors) > 1:
+            self.floors.pop(floor_id, None)
+            if floor_id in self._data.get("order", []):
+                self._data["order"].remove(floor_id)
+            if self._data.get("active") == floor_id:
+                self._data["active"] = self.floor_order[0] if self.floor_order else None
+
+        elif action == "rename" and floor_id and name and floor_id in self.floors:
+            self.floors[floor_id]["name"] = name
+
+        elif action == "activate" and floor_id in self.floors:
+            self._data["active"] = floor_id
+
+        await self.async_save()
+        return self._data
+
+    async def async_room_action(
+        self,
+        action: str,
+        floor_id: str | None,
+        room_id: str | None,
+        *,
+        name: str | None = None,
+        rtype: str | None = None,
+        width: float | None = None,
+        depth: float | None = None,
+        height: float | None = None,
+        x: float | None = None,
+        z: float | None = None,
+        entity_ids: list[str] | None = None,
+    ) -> dict:
+        await self.async_load()
+        floor = self.floor(floor_id)
+        if floor is None:
+            return self._data
+        rooms: dict[str, dict] = floor.setdefault("rooms", {})
+
+        if action == "add":
+            index = len(rooms) + 1
+            rid = f"{floor['id']}-r{index}"
+            while rid in rooms:
+                index += 1
+                rid = f"{floor['id']}-r{index}"
+            rooms[rid] = {
+                "id": rid,
+                "name": name or f"房间 {index}",
+                "type": rtype or "bedroom",
+                "w": float(width or 3.4),
+                "d": float(depth or 3.2),
+                "h": float(height or DEFAULT_ROOM_HEIGHT),
+                "x": float(x if x is not None else 0.0),
+                "z": float(z if z is not None else 0.0),
+                "devices": {},
+            }
+            if entity_ids:
+                rooms[rid]["devices"].update(
+                    auto_layout(entity_ids, rooms[rid]["w"], rooms[rid]["d"], rooms[rid]["h"])
+                )
+
+        elif action == "remove" and room_id and len(rooms) > 1:
+            rooms.pop(room_id, None)
+
+        elif action == "update" and room_id in rooms:
+            room = rooms[room_id]
+            if name:
+                room["name"] = name
+            if rtype:
+                room["type"] = rtype
+            if width:
+                room["w"] = _r(min(max(float(width), 1.5), 20.0))
+            if depth:
+                room["d"] = _r(min(max(float(depth), 1.5), 20.0))
+            if height:
+                room["h"] = _r(min(max(float(height), 2.0), 6.0))
+            if x is not None:
+                room["x"] = _r(x)
+            if z is not None:
+                room["z"] = _r(z)
+
+        await self.async_save()
+        return self._data
+
+    # ---- 设备 ----
+
+    async def async_place(self, room_id: str, devices: list[dict]) -> None:
+        """把设备放到指定房间（同实体从原房间摘掉）。"""
+        await self.async_load()
+        target = None
+        for floor in self.floors.values():
+            if room_id in (floor.get("rooms") or {}):
+                target = floor["rooms"][room_id]
+                break
+        if target is None:
+            return
+
+        for item in devices:
+            eid = str(item.get("entity_id") or "").strip()
+            if not eid:
+                continue
+            surface = str(
+                item.get("surface") or SURFACE_BY_DOMAIN.get(eid.split(".", 1)[0], "wall")
+            )
+            if surface not in SURFACES:
+                surface = "wall"
+            for floor in self.floors.values():
+                for room in (floor.get("rooms") or {}).values():
+                    if room is not target:
+                        (room.get("devices") or {}).pop(eid, None)
+            target.setdefault("devices", {})[eid] = {
+                "surface": surface,
+                "x": _r(item.get("x", 0)),
+                "y": _r(item.get("y", 1.5)),
+                "z": _r(item.get("z", 0)),
+            }
+
+        await self.async_save()
+
+    async def async_place_batch(self, items: list[dict]) -> None:
+        """批量落位：每项带 room_id。"""
+        grouped: dict[str, list[dict]] = {}
+        for item in items:
+            rid = str(item.get("room_id") or "").strip()
+            if rid:
+                grouped.setdefault(rid, []).append(item)
+        for rid, rows in grouped.items():
+            await self.async_place(rid, rows)
+
+    # ---- 视图 ----
+
+    def floor_payload(self, floor_id: str | None = None) -> dict:
+        floor = self.floor(floor_id) or {"id": None, "name": "", "rooms": {}}
+        rooms = [
+            {
+                "id": r["id"],
+                "name": r.get("name"),
+                "type": r.get("type"),
+                "w": r.get("w"),
+                "d": r.get("d"),
+                "h": r.get("h"),
+                "x": r.get("x"),
+                "z": r.get("z"),
+                "count": len(r.get("devices") or {}),
+            }
+            for r in (floor.get("rooms") or {}).values()
+        ]
+        return {"id": floor.get("id"), "name": floor.get("name"), "rooms": rooms}

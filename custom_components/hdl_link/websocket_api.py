@@ -1,7 +1,7 @@
-"""前端用的 WebSocket 接口：读 / 写 3D 房间的空间坐标。
+"""前端用的 WebSocket 接口：楼层 / 房间 / 设备落位。
 
-前端（Lovelace 卡片、侧边栏面板）不直接碰存储，统一走这两条命令，
-后续要做「多房间一起展示」或「按区域自动分房」，只改这里即可。
+前端不直接碰存储，统一走这几条命令；以后再加「按区域分房」「房间模板」
+之类的能力，也只改这里。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
-from .spatial import DEFAULT_ROOM_ID, SpatialStore
+from .spatial import SpatialStore
 
 LOGGER = logging.getLogger(__name__)
 
@@ -23,6 +23,9 @@ DATA_SPATIAL = "spatial_store"
 
 COMMAND_GET = f"{DOMAIN}/spatial/get"
 COMMAND_SET = f"{DOMAIN}/spatial/set"
+COMMAND_TEMPLATE = f"{DOMAIN}/spatial/template"
+COMMAND_FLOOR = f"{DOMAIN}/spatial/floor"
+COMMAND_ROOM = f"{DOMAIN}/spatial/room"
 
 
 @callback
@@ -34,8 +37,8 @@ def async_register(hass: HomeAssistant) -> SpatialStore:
 
     if not hass.data.get(f"{DOMAIN}_spatial_ws_ready"):
         hass.data[f"{DOMAIN}_spatial_ws_ready"] = True
-        websocket_api.async_register_command(hass, ws_get)
-        websocket_api.async_register_command(hass, ws_set)
+        for handler in (ws_get, ws_set, ws_template, ws_floor, ws_room):
+            websocket_api.async_register_command(hass, handler)
 
     return store
 
@@ -52,30 +55,18 @@ def _entry_entity_ids(hass: HomeAssistant) -> list[str]:
     return sorted(set(entity_ids))
 
 
-@callback
-def _room_summary(room: dict) -> dict:
-    return {
-        "id": room.get("id"),
-        "name": room.get("name"),
-        "w": room.get("w"),
-        "d": room.get("d"),
-        "h": room.get("h"),
-    }
-
-
-def _device_rows(hass: HomeAssistant, room: dict) -> list[dict]:
+def _device_rows(hass: HomeAssistant, store: SpatialStore) -> list[dict]:
     rows: list[dict] = []
     states = hass.states
-    for entity_id, pos in (room.get("devices") or {}).items():
+    for entity_id, (room_id, pos) in store.all_devices().items():
         state = states.get(entity_id)
-        name = None
-        if state is not None:
-            name = state.attributes.get("friendly_name")
+        name = state.attributes.get("friendly_name") if state else None
         rows.append(
             {
                 "entity_id": entity_id,
                 "name": name or entity_id.split(".", 1)[-1],
                 "domain": entity_id.split(".", 1)[0],
+                "room_id": room_id,
                 "surface": pos.get("surface", "wall"),
                 "x": pos.get("x", 0),
                 "y": pos.get("y", 1.5),
@@ -86,42 +77,64 @@ def _device_rows(hass: HomeAssistant, room: dict) -> list[dict]:
     return rows
 
 
+@callback
+def _payload(hass: HomeAssistant, store: SpatialStore) -> dict:
+    entity_ids = _entry_entity_ids(hass)
+    placed = store.all_devices()
+    unplaced = []
+    for eid in entity_ids:
+        if eid in placed:
+            continue
+        state = hass.states.get(eid)
+        unplaced.append(
+            {
+                "entity_id": eid,
+                "name": (state.attributes.get("friendly_name") if state else None)
+                or eid.split(".", 1)[-1],
+                "domain": eid.split(".", 1)[0],
+            }
+        )
+    return {
+        "floors": [
+            {
+                "id": fid,
+                "name": store.floors[fid].get("name") or fid,
+                "rooms": len(store.floors[fid].get("rooms") or {}),
+                "active": fid == store.active_floor_id,
+            }
+            for fid in store.floor_order
+            if fid in store.floors
+        ],
+        "floor": store.floor_payload(),
+        "devices": _device_rows(hass, store),
+        "unplaced": unplaced,
+    }
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_GET,
-        vol.Optional("room_id"): str,
+        vol.Optional("floor_id"): str,
     }
 )
 @websocket_api.async_response
 async def ws_get(hass: HomeAssistant, connection, msg) -> None:
-    """返回房间尺寸、实体坐标，以及所有可选房间。"""
+    """返回楼层、房间、设备坐标，以及还没落位的实体。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
-    entity_ids = _entry_entity_ids(hass)
-
-    room_id = msg.get("room_id") or DEFAULT_ROOM_ID
-    room = await store.async_ensure_room(room_id, entity_ids)
-
-    connection.send_result(
-        msg["id"],
-        {
-            "rooms": [_room_summary(r) for r in store.rooms.values()],
-            "room": _room_summary(room),
-            "devices": _device_rows(hass, room),
-        },
-    )
+    floor_id = msg.get("floor_id")
+    if floor_id:
+        await store.async_floor_action("activate", floor_id, None, _entry_entity_ids(hass))
+    await store.async_ensure(_entry_entity_ids(hass))
+    connection.send_result(msg["id"], _payload(hass, store))
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_SET,
-        vol.Required("room_id"): str,
-        vol.Optional("name"): str,
-        vol.Optional("w"): vol.Coerce(float),
-        vol.Optional("d"): vol.Coerce(float),
-        vol.Optional("h"): vol.Coerce(float),
-        vol.Optional("devices"): [
+        vol.Required("devices"): [
             {
                 vol.Required("entity_id"): str,
+                vol.Required("room_id"): str,
                 vol.Optional("surface"): str,
                 vol.Optional("x"): vol.Coerce(float),
                 vol.Optional("y"): vol.Coerce(float),
@@ -132,17 +145,74 @@ async def ws_get(hass: HomeAssistant, connection, msg) -> None:
 )
 @websocket_api.async_response
 async def ws_set(hass: HomeAssistant, connection, msg) -> None:
-    """保存房间尺寸或某个实体的落位。"""
+    """保存一批设备的落位（可跨房间搬）。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
-    room = await store.async_update_room(
-        msg["room_id"],
+    await store.async_place_batch(msg["devices"])
+    connection.send_result(msg["id"], _payload(hass, store))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): COMMAND_TEMPLATE,
+        vol.Required("template"): vol.In(["1b1l", "2b1l", "3b2l", "custom"]),
+        vol.Optional("floors", default=1): vol.Coerce(int),
+    }
+)
+@websocket_api.async_response
+async def ws_template(hass: HomeAssistant, connection, msg) -> None:
+    """套用户型模板（重建房间，设备按名字重新分房）。"""
+    store: SpatialStore = hass.data[DATA_SPATIAL]
+    await store.async_apply_template(msg["template"], msg["floors"], _entry_entity_ids(hass))
+    connection.send_result(msg["id"], _payload(hass, store))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): COMMAND_FLOOR,
+        vol.Required("action"): vol.In(["add", "remove", "rename", "activate"]),
+        vol.Optional("floor_id"): str,
+        vol.Optional("name"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_floor(hass: HomeAssistant, connection, msg) -> None:
+    """增删楼层 / 改名 / 切换当前楼层。"""
+    store: SpatialStore = hass.data[DATA_SPATIAL]
+    await store.async_floor_action(
+        msg["action"], msg.get("floor_id"), msg.get("name"), _entry_entity_ids(hass)
+    )
+    connection.send_result(msg["id"], _payload(hass, store))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): COMMAND_ROOM,
+        vol.Required("action"): vol.In(["add", "remove", "update"]),
+        vol.Optional("floor_id"): str,
+        vol.Optional("room_id"): str,
+        vol.Optional("name"): str,
+        vol.Optional("room_type"): str,
+        vol.Optional("w"): vol.Coerce(float),
+        vol.Optional("d"): vol.Coerce(float),
+        vol.Optional("h"): vol.Coerce(float),
+        vol.Optional("x"): vol.Coerce(float),
+        vol.Optional("z"): vol.Coerce(float),
+    }
+)
+@websocket_api.async_response
+async def ws_room(hass: HomeAssistant, connection, msg) -> None:
+    """增删房间 / 改房间名、尺寸、位置。"""
+    store: SpatialStore = hass.data[DATA_SPATIAL]
+    await store.async_room_action(
+        msg["action"],
+        msg.get("floor_id"),
+        msg.get("room_id"),
         name=msg.get("name"),
+        rtype=msg.get("room_type"),
         width=msg.get("w"),
         depth=msg.get("d"),
         height=msg.get("h"),
-        devices=msg.get("devices"),
+        x=msg.get("x"),
+        z=msg.get("z"),
     )
-    connection.send_result(
-        msg["id"],
-        {"room": _room_summary(room), "devices": _device_rows(hass, room)},
-    )
+    connection.send_result(msg["id"], _payload(hass, store))
