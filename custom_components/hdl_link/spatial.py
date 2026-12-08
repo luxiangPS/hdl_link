@@ -236,7 +236,12 @@ class SpatialStore:
                 if fid not in order:
                     order.append(fid)
             active = data.get("active") if data.get("active") in floors else order[0]
-            return {"floors": floors, "order": order, "active": active}
+            return {
+                "floors": floors,
+                "order": order,
+                "active": active,
+                "parked": [e for e in (data.get("parked") or []) if isinstance(e, str)],
+            }
 
         rooms = data.get("rooms")
         if isinstance(rooms, dict) and rooms:
@@ -262,9 +267,10 @@ class SpatialStore:
                 "floors": {DEFAULT_FLOOR_ID: floor},
                 "order": [DEFAULT_FLOOR_ID],
                 "active": DEFAULT_FLOOR_ID,
+                "parked": [e for e in (data.get("parked") or []) if isinstance(e, str)],
             }
 
-        return {"floors": {}, "order": [], "active": None}
+        return {"floors": {}, "order": [], "active": None, "parked": []}
 
     async def async_save(self) -> None:
         await self._store.async_save(self._data)
@@ -331,7 +337,9 @@ class SpatialStore:
     async def _distribute(self, entity_ids: list[str]) -> None:
         """把还没落位的实体按名字分到对应房间，再按面均分。"""
         placed = self.all_devices()
-        missing = [eid for eid in entity_ids if eid not in placed]
+        # 用户主动收进设备库的（删房间时退回来的）不再自动分房
+        parked = set(self._data.get("parked") or [])
+        missing = [eid for eid in entity_ids if eid not in placed and eid not in parked]
         if not missing:
             return
 
@@ -404,7 +412,7 @@ class SpatialStore:
             new_floors[fid] = {"id": fid, "name": f"{index + 1} 层", "rooms": rooms}
             order.append(fid)
 
-        self._data = {"floors": new_floors, "order": order, "active": order[0]}
+        self._data = {"floors": new_floors, "order": order, "active": order[0], "parked": []}
         await self._distribute(entity_ids)
         if save:
             await self.async_save()
@@ -460,7 +468,12 @@ class SpatialStore:
             self._data["active"] = fid
 
         elif action == "remove" and floor_id and len(self.floors) > 1:
-            self.floors.pop(floor_id, None)
+            gone = self.floors.pop(floor_id, None) or {}
+            parked = self._data.setdefault("parked", [])
+            for room in (gone.get("rooms") or {}).values():
+                for eid in (room.get("devices") or {}):
+                    if eid not in parked:
+                        parked.append(eid)
             if floor_id in self._data.get("order", []):
                 self._data["order"].remove(floor_id)
             if self._data.get("active") == floor_id:
@@ -519,7 +532,12 @@ class SpatialStore:
                 )
 
         elif action == "remove" and room_id and len(rooms) > 1:
-            rooms.pop(room_id, None)
+            gone = rooms.pop(room_id, None) or {}
+            # 删房间不退设备：这台房间里的设备收进「设备库」，等用户自己再摆
+            parked = self._data.setdefault("parked", [])
+            for eid in (gone.get("devices") or {}):
+                if eid not in parked:
+                    parked.append(eid)
 
         elif action == "update" and room_id in rooms:
             room = rooms[room_id]
@@ -573,6 +591,10 @@ class SpatialStore:
                 "y": _r(item.get("y", 1.5)),
                 "z": _r(item.get("z", 0)),
             }
+            # 手动放回来的设备，从「待摆」清单里摘掉
+            parked = self._data.get("parked") or []
+            if eid in parked:
+                parked.remove(eid)
 
         await self.async_save()
 

@@ -76,6 +76,7 @@ const CSS = `
     background: rgba(6,16,24,.55); border: 1px solid rgba(110,242,255,.14);
     color: #8fc4d8; font-size: 11px; letter-spacing: .1em; padding: 2px 10px;
   }
+  .lbl.room.sel { background: rgba(16,52,68,.85); border-color: rgba(110,242,255,.75); color: #d7f6ff; }
 
   .hud { position: absolute; left: 18px; top: 14px; pointer-events: none; max-width: calc(100% - 220px); }
   .title { font-size: 13px; font-weight: 650; letter-spacing: .08em; color: #cfe6f3; }
@@ -106,6 +107,44 @@ const CSS = `
     transition: .18s; user-select: none; }
   .btn:hover { color: #d8f6ff; border-color: rgba(110,242,255,.45); }
   .btn.active { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); border-color: transparent; font-weight: 600; }
+  .btn.warm.active { background: linear-gradient(180deg,#ffcf9e,#f0954a); }
+
+  .net {
+    display: none; margin-top: 7px; font-size: 10.5px; color: #ffc18a;
+    background: rgba(46,28,12,.6); border: 1px solid rgba(255,176,102,.3);
+    border-radius: 7px; padding: 2px 8px; width: fit-content;
+  }
+  .net.on { display: block; }
+
+  /* 房间属性：布局模式下选中房间后出现 */
+  .insp {
+    position: absolute; right: 16px; bottom: 52px; width: 216px; padding: 11px 11px 10px;
+    background: rgba(6,16,26,.97); border: 1px solid rgba(90,140,170,.24);
+    border-radius: 12px; box-shadow: 0 18px 50px rgba(0,0,0,.55);
+    display: none; z-index: 7;
+  }
+  .insp.on { display: block; }
+  .insp .ih { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .insp .ih span { font-size: 11px; color: #7fb0c6; letter-spacing: .08em; }
+  .insp .ih .x { cursor: pointer; color: #5f8ba0; font-size: 13px; line-height: 1; padding: 0 2px; }
+  .insp .ih .x:hover { color: #bdf6ff; }
+  .insp label { display: block; font-size: 10px; color: #5f8ba0; letter-spacing: .06em; }
+  .insp input, .insp select {
+    width: 100%; box-sizing: border-box; margin: 3px 0 7px; font-size: 11.5px; padding: 5px 8px;
+    border-radius: 7px; color: #cfe6f3; background: rgba(12,26,38,.92);
+    border: 1px solid rgba(90,140,170,.24); outline: none;
+  }
+  .insp input:focus, .insp select:focus { border-color: rgba(110,242,255,.5); }
+  .insp .irow { display: flex; gap: 7px; }
+  .insp .irow > * { flex: 1; min-width: 0; }
+  .insp .ibtn {
+    font-size: 11px; text-align: center; padding: 6px 0; border-radius: 8px; cursor: pointer;
+    color: #a7cfe0; background: rgba(14,32,46,.92); border: 1px solid rgba(90,140,170,.22);
+  }
+  .insp .ibtn:hover { color: #d8f6ff; border-color: rgba(110,242,255,.45); }
+  .insp .ibtn.del { color: #ffb692; border-color: rgba(255,130,100,.28); }
+  .insp .ibtn.del:hover { color: #ffd0bd; border-color: rgba(255,130,100,.6); }
+  .insp .ibtn.del.armed { background: rgba(96,32,22,.9); border-color: rgba(255,130,100,.7); color: #ffd9c9; }
 
   .menu {
     position: absolute; right: 16px; top: 52px; width: 208px; padding: 10px;
@@ -124,7 +163,7 @@ const CSS = `
 
   /* 设备抽屉：浮在地图左下的卡片，不压住顶部楼层标签 */
   .drawer {
-    position: absolute; left: 14px; top: 96px; bottom: 54px; width: 248px; padding: 12px 11px 10px;
+    position: absolute; left: 14px; top: 114px; bottom: 54px; width: 248px; padding: 12px 11px 10px;
     background: linear-gradient(180deg, rgba(8,19,29,.97), rgba(5,11,18,.97));
     border: 1px solid rgba(90,140,170,.2);
     border-radius: 12px;
@@ -156,6 +195,7 @@ const CSS = `
   .ditem.placed .dot { background: #ffb066; }
   .ditem .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ditem .rm { margin-left: auto; font-size: 10px; color: #5f8ba0; flex: none; }
+  .ditem .rm.todo { color: #ffb066; }
   .dempty { font-size: 11px; color: #5f8ba0; padding: 10px 4px; }
 
   .status {
@@ -321,6 +361,8 @@ class RoomScene {
     this.rooms = [];
     this.roomShells = new Map();
     this.assignMode = false;
+    this.layoutMode = false;
+    this.selRoom = null;
     this.selected = null;
     this.roomOf = new Map();
     this._tmp = new THREE.Vector3();
@@ -492,8 +534,10 @@ class RoomScene {
     if (key === this._floorKey) return;
     this._floorKey = key;
     this.rooms = rooms;
+    if (this._selRoomId) this.selRoom = rooms.find((r) => r.id === this._selRoomId) || null;
     this._buildShell();
     this._fitCamera();
+    this._paintRooms();
   }
 
   _clearShell() {
@@ -550,11 +594,13 @@ class RoomScene {
     // 墙裙：矮墙给房间"厚度"，高度只到 0.3m，不挡视线
     const paraH = Math.min(0.3, h * 0.13);
     const paraMat = new THREE.MeshBasicMaterial({ color: 0x2b6478 });
+    const paras = [];
     const addPara = (len, px, pz, ry) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(len, paraH, 0.06), paraMat);
       m.position.set(px, paraH / 2, pz);
       m.rotation.y = ry;
       g.add(m);
+      paras.push(m);
     };
     addPara(w, 0, Z0, 0);
     addPara(w, 0, Z1, 0);
@@ -590,6 +636,8 @@ class RoomScene {
     this.roomShells.set(room.id, {
       group: g,
       label,
+      floor,
+      paras,
       planes: {
         // 平面都按世界坐标存，射线交点直接可用
         floor: new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.0),
@@ -974,6 +1022,7 @@ class RoomScene {
     const el = this.renderer.domElement;
     let orbit = null;
     let drag = null;
+    let roomDrag = null;
     let moved = false;
     let swallowClick = false;
 
@@ -985,6 +1034,21 @@ class RoomScene {
 
     el.addEventListener('pointermove', (ev) => {
       setPointer(ev);
+
+      if (roomDrag) {
+        const dist = Math.hypot(ev.clientX - roomDrag.x, ev.clientY - roomDrag.y);
+        if (!moved && dist < 4) return;
+        moved = true;
+        swallowClick = true;
+        el.style.cursor = 'grabbing';
+        this.ray.setFromCamera(this.pointer, this.camera);
+        const hit = new THREE.Vector3();
+        if (this.ray.ray.intersectPlane(roomDrag.plane, hit)) {
+          this._moveRoom(roomDrag.room, hit.x - roomDrag.dx, hit.z - roomDrag.dz);
+          this.hooks.onRoomDrag?.(roomDrag.room);
+        }
+        return;
+      }
 
       if (drag) {
         const dist = Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y);
@@ -1016,6 +1080,10 @@ class RoomScene {
 
       const dev = this._pick(ev);
       this.hover = dev;
+      if (this.layoutMode) {
+        el.style.cursor = this._pickRoom(ev.clientX, ev.clientY) ? 'move' : 'default';
+        return;
+      }
       el.style.cursor = dev ? 'pointer' : 'default';
     });
 
@@ -1023,6 +1091,29 @@ class RoomScene {
       if (ev.button !== 0) return;
       setPointer(ev);
       moved = false;
+
+      // 布局模式：先看是不是要搬房间
+      if (this.layoutMode) {
+        const r = this._pickRoom(ev.clientX, ev.clientY);
+        if (r) {
+          this.selectRoom(r.room);
+          roomDrag = {
+            room: r.room,
+            x: ev.clientX,
+            y: ev.clientY,
+            // 记录按下点相对房间中心的偏移，拖动时房间不会跳一下
+            dx: r.hit.x - r.room.x,
+            dz: r.hit.z - r.room.z,
+            plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.0),
+          };
+          drag = null;
+          orbit = null;
+          el.setPointerCapture?.(ev.pointerId);
+          return;
+        }
+        this.selectRoom(null);
+      }
+
       const dev = this._pick(ev);
       if (dev && (this.assignMode || dev.draggable !== false)) {
         this.select(dev);
@@ -1035,8 +1126,19 @@ class RoomScene {
     });
 
     el.addEventListener('pointerup', (ev) => {
-      el.style.cursor = '';
+      el.style.cursor = this.layoutMode ? 'move' : '';
       el.releasePointerCapture?.(ev.pointerId);
+      if (roomDrag) {
+        if (moved) {
+          this._fitCamera();
+          this.hooks.onRoomMove?.(roomDrag.room);
+        }
+        roomDrag = null;
+        drag = null;
+        orbit = null;
+        setTimeout(() => { swallowClick = false; }, 0);
+        return;
+      }
       if (drag && moved) {
         this.hooks.onDrop?.(drag.dev, drag.dev.targetPos);
       }
@@ -1048,11 +1150,17 @@ class RoomScene {
     el.addEventListener('pointercancel', () => {
       drag = null;
       orbit = null;
-      el.style.cursor = '';
+      roomDrag = null;
+      el.style.cursor = this.layoutMode ? 'move' : '';
     });
 
     el.addEventListener('click', (ev) => {
       if (swallowClick) return;
+      if (this.layoutMode) {
+        const r = this._pickRoom(ev.clientX, ev.clientY);
+        this.selectRoom(r?.room || null);
+        return;
+      }
       const dev = this._pick(ev);
       if (dev) this.hooks.onPick?.(dev);
       else this.hooks.onBlank?.(ev);
@@ -1139,6 +1247,98 @@ class RoomScene {
     this.selected = dev;
     this.devices.forEach((d) => d.label.classList.toggle('sel', d === dev));
     this.hooks.onSelect?.(dev);
+  }
+
+  /* ---- 布局模式：拖房间、选房间 ---- */
+  setLayoutMode(on) {
+    this.layoutMode = !!on;
+    this.renderer.domElement.style.cursor = on ? 'move' : '';
+    if (this.layoutMode) {
+      this.selected = null;
+      this.devices.forEach((d) => d.label.classList.remove('sel'));
+    } else {
+      this.selectRoom(null);
+    }
+    this._paintRooms();
+  }
+
+  selectRoom(room) {
+    this.selRoom = room || null;
+    this._selRoomId = room?.id || null;
+    this._paintRooms();
+    if (room) this.hooks.onRoomSelect?.(room);
+  }
+
+  _paintRooms() {
+    this.roomShells.forEach((shell, id) => {
+      const on = this.layoutMode && this.selRoom && this.selRoom.id === id;
+      shell.floor?.material.color.set(on ? 0xd7f4ff : 0x9fd8ea);
+      (shell.paras || []).forEach((m) => m.material.color.set(on ? 0x49b6d4 : 0x2b6478));
+      shell.label?.classList.toggle('sel', !!on);
+    });
+  }
+
+  // 射线打到哪个房间的地板（房间局部矩形内），返回最近的房间
+  _pickRoom(clientX, clientY) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.ray.setFromCamera(this.mouse, this.camera);
+    let best = null;
+    let bestDist = Infinity;
+    this.rooms.forEach((room) => {
+      const shell = this.roomShells.get(room.id);
+      if (!shell) return;
+      const hit = new THREE.Vector3();
+      if (!this.ray.ray.intersectPlane(shell.planes.floor, hit)) return;
+      if (
+        hit.x < room.x - room.w / 2 || hit.x > room.x + room.w / 2 ||
+        hit.z < room.z - room.d / 2 || hit.z > room.z + room.d / 2
+      ) return;
+      const dist = this.ray.ray.origin.distanceTo(hit);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = { room, hit };
+      }
+    });
+    return best;
+  }
+
+  // 拖动房间：整体平移，房间里的设备跟着走
+  _moveRoom(room, x, z) {
+    const snap = (v) => Math.round(v / 0.1) * 0.1;
+    room.x = snap(x);
+    room.z = snap(z);
+    const shell = this.roomShells.get(room.id);
+    if (shell) {
+      shell.group.position.set(room.x, 0, room.z);
+      this._syncRoomPlanes(room, shell);
+    }
+    this.devices.forEach((dev) => {
+      if (dev.room !== room || !dev.data) return;
+      dev.targetPos.set(room.x + dev.data.x, dev.data.y, room.z + dev.data.z);
+      dev.group.position.copy(dev.targetPos);
+      dev.hit.position.copy(dev.targetPos);
+    });
+  }
+
+  _syncRoomPlanes(room, shell) {
+    const { w, d, h } = room;
+    shell.planes.ceiling.constant = h;
+    shell.planes.wall.constant = d / 2 - room.z;
+    shell.planes.left.constant = w / 2 - room.x;
+    shell.planes.right.constant = room.x + w / 2;
+  }
+
+  refit() {
+    this._fitCamera();
+  }
+
+  // 给新房间找一个不压住现有房间的位置（放在整层右侧）
+  freeSpot(w, d) {
+    const b = this._bounds();
+    if (!this.rooms.length) return { x: 0, z: 0 };
+    return { x: b.x1 + w / 2 + 0.3, z: (b.z0 + b.z1) / 2 };
   }
 
   /* ---- 标签 ---- */
@@ -1346,10 +1546,12 @@ class RoomView {
         <div class="hud">
           <div class="title">HDL LINK <span>空间视图</span></div>
           <div class="meta">正在读取…</div>
+          <div class="net">网关离线 · 只做设计</div>
           <div class="floors"></div>
           <div class="chips"></div>
         </div>
         <div class="tools">
+          <div class="btn layoutBtn">布局</div>
           <div class="btn drawerBtn">设备库</div>
           <div class="btn menuBtn">户型</div>
         </div>
@@ -1369,6 +1571,31 @@ class RoomView {
         <div class="hint">拖动空白处旋转 · 拖动设备改位置 · 从设备库拖进房间</div>
         <div class="empty" style="display:none">这一层还没有设备</div>
         <div class="dropmask">松手放到这里的房间</div>
+        <div class="insp">
+          <div class="ih"><span class="ititle">房间</span><div class="x">×</div></div>
+          <label>名称<input class="i-name" type="text" maxlength="12"></label>
+          <label>类型
+            <select class="i-type">
+              <option value="living">客厅</option>
+              <option value="bedroom">卧室</option>
+              <option value="kitchen">厨房</option>
+              <option value="bathroom">卫生间</option>
+              <option value="dining">餐厅</option>
+              <option value="study">书房</option>
+              <option value="balcony">阳台</option>
+              <option value="hallway">过道</option>
+            </select>
+          </label>
+          <div class="irow">
+            <label>宽 m<input class="i-w" type="number" step="0.1" min="1.5" max="20"></label>
+            <label>深 m<input class="i-d" type="number" step="0.1" min="1.5" max="20"></label>
+            <label>高 m<input class="i-h" type="number" step="0.1" min="2" max="6"></label>
+          </div>
+          <div class="irow">
+            <div class="ibtn addroom">＋ 加房间</div>
+            <div class="ibtn del">删房间</div>
+          </div>
+        </div>
       </div>`;
 
     this.el = {
@@ -1378,6 +1605,18 @@ class RoomView {
       meta: root.querySelector('.meta'),
       floors: root.querySelector('.floors'),
       chips: root.querySelector('.chips'),
+      layoutBtn: root.querySelector('.layoutBtn'),
+      net: root.querySelector('.net'),
+      insp: root.querySelector('.insp'),
+      inspName: root.querySelector('.i-name'),
+      inspType: root.querySelector('.i-type'),
+      inspW: root.querySelector('.i-w'),
+      inspD: root.querySelector('.i-d'),
+      inspH: root.querySelector('.i-h'),
+      inspClose: root.querySelector('.insp .x'),
+      inspAdd: root.querySelector('.insp .addroom'),
+      inspDel: root.querySelector('.insp .del'),
+      inspTitle: root.querySelector('.insp .ititle'),
       drawerBtn: root.querySelector('.drawerBtn'),
       menuBtn: root.querySelector('.menuBtn'),
       menu: root.querySelector('.menu'),
@@ -1399,6 +1638,9 @@ class RoomView {
       onSelect: (dev) => this._status(`${dev.name} · 拖动可改位置`, 'cool'),
       onDrag: (dev, p) => this._status(`${dev.name} · ${this._where(dev, p)}`, 'cool'),
       onDrop: (dev, p) => this._saveOne(dev, p),
+      onRoomSelect: (room) => this._showInsp(room),
+      onRoomDrag: () => {},
+      onRoomMove: (room) => this._roomSave(room, { x: room.x, z: room.z }),
       onBlank: (ev) => {
         if (!this._pendingEntity) return;
         const eid = this._pendingEntity;
@@ -1463,6 +1705,38 @@ class RoomView {
     this.el.menuBtn.addEventListener('click', () => {
       this.el.menu.classList.toggle('on');
     });
+
+    this.el.layoutBtn.addEventListener('click', () => this._toggleLayout());
+
+    // 房间属性面板
+    this.el.inspClose.addEventListener('click', () => {
+      this.scene.selectRoom(null);
+      this.el.insp.classList.remove('on');
+    });
+    this.el.inspName.addEventListener('change', () => {
+      const room = this.scene.selRoom;
+      if (room && this.el.inspName.value.trim()) {
+        this._roomSave(room, { name: this.el.inspName.value.trim() });
+      }
+    });
+    this.el.inspType.addEventListener('change', () => {
+      const room = this.scene.selRoom;
+      if (room) this._roomSave(room, { room_type: this.el.inspType.value });
+    });
+    const sizeSave = () => {
+      const room = this.scene.selRoom;
+      if (!room) return;
+      this._roomSave(room, {
+        w: Number(this.el.inspW.value) || room.w,
+        d: Number(this.el.inspD.value) || room.d,
+        h: Number(this.el.inspH.value) || room.h,
+      });
+    };
+    this.el.inspW.addEventListener('change', sizeSave);
+    this.el.inspD.addEventListener('change', sizeSave);
+    this.el.inspH.addEventListener('change', sizeSave);
+    this.el.inspAdd.addEventListener('click', () => this._roomAdd());
+    this.el.inspDel.addEventListener('click', () => this._roomDelete());
     this.el.search.addEventListener('input', () => {
       this._filter = this.el.search.value.trim().toLowerCase();
       this._renderDrawer();
@@ -1483,6 +1757,129 @@ class RoomView {
       const eid = ev.dataTransfer.getData('text/plain');
       if (eid) this._dropEntity(eid, ev.clientX, ev.clientY);
     });
+  }
+
+  /* ---- 布局模式 ---- */
+  _toggleLayout() {
+    this._layout = !this._layout;
+    this.el.layoutBtn.classList.toggle('active', this._layout);
+    this.el.menu.classList.remove('on');
+    this.scene.setLayoutMode(this._layout);
+    if (!this._layout) {
+      this.el.insp.classList.remove('on');
+      this._status('已退出布局模式', '');
+    } else {
+      this.el.insp.classList.add('on');
+      this._showInsp(this.scene.selRoom || (this._floor?.rooms || [])[0] || null);
+      this._status('布局模式 · 拖房间摆位，点房间改名字和尺寸', 'cool');
+    }
+    this._syncHint();
+  }
+
+  _syncHint() {
+    this.el.hint.textContent = this._layout
+      ? '拖动房间改位置 · 点房间调尺寸 · 设备库可拖入'
+      : '拖动空白处旋转 · 拖动设备改位置 · 从设备库拖进房间';
+    this.el.hint.classList.add('on');
+  }
+
+  _showInsp(room) {
+    this.el.insp.classList.toggle('on', !!room && !!this._layout);
+    if (!room) return;
+    this.el.inspTitle.textContent = room.name;
+    this.el.inspName.value = room.name;
+    this.el.inspType.value = room.type || 'bedroom';
+    this.el.inspW.value = Number(room.w).toFixed(1);
+    this.el.inspD.value = Number(room.d).toFixed(1);
+    this.el.inspH.value = Number(room.h).toFixed(1);
+    this.el.inspDel.classList.remove('armed');
+    this.el.inspDel.textContent = '删房间';
+  }
+
+  async _roomSave(room, patch) {
+    if (!this.hass) return;
+    const body = {
+      type: WS_ROOM,
+      action: 'update',
+      room_id: room.id,
+      name: patch.name ?? room.name,
+      room_type: patch.room_type ?? room.type,
+      w: patch.w ?? room.w,
+      d: patch.d ?? room.d,
+      h: patch.h ?? room.h,
+      x: patch.x ?? room.x,
+      z: patch.z ?? room.z,
+    };
+    try {
+      const res = await this.hass.callWS(body);
+      this._apply(res);
+      const back = (this.scene.rooms || []).find((r) => r.id === room.id);
+      if (back) {
+        this.scene.selRoom = back;
+        this._showInsp(back);
+      }
+      this._status(patch.x !== undefined ? '房间位置已保存' : '房间已更新', 'cool');
+    } catch (err) {
+      this._status('保存失败：' + (err?.message || err), '');
+    }
+  }
+
+  async _roomAdd() {
+    if (!this.hass) return;
+    const spot = this.scene.freeSpot(3.4, 3.2);
+    try {
+      const res = await this.hass.callWS({
+        type: WS_ROOM,
+        action: 'add',
+        w: 3.4,
+        d: 3.2,
+        h: 2.8,
+        x: spot.x,
+        z: spot.z,
+      });
+      const before = new Set((this._floor?.rooms || []).map((r) => r.id));
+      this._apply(res);
+      const fresh = (this.scene.rooms || []).find((r) => !before.has(r.id));
+      if (fresh) {
+        this.scene.selectRoom(fresh);
+        this._showInsp(this.scene.selRoom);
+      }
+      this._status('已加一个房间 · 拖到想要的位置', 'cool');
+    } catch (err) {
+      this._status('加房间失败：' + (err?.message || err), '');
+    }
+  }
+
+  async _roomDelete() {
+    const room = this.scene.selRoom;
+    if (!this.hass || !room) return;
+    if ((this._floor?.rooms || []).length <= 1) {
+      this._status('至少要留一个房间', '');
+      return;
+    }
+    // 两段确认，避免手滑点掉房间
+    if (!this._delArmed) {
+      this._delArmed = true;
+      this.el.inspDel.textContent = '再点一次删除';
+      this.el.inspDel.classList.add('armed');
+      this._status(`删除「${room.name}」会把里面的设备退回设备库`, 'warm');
+      setTimeout(() => {
+        this._delArmed = false;
+        this.el.inspDel.textContent = '删房间';
+        this.el.inspDel.classList.remove('armed');
+      }, 4000);
+      return;
+    }
+    this._delArmed = false;
+    try {
+      const res = await this.hass.callWS({ type: WS_ROOM, action: 'remove', room_id: room.id });
+      this._apply(res);
+      this.scene.selectRoom(null);
+      this.el.insp.classList.remove('on');
+      this._status(`已删除「${room.name}」`, '');
+    } catch (err) {
+      this._status('删除失败：' + (err?.message || err), '');
+    }
   }
 
   setHass(hass) {
@@ -1543,11 +1940,24 @@ class RoomView {
     this._renderChips(sorted, shown, hidden);
     this._renderDrawer();
 
+    // 网关不在时明确告诉用户：现在看到的是设计稿，不是真实状态
+    const states = inFloor
+      .map((d) => this.hass?.states?.[d.entity_id])
+      .filter(Boolean);
+    const dead = states.filter(
+      (s) => s.state === 'unknown' || s.state === 'unavailable'
+    ).length;
+    this._offline = states.length > 0 && dead / states.length > 0.8;
+    this.el.net.classList.toggle('on', this._offline);
+    this._syncHint();
+
     this.el.empty.style.display = shown.length ? 'none' : 'grid';
-    this._status(
-      shown.length ? '拖动旋转 · 拖动设备改位置 · 设备库可拖入' : '从左侧设备库拖一台设备进来',
-      ''
-    );
+    if (!this._layout) {
+      this._status(
+        shown.length ? '拖动旋转 · 拖动设备改位置 · 设备库可拖入' : '从左侧设备库拖一台设备进来',
+        ''
+      );
+    }
   }
 
   _renderFloors() {
@@ -1637,6 +2047,11 @@ class RoomView {
         const rm = document.createElement('span');
         rm.className = 'rm';
         rm.textContent = roomName.get(d.room_id) || '';
+        item.appendChild(rm);
+      } else {
+        const rm = document.createElement('span');
+        rm.className = 'rm todo';
+        rm.textContent = '待摆放';
         item.appendChild(rm);
       }
       item.addEventListener('dragstart', (ev) => {
@@ -1753,6 +2168,11 @@ class RoomView {
 
   async _control(dev) {
     if (!this.hass) return;
+    if (this._offline) {
+      this.scene.select(dev);
+      this._status(`${dev.name} · 网关离线，现在只改位置`, '');
+      return;
+    }
     const state = this.hass.states[dev.entity_id];
     const name = state?.attributes?.friendly_name || dev.name;
 
@@ -1802,7 +2222,9 @@ class RoomView {
     clearTimeout(this._statusTimer);
     this._statusTimer = setTimeout(() => {
       this.el.status.className = 'status';
-      this.el.statusText.textContent = '拖动旋转 · 拖动设备改位置';
+      this.el.statusText.textContent = this._layout
+        ? '布局模式 · 拖房间摆位'
+        : '拖动旋转 · 拖动设备改位置';
     }, 4200);
   }
 
