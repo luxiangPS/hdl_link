@@ -31,6 +31,12 @@ const DEVICE_PRIORITY = {
 };
 const ROOM_CAP = 40;
 
+// 墙体配色：朝房间那面压暗、朝外那面提亮、墙顶一条亮边，斜面看过去才有体积
+const WALL_IN_HEX = 0x0e3140;
+const WALL_OUT_HEX = 0x1c5063;
+const WALL_SIDE_HEX = 0x15404f;
+const WALL_TOP_HEX = 0x4fb6d4;
+
 const SURFACE_OF_DOMAIN = {
   light: 'ceiling',
   fan: 'ceiling',
@@ -217,7 +223,7 @@ const CSS = `
     color: #cfe6f3; background: rgba(12,26,38,.9); border: 1px solid rgba(90,140,170,.24); outline: none;
   }
   .dsearch input:focus { border-color: rgba(110,242,255,.5); }
-  .dlist { margin-top: 10px; overflow-y: auto; flex: 1; padding-right: 2px; }
+  .dlist { margin-top: 10px; overflow-y: auto; flex: 1; min-height: 260px; max-height: 52vh; padding-right: 2px; }
   .dlist::-webkit-scrollbar { width: 5px; }
   .dlist::-webkit-scrollbar-thumb { background: rgba(110,242,255,.2); border-radius: 3px; }
   .dgroup { font-size: 10px; color: #577f95; letter-spacing: .1em; margin: 10px 0 5px; }
@@ -233,6 +239,9 @@ const CSS = `
   .ditem .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ditem .rm { margin-left: auto; font-size: 10px; color: #5f8ba0; flex: none; }
   .ditem .rm.todo { color: #ffb066; }
+  .ditem .rm.mk { margin-left: 0; margin-right: 6px; padding: 1px 5px; border-radius: 5px;
+    border: 1px solid #2b5566; color: #7fc6dd; cursor: pointer; }
+  .ditem .rm.mk:hover { border-color: #49b6d4; color: #c9f0ff; }
   .dempty { font-size: 11px; color: #5f8ba0; padding: 10px 4px; }
 
   .status {
@@ -642,23 +651,46 @@ class RoomScene {
     floor.position.y = 0.003;
     g.add(floor);
 
-    // 墙裙：矮墙给房间"厚度"，高度只到 0.3m，不挡视线
-    const paraH = Math.min(0.3, h * 0.13);
-    const paraMat = new THREE.MeshBasicMaterial({ color: 0x2b6478 });
-    const paras = [];
-    const addPara = (len, px, pz, ry) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(len, paraH, 0.06), paraMat);
-      m.position.set(px, paraH / 2, pz);
-      m.rotation.y = ry;
-      g.add(m);
-      paras.push(m);
-    };
-    addPara(w, 0, Z0, 0);
-    addPara(w, 0, Z1, 0);
-    addPara(d, X0, 0, Math.PI / 2);
-    addPara(d, X1, 0, Math.PI / 2);
+    // 四面都是实体墙（不透明）：远侧的后墙、左墙做到顶，近侧的前墙、右墙只砌到 0.9 m，
+    // 这样既有"房间被围起来"的实体感，又不会把屋里挡住；壁灯、开关也有墙可挂
+    // 墙分内外两面：朝房间那面压暗，朝外那面提亮，斜面看过去才有体积感
+    const nearH = Math.min(0.92, h * 0.34);
+    const WALL_IN = WALL_IN_HEX;
+    const WALL_OUT = WALL_OUT_HEX;
+    const WALL_SIDE = WALL_SIDE_HEX;
+    const WALL_TOP = WALL_TOP_HEX;
 
-    // 墙面不糊整面玻璃：只留四根角柱 + 顶面轮廓，房间高度读得出来又不挡视线
+    // BoxGeometry 面序：+x, -x, +y, -y, +z, -z
+    const wallMats = (dir) => {
+      const mk = (c) => new THREE.MeshBasicMaterial({ color: c });
+      const inM = mk(WALL_IN);
+      const outM = mk(WALL_OUT);
+      const sideM = mk(WALL_SIDE); // 墙体端面：太亮会在墙上竖出一道道反光
+      const topM = mk(WALL_TOP);
+      if (dir === 'back') return [sideM, sideM, topM, sideM, inM, outM];
+      if (dir === 'left') return [inM, sideM, topM, sideM, sideM, sideM];
+      if (dir === 'front') return [sideM, sideM, topM, sideM, outM, inM];
+      return [sideM, inM, topM, sideM, sideM, sideM];
+    };
+
+    const walls = [];
+    const addWall = (bw, bh, bd, px, py, pz, dir) => {
+      const geo = new THREE.BoxGeometry(bw, bh, bd);
+      const m = new THREE.Mesh(geo, wallMats(dir));
+      m.position.set(px, py, pz);
+      g.add(m);
+      walls.push(m);
+      return m;
+    };
+    addWall(w + 0.2, h, 0.1, 0, h / 2, Z0 - 0.05, 'back'); // 后墙
+    addWall(0.1, h, d + 0.1, X0 - 0.05, h / 2, 0, 'left'); // 左墙
+
+    // 近侧两面矮墙：参与选中/重叠高亮，所以单独留引用
+    const paras = [];
+    paras.push(addWall(w + 0.2, nearH, 0.1, 0, nearH / 2, Z1 + 0.05, 'front'));
+    paras.push(addWall(0.1, nearH, d + 0.1, X1 + 0.05, nearH / 2, 0, 'right'));
+
+    // 墙顶那一圈亮面已经由 Box 的顶面给出，这里只留地面描边
     const topLines = [];
     const line = (pts, color, opacity, isTop) => {
       const geo = new THREE.BufferGeometry().setFromPoints(
@@ -671,18 +703,10 @@ class RoomScene {
       g.add(obj);
       if (isTop) topLines.push(obj);
     };
-    line([[X0, paraH, Z0], [X0, h, Z0]], 0x5fd8f5, 0.26, true);
-    line([[X1, paraH, Z0], [X1, h, Z0]], 0x5fd8f5, 0.26, true);
-    line([[X0, paraH, Z1], [X0, h, Z1]], 0x5fd8f5, 0.12, true);
-    line([[X1, paraH, Z1], [X1, h, Z1]], 0x5fd8f5, 0.12, true);
     line([[X0, 0.004, Z0], [X1, 0.004, Z0]], 0x6fe6ff, 0.85);
     line([[X0, 0.004, Z1], [X1, 0.004, Z1]], 0x6fe6ff, 0.5);
     line([[X0, 0.004, Z0], [X0, 0.004, Z1]], 0x6fe6ff, 0.5);
     line([[X1, 0.004, Z0], [X1, 0.004, Z1]], 0x6fe6ff, 0.5);
-    line([[X0, h, Z0], [X1, h, Z0]], 0x3aa8c9, 0.3, true);
-    line([[X0, h, Z0], [X0, h, Z1]], 0x3aa8c9, 0.22, true);
-    line([[X1, h, Z0], [X1, h, Z1]], 0x3aa8c9, 0.16, true);
-    line([[X0, h, Z1], [X1, h, Z1]], 0x3aa8c9, 0.1, true);
 
     // 家具：按房型摆，跟着房间一起移动；每件家具自己也是一个可拖的组
     const furn = buildFurniture(room);
@@ -713,6 +737,7 @@ class RoomScene {
       dim,
       floor,
       paras,
+      walls,
       tops: topLines,
       furn,
       planes: {
@@ -855,39 +880,142 @@ class RoomScene {
       dev.light = light;
 
     } else if (dev.domain === 'light') {
-      const pole = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.022, 0.022, 1.36, 12),
-        new THREE.MeshStandardMaterial({ color: 0x1d3d4d, metalness: 0.7, roughness: 0.35 })
-      );
-      pole.position.y = 0.68;
-      g.add(pole);
+      if (dev.surface === 'wall' || dev.surface === 'left' || dev.surface === 'right') {
+        // 壁灯：竖向金属底座贴墙 + 出挑灯臂 + 开口朝下的锥形灯罩，墙上再铺一圈暖光斑
+        const back = new THREE.Mesh(
+          new THREE.BoxGeometry(0.16, 0.34, 0.055),
+          new THREE.MeshBasicMaterial({ color: 0x2c6379 })
+        );
+        back.position.set(0, 0, 0.03);
+        g.add(back);
+        dev.body = back;
 
-      const shade = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.19, 0.24, 0.32, 20, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: 0x16323f, transparent: true, opacity: 0.8, side: THREE.DoubleSide,
-        })
-      );
-      shade.position.y = 1.55;
-      g.add(shade);
-      dev.face = shade;
+        // 背板两侧的亮边 + 中间一条细指示亮条：暗态下也读得出"墙上挂着一块板"
+        const trimMat = new THREE.MeshBasicMaterial({ color: 0x8fdcf2 });
+        [-0.082, 0.082].forEach((x) => {
+          const t = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.34, 0.058), trimMat);
+          t.position.set(x, 0, 0.03);
+          g.add(t);
+        });
+        const strip = new THREE.Mesh(
+          new THREE.BoxGeometry(0.012, 0.22, 0.006),
+          new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, opacity: 0.5 })
+        );
+        strip.position.set(0, -0.02, 0.06);
+        g.add(strip);
+        dev.strip = strip;
 
-      const halo = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: HALO_TEX, color: 0xffb066, transparent: true, opacity: 0.4,
-          blending: THREE.AdditiveBlending, depthWrite: false,
-        })
-      );
-      halo.scale.setScalar(1.5);
-      halo.position.y = 1.55;
-      g.add(halo);
-      dev.halo = halo;
+        const arm = new THREE.Mesh(
+          new THREE.BoxGeometry(0.045, 0.045, 0.14),
+          new THREE.MeshStandardMaterial({ color: 0x1d3d4d, metalness: 0.72, roughness: 0.34 })
+        );
+        arm.position.set(0, 0.13, 0.11);
+        g.add(arm);
 
-      const pool = this._makePool(1.0);
-      pool.position.y = -dev.targetPos.y + 0.02;
-      g.add(pool);
-      dev.pool = pool;
-      dev.poolY = pool.position.y;
+        const shade = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.09, 0.19, 0.22, 30, 1, true),
+          new THREE.MeshBasicMaterial({
+            color: 0x16323f, transparent: true, opacity: 0.92, side: THREE.DoubleSide,
+          })
+        );
+        shade.position.set(0, -0.005, 0.19);
+        g.add(shade);
+        dev.face = shade;
+        dev.shadeMix = 0.55; // 罩身只染一半色，光主要从罩口和光锥出来
+
+        // 罩口朝下，亮起来时是一枚发光圆盘
+        const mouth = new THREE.Mesh(
+          new THREE.CircleGeometry(0.185, 30),
+          new THREE.MeshBasicMaterial({
+            color: 0x16323f, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
+          })
+        );
+        mouth.rotation.x = Math.PI / 2;
+        mouth.position.set(0, -0.118, 0.19);
+        g.add(mouth);
+        dev.mouth = mouth;
+
+        const halo = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: HALO_TEX, color: 0xffb066, transparent: true, opacity: 0.45,
+            blending: THREE.AdditiveBlending, depthWrite: false,
+          })
+        );
+        halo.scale.setScalar(0.9);
+        halo.position.set(0, -0.11, 0.19);
+        g.add(halo);
+        dev.halo = halo;
+
+        // 墙上的暖光弧：这是"灯挂在墙上"最直观的线索，不亮时权重为 0
+        const glow = new THREE.Mesh(
+          new THREE.PlaneGeometry(1.0, 1.15),
+          new THREE.MeshBasicMaterial({
+            map: GLOW_TEX, color: 0xffb066, transparent: true, opacity: 0,
+            blending: THREE.AdditiveBlending, depthWrite: false,
+          })
+        );
+        glow.position.set(0, -0.2, 0.004);
+        g.add(glow);
+        dev.wallGlow = glow;
+
+        // 向下打的短光锥
+        const cone = makeCone(0.4, 0.95, 0xffb066, 0.3);
+        cone.position.set(0, -0.118 - 0.475, 0.19);
+        g.add(cone);
+        dev.cone = cone;
+
+        const pool = this._makePool(0.78);
+        pool.position.set(0, -dev.targetPos.y + 0.02, 0.175);
+        g.add(pool);
+        dev.pool = pool;
+        dev.poolY = pool.position.y;
+
+      } else {
+        const pole = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.022, 0.022, 1.36, 12),
+          new THREE.MeshStandardMaterial({ color: 0x1d3d4d, metalness: 0.7, roughness: 0.35 })
+        );
+        pole.position.y = 0.68;
+        g.add(pole);
+
+        const base = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.17, 0.19, 0.035, 24),
+          new THREE.MeshBasicMaterial({ color: 0x14313f })
+        );
+        base.position.y = 0.018;
+        g.add(base);
+
+        const shade = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.19, 0.24, 0.32, 20, 1, true),
+          new THREE.MeshBasicMaterial({
+            color: 0x16323f, transparent: true, opacity: 0.8, side: THREE.DoubleSide,
+          })
+        );
+        shade.position.y = 1.55;
+        g.add(shade);
+        dev.face = shade;
+
+        const halo = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: HALO_TEX, color: 0xffb066, transparent: true, opacity: 0.4,
+            blending: THREE.AdditiveBlending, depthWrite: false,
+          })
+        );
+        halo.scale.setScalar(1.5);
+        halo.position.y = 1.55;
+        g.add(halo);
+        dev.halo = halo;
+
+        const pool = this._makePool(1.0);
+        pool.position.y = -dev.targetPos.y + 0.02;
+        g.add(pool);
+        dev.pool = pool;
+        dev.poolY = pool.position.y;
+      }
+
+      // 侧墙上的灯要转到朝房间里，不然会插进墙里
+      if (dev.surface === 'left') g.rotation.y = Math.PI / 2;
+      else if (dev.surface === 'right') g.rotation.y = -Math.PI / 2;
 
     } else if (dev.domain === 'climate') {
       const body = new THREE.Mesh(
@@ -1179,7 +1307,8 @@ class RoomScene {
           this.camera.updateMatrixWorld();
           return;
         }
-        this.targetYaw = orbit.yaw + dx * 0.0085;
+        // 墙是实心的，转到背面就只剩一堵墙：角度收在正面斜视这一段
+        this.targetYaw = THREE.MathUtils.clamp(orbit.yaw + dx * 0.0085, 0.42, 1.15);
         this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0068, 0.1, 0.95);
         return;
       }
@@ -1393,14 +1522,34 @@ class RoomScene {
     if (!best) return null;
 
     const { room, hit } = best;
-    const surface = SURFACE_OF_DOMAIN[domain] || 'floor';
     const lx = THREE.MathUtils.clamp(hit.x - room.x, -room.w / 2 + 0.2, room.w / 2 - 0.2);
     const lz = THREE.MathUtils.clamp(hit.z - room.z, -room.d / 2 + 0.2, room.d / 2 - 0.2);
+
+    let surface = SURFACE_OF_DOMAIN[domain] || 'floor';
+    // 灯默认吸顶；但拖到墙边就按壁灯挂墙，靠哪面墙挂哪面
+    if (domain === 'light') {
+      const edge = 0.6;
+      if (lz < -room.d / 2 + edge) surface = 'wall';
+      else if (lx < -room.w / 2 + edge) surface = 'left';
+      else if (lx > room.w / 2 - edge) surface = 'right';
+      else if (lz > room.d / 2 - edge) surface = 'wall';
+    }
+
     let y = 0;
+    let x = lx;
+    let z = lz;
     if (surface === 'ceiling') y = room.h - 0.06;
-    else if (surface === 'wall') y = room.h * 0.62;
-    else if (surface === 'left') y = room.h * 0.62;
-    return { room, surface, x: lx, y, z: lz };
+    else if (surface === 'wall') {
+      y = room.h * 0.62;
+      z = -room.d / 2 + 0.03;
+    } else if (surface === 'left') {
+      y = room.h * 0.62;
+      x = -room.w / 2 + 0.03;
+    } else if (surface === 'right') {
+      y = room.h * 0.62;
+      x = room.w / 2 - 0.03;
+    }
+    return { room, surface, x, y, z };
   }
 
   setAssignMode(on) {
@@ -1445,6 +1594,7 @@ class RoomScene {
       dev.group.position.y = plan ? 0.02 : dev.targetPos.y;
       if (dev.cone) dev.cone.visible = !plan;
       if (dev.outer) dev.outer.visible = !plan;
+      if (dev.wallGlow) dev.wallGlow.visible = !plan;
       if (dev.hit) {
         // 命中盒必须跟着一起贴地，否则平面图里点不到设备
         dev.hit.position.set(
@@ -1459,6 +1609,8 @@ class RoomScene {
     });
     this.roomShells.forEach((shell) => {
       (shell.paras || []).forEach((m) => (m.visible = !plan));
+      // 俯视下实墙会压住房间内部，平面图只留地面那一圈
+      (shell.walls || []).forEach((m) => (m.visible = !plan));
       // 天花板轮廓会把图纸搅乱，平面视图只留地面那一圈
       (shell.tops || []).forEach((l) => (l.visible = !plan));
     });
@@ -1498,7 +1650,11 @@ class RoomScene {
       const on = this.layoutMode && this.selRoom && this.selRoom.id === id;
       const bad = this._overlapRoom && this._overlapRoom.id === id && this._overlaps(this._overlapRoom) > 0.02;
       shell.floor?.material.color.set(bad ? 0xff9d7a : on ? 0xd7f4ff : 0x9fd8ea);
-      (shell.paras || []).forEach((m) => m.material.color.set(bad ? 0xe8734e : on ? 0x49b6d4 : 0x2b6478));
+      (shell.paras || []).forEach((m) => {
+        const c = bad ? 0xe8734e : on ? 0x49b6d4 : WALL_OUT_HEX;
+        const list = Array.isArray(m.material) ? m.material : [m.material];
+        list.forEach((mm) => mm.color.set(c));
+      });
       shell.label?.classList.toggle('sel', !!on);
       if (shell.dim) shell.dim.classList.toggle('on', !!on);
     });
@@ -1746,10 +1902,19 @@ class RoomScene {
 
         if (dev.face) {
           if (dev.domain === 'light') {
-            dev.face.material.color.copy(OFFLINE).lerp(WARM, dev.level);
+            dev.face.material.color.copy(OFFLINE).lerp(WARM, dev.level * (dev.shadeMix ?? 1));
           } else {
             dev.face.material.opacity = 0.16 + L * 0.76;
           }
+        }
+        // 壁灯罩口比罩身更亮一档，关灯时只剩一圈暗边
+        if (dev.mouth) {
+          dev.mouth.material.color.copy(OFFLINE).lerp(WARM, Math.min(1, dev.level * 1.25));
+          dev.mouth.material.opacity = 0.4 + dev.level * 0.55;
+        }
+        if (dev.wallGlow) {
+          dev.wallGlow.material.opacity = dev.level * 0.62;
+          dev.wallGlow.material.color.copy(WARM);
         }
         if (dev.cone) {
           dev.cone.material.uniforms.uOpacity.value = L * (0.9 + Math.sin(t * 2.1) * 0.04);
@@ -2650,6 +2815,19 @@ class RoomView {
       item.innerHTML = `<span class="dot"></span><span class="nm"></span>`;
       item.querySelector('.nm').textContent = d.name;
       if (d.placed) {
+        // 灯可以一键在"吸顶 / 挂墙"之间切换：壁灯要有个明确的入口，光靠拖很难发现
+        if (d.domain === 'light') {
+          const onWall = !!d.surface && d.surface !== 'ceiling' && d.surface !== 'floor';
+          const mk = document.createElement('span');
+          mk.className = 'rm mk';
+          mk.textContent = onWall ? '壁灯' : '吸顶';
+          mk.title = '点一下切换：吸顶灯 / 壁灯';
+          mk.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this._toggleMount(d, onWall);
+          });
+          item.appendChild(mk);
+        }
         const rm = document.createElement('span');
         rm.className = 'rm';
         rm.textContent = roomName.get(d.room_id) || '';
@@ -2671,6 +2849,30 @@ class RoomView {
       });
       list.appendChild(item);
     });
+  }
+
+  // 灯在"吸顶 / 挂墙"之间切换：挂墙时贴后墙、高度取房间层高的 62%
+  async _toggleMount(d, onWall) {
+    const room = (this._floor?.rooms || []).find((r) => r.id === d.room_id) || this.scene.rooms[0];
+    if (!room) {
+      this._status('先把这盏灯放进房间', '');
+      return;
+    }
+    const x = Number(d.x) || 0;
+    const z = Number(d.z) || 0;
+    const item = onWall
+      ? { entity_id: d.entity_id, room_id: room.id, surface: 'ceiling', x, y: room.h - 0.06, z }
+      : {
+          entity_id: d.entity_id, room_id: room.id, surface: 'wall',
+          x, y: Math.min(room.h * 0.62, room.h - 0.2), z: -room.d / 2 + 0.03,
+        };
+    try {
+      const res = await this.hass.callWS({ type: WS_SET, devices: [item] });
+      this._apply(res);
+      this._status(`${d.name} → ${onWall ? '改回吸顶' : '挂到墙上'}`, 'cool');
+    } catch (err) {
+      this._status('切换失败：' + (err?.message || err), '');
+    }
   }
 
   async _dropEntity(entityId, clientX, clientY) {
