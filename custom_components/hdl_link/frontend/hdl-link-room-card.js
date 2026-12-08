@@ -31,6 +31,10 @@ const DEVICE_PRIORITY = {
 };
 const ROOM_CAP = 40;
 
+// 判断「网关是不是掉线」时只认这些有状态语义的域；
+// button / scene 执行完不留状态、永远 unknown，拿它们当依据会把在线网关判成离线
+const STATEFUL_DOMAIN = /^(?:light|switch|climate|cover|fan|media_player|lock|vacuum|humidifier|water_heater|valve)\./;
+
 // 「通道 01」「通用开关号-100」这类是网关自己编的号，不是人起的名字：
 // 只看数字结尾 + 通用词打头的就算自动编号，用来做「只显示已命名设备」的筛选
 const AUTO_NAME_RE = /^(?:通道|通用开关号|开关号|开关|按键|场景|回路|服务灯|灯光|灯|显示|按钮|传感器)\s*[-_#]?\s*\d+$/;
@@ -3215,10 +3219,12 @@ class RoomView {
     this._renderRoomList();
     if (this.el.pDev.classList.contains('on')) this._renderDrawer();
 
-    // 网关不在时明确告诉用户：现在看到的是设计稿，不是真实状态
+    // 网关不在时明确告诉用户：现在看到的是设计稿，不是真实状态。
+    // 只统计有状态语义的域：button / scene 这类实体执行后不留状态，天然一直是 unknown，
+    // 若算进来会把在线网关误判成离线（并连带把控制按钮全部拦住）。
     const states = inFloor
-      .map((d) => this.hass?.states?.[d.entity_id])
-      .filter(Boolean);
+      .map((d) => (d.entity_id ? this.hass?.states?.[d.entity_id] : null))
+      .filter((s) => s && STATEFUL_DOMAIN.test(String(s.entity_id)));
     const dead = states.filter(
       (s) => s.state === 'unknown' || s.state === 'unavailable'
     ).length;
