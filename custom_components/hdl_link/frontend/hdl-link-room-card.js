@@ -269,6 +269,37 @@ const CSS = `
     font-size: 12px; color: var(--ui-ink-dim); pointer-events: none;
   }
 
+  /* 点中设备后的详情卡：贴在右侧，不遮房间中心 */
+  .dcard {
+    position: absolute; right: 16px; top: 96px; width: 246px; padding: 10px 11px 11px;
+    background: var(--ui-glass); border: 1px solid var(--ui-brd2); border-radius: 12px;
+    box-shadow: 0 12px 34px var(--ui-shadow-strong);
+    display: none; z-index: 8; backdrop-filter: blur(10px);
+  }
+  .dcard.on { display: block; }
+  .dcard .dh { display: flex; align-items: center; gap: 7px; }
+  .dcard .dnm {
+    flex: 1; min-width: 0; font-size: 12.5px; font-weight: 620; color: var(--ui-ink-strong);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .dcard .dclose { font-size: 15px; color: var(--ui-ink-dim); cursor: pointer; line-height: 1; padding: 0 2px; }
+  .dcard .dclose:hover { color: var(--ui-accent); }
+  .dcard .dsub { font-size: 10.5px; color: var(--ui-ink-dim); margin-top: 3px; letter-spacing: .03em; }
+  .dcard .drows { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .dcard .drow { display: flex; align-items: baseline; gap: 8px; font-size: 11px; }
+  .dcard .drow em { font-style: normal; color: var(--ui-ink-dim); flex: none; min-width: 42px; }
+  .dcard .drow b { font-weight: 560; color: var(--ui-ink-body); }
+  .dcard .dacts { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+  .dcard .dbtn {
+    font-size: 11px; padding: 5px 9px; border-radius: 7px; cursor: pointer;
+    color: var(--ui-ink); background: var(--ui-row); border: 1px solid var(--ui-brd2);
+    transition: .15s; user-select: none;
+  }
+  .dcard .dbtn:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 55%, transparent); }
+  .dcard .dbtn.on { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
+  .dcard .dbtn.wide { flex: 1; text-align: center; }
+  .dcard .dbtn.pct { flex: 1; min-width: 0; padding: 5px 0; text-align: center; }
+
   .dropmask {
     position: absolute; inset: 0; border: 1.5px dashed color-mix(in srgb, var(--ui-warm) 65%, transparent);
     background: var(--ui-accent-soft); border-radius: inherit; display: none;
@@ -681,10 +712,11 @@ class RoomScene {
     const cam = this.camera;
     const b = this._bounds();
 
-    // 取景只按「地面 + 半层高」算：房间现在没有整面墙，
-// 用天花板顶点去拟合会白白留出一大块空白
+    // 取景框要连墙顶一起算：视角压低时墙会顶出画面，只按半层高拟合会被裁掉一角。
+    // 平面视图是俯视图纸，只看地面那一层就够了
+    const topY = this.viewMode === 'plan' ? 0.02 : b.h * 0.92;
     const corners = [];
-    for (const x of [b.x0, b.x1]) for (const y of [0, b.h * 0.5]) for (const z of [b.z0, b.z1]) {
+    for (const x of [b.x0, b.x1]) for (const y of [0, topY]) for (const z of [b.z0, b.z1]) {
       corners.push(new THREE.Vector3(x, y, z));
     }
 
@@ -1050,20 +1082,28 @@ class RoomScene {
     const isCeilingLight = dev.domain === 'light' && dev.surface === 'ceiling';
 
     if (isCeilingLight) {
+      // 吸顶灯：白色薄盘 + 一圈香槟色收边 + 下沉的发光面，白墙上也能一眼认出
       const plate = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.2, 0.21, 0.045, 40),
+        new THREE.CylinderGeometry(0.27, 0.265, 0.05, 40),
         std(0xf4f2ee, { roughness: 0.45, metalness: 0.05 })
       );
-      plate.position.y = 0.045;
+      plate.position.y = 0.05;
       plate.castShadow = true;
       g.add(plate);
 
+      const rim = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.278, 0.278, 0.018, 40),
+        std(0xd6c4a2, { roughness: 0.32, metalness: 0.62 })
+      );
+      rim.position.y = 0.026;
+      g.add(rim);
+
       const face = new THREE.Mesh(
-        new THREE.CircleGeometry(0.18, 40),
-        new THREE.MeshBasicMaterial({ color: 0xe8e6e1, side: THREE.DoubleSide })
+        new THREE.CircleGeometry(0.235, 40),
+        new THREE.MeshBasicMaterial({ color: 0xefeade, side: THREE.DoubleSide })
       );
       face.rotation.x = -Math.PI / 2;
-      face.position.y = 0.069;
+      face.position.y = 0.077;
       g.add(face);
       dev.face = face;
 
@@ -1191,29 +1231,39 @@ class RoomScene {
 
       } else {
         const pole = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.022, 0.022, 1.36, 12),
-          std(0xb9bcc0, { roughness: 0.35, metalness: 0.8 })
+          new THREE.CylinderGeometry(0.026, 0.026, 1.34, 12),
+          std(0xb9bcc0, { roughness: 0.32, metalness: 0.8 })
         );
-        pole.position.y = 0.68;
+        pole.position.y = 0.67;
         pole.castShadow = true;
         g.add(pole);
 
         const base = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.17, 0.19, 0.035, 24),
+          new THREE.CylinderGeometry(0.18, 0.2, 0.04, 24),
           std(0x9ea2a6, { roughness: 0.4, metalness: 0.75 })
         );
-        base.position.y = 0.018;
+        base.position.y = 0.02;
         g.add(base);
 
         const shade = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.19, 0.24, 0.32, 20, 1, true),
+          new THREE.CylinderGeometry(0.21, 0.28, 0.38, 20, 1, true),
           std(0xf1ede5, { roughness: 0.6, side: THREE.DoubleSide, transparent: true, opacity: 0.94 })
         );
-        shade.position.y = 1.55;
+        shade.position.y = 1.57;
         shade.castShadow = true;
         g.add(shade);
         dev.face = shade;
         dev.shadeMix = 0.9;
+
+        // 罩口和罩顶各一道细金属圈：没开灯时也能看出这是一盏布罩落地灯
+        [1.38, 1.76].forEach((y, i) => {
+          const ring = new THREE.Mesh(
+            new THREE.CylinderGeometry(i ? 0.212 : 0.282, i ? 0.212 : 0.282, 0.012, 24, 1, true),
+            std(0xc9b79a, { roughness: 0.35, metalness: 0.6 })
+          );
+          ring.position.y = y;
+          g.add(ring);
+        });
 
         const halo = new THREE.Sprite(
           new THREE.SpriteMaterial({
@@ -1222,7 +1272,7 @@ class RoomScene {
           })
         );
         halo.scale.setScalar(1.5);
-        halo.position.y = 1.55;
+        halo.position.y = 1.57;
         g.add(halo);
         dev.halo = halo;
 
@@ -1529,8 +1579,8 @@ class RoomScene {
           return;
         }
         // 墙是实心的，转到背面就只剩一堵墙：角度收在正面斜视这一段
-        this.targetYaw = THREE.MathUtils.clamp(orbit.yaw + dx * 0.0085, 0.42, 1.15);
-        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0068, 0.1, 1.2);
+        this.targetYaw = THREE.MathUtils.clamp(orbit.yaw + dx * 0.0085, 0.12, 1.45);
+        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0068, 0.08, 1.32);
         return;
       }
 
@@ -2554,7 +2604,16 @@ class RoomView {
           </div>
         </div>
         <div class="status"><i></i><span>正在读取空间…</span></div>
-        <div class="hint">拖动空白处旋转 · 拖动设备改位置 · 从设备库拖进房间</div>
+        <div class="dcard">
+          <div class="dh">
+            <b class="dnm"></b>
+            <i class="dclose">×</i>
+          </div>
+          <div class="dsub"></div>
+          <div class="drows"></div>
+          <div class="dacts"></div>
+        </div>
+        <div class="hint">拖动空白处旋转 · 点设备看详情 · 拖动设备改位置</div>
         <div class="empty" style="display:none">这一层还没有设备</div>
         <div class="dropmask">松手放到这里的房间</div>
       </div>`;
@@ -2586,14 +2645,25 @@ class RoomView {
       search: root.querySelector('.dsearch input'),
       status: root.querySelector('.status'),
       statusText: root.querySelector('.status span'),
+      dcard: root.querySelector('.dcard'),
+      dname: root.querySelector('.dcard .dnm'),
+      dsub: root.querySelector('.dcard .dsub'),
+      drows: root.querySelector('.dcard .drows'),
+      dacts: root.querySelector('.dcard .dacts'),
       hint: root.querySelector('.hint'),
       empty: root.querySelector('.empty'),
       dropmask: root.querySelector('.dropmask'),
     };
 
     this.scene = new RoomScene(this.el.scene, this.el.labels, {
-      onPick: (dev) => this._control(dev),
-      onSelect: (dev) => this._status(`${dev.name} · 拖动可改位置`, 'cool'),
+      onPick: (dev) => {
+        // 3D 里点设备先看详情，开关都在卡片上；平面里点位太密，仍按原样直接控制
+        if (this.scene && this.scene.viewMode === 'plan') this._control(dev);
+        else this._openDev(dev);
+      },
+      onSelect: (dev) => {
+        if (dev) this._status(`${dev.name} · 拖动可改位置`, 'cool');
+      },
       onDrag: (dev, p) => this._status(`${dev.name} · ${this._where(dev, p)}`, 'cool'),
       onDrop: (dev, p) => this._saveOne(dev, p),
       onRoomSelect: (room) => this._selectRoom(room),
@@ -2602,7 +2672,10 @@ class RoomView {
       onFurnDrag: (room, key) => this._status(`${room.name} · 松手保存家具位置`, 'cool'),
       onFurnMove: (room, key, hx, hz) => this._furnSave(room, key, hx, hz),
       onBlank: (ev) => {
-        if (!this._pendingEntity) return;
+        if (!this._pendingEntity) {
+          this._closeDev();
+          return;
+        }
         const eid = this._pendingEntity;
         this._pendingEntity = null;
         this._dropEntity(eid, ev.clientX, ev.clientY);
@@ -2612,6 +2685,7 @@ class RoomView {
 
     this._buildMenu();
     this._bindUi();
+    this.el.dcard.querySelector('.dclose').addEventListener('click', () => this._closeDev());
 
     this.observer = new IntersectionObserver(
       (entries) => this.scene.setVisible(entries[0].isIntersecting),
@@ -2713,6 +2787,7 @@ class RoomView {
     this.el.segv.classList.toggle('on', !plan);
     this.el.segp.classList.toggle('on', plan);
     this.el.menu.classList.remove('on');
+    this._closeDev();
     this.scene.setViewMode(plan ? 'plan' : '3d');
     if (plan) this._openSide('rooms');
     else if (this.el.pRooms.classList.contains('on')) this._openSide(null);
@@ -2721,7 +2796,7 @@ class RoomView {
     this._status(
       plan
         ? '平面布局 · 拖房间 / 拖设备 / 拖家具，松手即保存'
-        : '3D 状态 · 点设备控制，拖空白处转视角',
+        : '3D 状态 · 点设备看详情，拖空白处转视角',
       plan ? 'cool' : ''
     );
   }
@@ -2752,7 +2827,7 @@ class RoomView {
   _syncHint() {
     this.el.hint.textContent = this._plan
       ? '拖房间移动整间 · 拖设备/家具单独摆 · 拖空白平移图纸'
-      : '拖空白处转视角 · 点设备控制 · 切到平面才动布局';
+      : '拖空白处转视角 · 点设备看详情 · 切到平面才动布局';
     this.el.hint.classList.add('on');
   }
 
@@ -2963,6 +3038,7 @@ class RoomView {
     if (first) this._load();
     else if (this.scene.devices.length) {
       this.scene.setStates((eid) => hass.states[eid]);
+      if (this._devOpen) this._renderDevCard();
     }
     this.observer.observe(this.el.wrap);
   }
@@ -3277,6 +3353,110 @@ class RoomView {
     }
   }
 
+  /* ---- 设备详情：点中一台设备先看清它是谁、现在什么状态，再决定怎么动 ---- */
+  _openDev(dev) {
+    this._devOpen = dev;
+    this.scene.select(dev);
+    this.el.dcard.classList.add('on');
+    this._renderDevCard();
+  }
+
+  _closeDev() {
+    if (!this._devOpen) return;
+    this._devOpen = null;
+    this.el.dcard.classList.remove('on');
+    this.scene.select(null);
+  }
+
+  _renderDevCard() {
+    const dev = this._devOpen;
+    if (!dev || !this.el.dcard) return;
+    const st = this.hass?.states?.[dev.entity_id];
+    const a = st?.attributes || {};
+    const on = DEV_ON_STATES.has(st?.state);
+
+    this.el.dname.textContent = a.friendly_name || dev.name || dev.entity_id;
+    this.el.dsub.textContent =
+      `${DOMAIN_LABEL[dev.domain] || dev.domain}${dev.room?.name ? ` · ${dev.room.name}` : ''}`;
+
+    const rows = [];
+    if (dev.domain === 'light') {
+      rows.push(['状态', on ? '开' : '关']);
+      if (on && a.brightness !== undefined) rows.push(['亮度', `${Math.round(a.brightness / 2.55)}%`]);
+      if (a.color_temp_kelvin) rows.push(['色温', `${a.color_temp_kelvin} K`]);
+    } else if (dev.domain === 'climate') {
+      rows.push(['模式', HVAC_LABEL[st?.state] || st?.state || '—']);
+      if (a.temperature !== undefined) rows.push(['设定', `${a.temperature} °C`]);
+      if (a.current_temperature !== undefined) rows.push(['室温', `${a.current_temperature} °C`]);
+      if (a.fan_mode) rows.push(['风速', FAN_LABEL[a.fan_mode] || a.fan_mode]);
+    } else if (dev.domain === 'cover') {
+      rows.push(['状态', COVER_LABEL[st?.state] || st?.state || '—']);
+      if (a.current_position !== undefined) rows.push(['开度', `${a.current_position}%`]);
+    } else if (dev.domain === 'fan') {
+      rows.push(['状态', on ? '开' : '关']);
+      if (a.percentage !== undefined) rows.push(['档位', `${a.percentage}%`]);
+    } else {
+      rows.push(['状态', `${st?.state ?? '—'}${a.unit_of_measurement ? ` ${a.unit_of_measurement}` : ''}`]);
+    }
+
+    this.el.drows.innerHTML = '';
+    rows.forEach(([k, v]) => {
+      const row = document.createElement('div');
+      row.className = 'drow';
+      const key = document.createElement('em');
+      key.textContent = k;
+      const val = document.createElement('b');
+      val.textContent = v;
+      row.append(key, val);
+      this.el.drows.appendChild(row);
+    });
+
+    const add = (label, fn, active) => {
+      const b = document.createElement('div');
+      b.className = 'dbtn' + (active ? ' on' : '') + (/^[0-9]+%$/.test(label) ? ' pct' : '');
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      this.el.dacts.appendChild(b);
+    };
+    this.el.dacts.innerHTML = '';
+    const eid = dev.entity_id;
+
+    if (dev.domain === 'light') {
+      add(on ? '关灯' : '开灯', () => this._devCall('light', on ? 'turn_off' : 'turn_on', { entity_id: eid }), true);
+      [25, 50, 75, 100].forEach((p) => {
+        add(`${p}%`, () => this._devCall('light', 'turn_on', { entity_id: eid, brightness_pct: p }));
+      });
+    } else if (dev.domain === 'climate') {
+      add(on ? '停止' : '启动', () => this._devCall('climate', on ? 'turn_off' : 'turn_on', { entity_id: eid }), true);
+      const t = Math.round(Number(a.temperature) || 24);
+      add(`${t - 1}°`, () => this._devCall('climate', 'set_temperature', { entity_id: eid, temperature: t - 1 }));
+      add(`${t + 1}°`, () => this._devCall('climate', 'set_temperature', { entity_id: eid, temperature: t + 1 }));
+    } else if (dev.domain === 'cover') {
+      add('打开', () => this._devCall('cover', 'open_cover', { entity_id: eid }));
+      add('停住', () => this._devCall('cover', 'stop_cover', { entity_id: eid }));
+      add('关闭', () => this._devCall('cover', 'close_cover', { entity_id: eid }));
+    } else if (dev.domain === 'button') {
+      add('按下', () => this._devCall('button', 'press', { entity_id: eid }), true);
+    } else if (dev.domain === 'switch' || dev.domain === 'fan') {
+      add(on ? '关闭' : '打开', () => this._devCall('homeassistant', 'toggle', { entity_id: eid }), true);
+    }
+  }
+
+  async _devCall(domain, service, data) {
+    if (!this.hass) return;
+    if (this._offline) {
+      this._status('网关离线 · 只能看状态，控制要等网关回来', '');
+      return;
+    }
+    try {
+      await this.hass.callService(domain, service, data);
+      this._status(`${this._devOpen?.name || data.entity_id} · 已下发，等设备回状态`, 'cool');
+      setTimeout(() => this._renderDevCard(), 750);
+    } catch (err) {
+      this._status('控制失败：' + (err?.message || err), '');
+    }
+  }
+
   _controlByEntity(entityId) {
     const dev = this.scene.devices.find((d) => d.entity_id === entityId);
     if (dev) this._control(dev);
@@ -3340,7 +3520,7 @@ class RoomView {
       this.el.status.className = 'status';
       this.el.statusText.textContent = this._plan
         ? '平面布局 · 拖房间 / 拖设备 / 拖家具'
-        : '拖动转视角 · 点设备控制';
+        : '拖动转视角 · 点设备看详情';
     }, 4200);
   }
 
@@ -3350,6 +3530,15 @@ class RoomView {
     this.scene.dispose();
   }
 }
+
+const DEV_ON_STATES = new Set([
+  'on', 'open', 'heat', 'cool', 'heat_cool', 'auto', 'dry', 'fan_only', 'playing', 'cleaning',
+]);
+const HVAC_LABEL = {
+  off: '关', heat: '制热', cool: '制冷', heat_cool: '自动', auto: '自动', dry: '除湿', fan_only: '送风',
+};
+const FAN_LABEL = { auto: '自动', low: '低', medium: '中', high: '高', silent: '静音' };
+const COVER_LABEL = { open: '已打开', opening: '正在开', closed: '已关闭', closing: '正在关', stopped: '停住' };
 
 const DOMAIN_LABEL = {
   light: '灯光',
