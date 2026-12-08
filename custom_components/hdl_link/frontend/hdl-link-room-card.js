@@ -1616,8 +1616,8 @@ class RoomScene {
         }
         // 墙是实心的，转到背面就只剩一堵墙：角度收在正面斜视这一段
         // 方向按"抓住房子拖"来定：鼠标往右拖，房子跟着往右走，相机因此往左绕
-        this.targetYaw = THREE.MathUtils.clamp(orbit.yaw - dx * 0.0085, 0.12, 1.45);
-        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0068, 0.08, 1.32);
+        this.targetYaw = THREE.MathUtils.clamp(orbit.yaw - dx * 0.0052, 0.12, 1.45);
+        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0042, 0.08, 1.32);
         return;
       }
 
