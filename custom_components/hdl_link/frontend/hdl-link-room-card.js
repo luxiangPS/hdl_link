@@ -57,12 +57,13 @@ const TEMPLATES = [
 ];
 
 const CSS = `
-  :host { display: block; }
+:host { display: block; }
   .wrap {
     position: relative; width: 100%; height: 100%; overflow: hidden;
     border-radius: var(--ha-card-border-radius, 14px);
-    background: linear-gradient(180deg, #f7f8f9 0%, #e9ecee 60%, #e2e6e8 100%);
-    color: #2f3439; font-family: var(--ha-font-family-body, -apple-system, "PingFang SC", sans-serif);
+    background: linear-gradient(180deg, var(--ui-bg1) 0%, var(--ui-bg2) 60%, var(--ui-bg3) 100%);
+    background-color: #eef1f3;
+    color: var(--ui-fg); font-family: var(--ha-font-family-body, -apple-system, "PingFang SC", sans-serif);
     -webkit-font-smoothing: antialiased;
   }
   .scene { position: absolute; inset: 0; }
@@ -72,70 +73,70 @@ const CSS = `
   .lbl {
     position: absolute; left: 0; top: 0; padding: 3px 9px; border-radius: 999px;
     font-size: 11px; white-space: nowrap; transition: opacity .25s, border-color .25s, color .25s;
-    background: rgba(255,255,255,.9); border: 1px solid rgba(30,40,50,.12);
-    color: #4a5158; box-shadow: 0 1px 4px rgba(40,55,70,.08);
+    background: var(--ui-glass); border: 1px solid var(--ui-brd2);
+    color: var(--ui-ink); box-shadow: 0 1px 4px var(--ui-shadow);
   }
-  .lbl.on { border-color: rgba(198,146,74,.55); color: #9a6218; }
-  .lbl.sel { border-color: rgba(58,120,180,.75); color: #1f4f78; }
+  .lbl.on { border-color: color-mix(in srgb, var(--ui-warm) 55%, transparent); color: var(--ui-accent); }
+  .lbl.sel { border-color: color-mix(in srgb, #3a78b4 70%, transparent); color: var(--ui-cool); }
   .lbl.room {
-    background: rgba(255,255,255,.78); border: 1px solid rgba(30,40,50,.1);
-    color: #5c636a; font-size: 11px; letter-spacing: .1em; padding: 2px 10px;
+    background: var(--ui-glass-soft); border: 1px solid var(--ui-brd);
+    color: var(--ui-ink2); font-size: 11px; letter-spacing: .1em; padding: 2px 10px;
   }
-  .lbl.room.sel { background: rgba(255,248,238,.95); border-color: rgba(198,146,74,.7); color: #8a5a1e; }
+  .lbl.room.sel { background: var(--ui-sel); border-color: color-mix(in srgb, var(--ui-warm) 70%, transparent); color: var(--ui-accent); }
   .lbl.dim {
-    font-size: 10px; color: #4a5058; padding: 1px 7px; letter-spacing: .04em;
-    background: rgba(255,255,255,.94); border: 1px solid rgba(30,40,50,.14);
+    font-size: 10px; color: var(--ui-ink2); padding: 1px 7px; letter-spacing: .04em;
+    background: var(--ui-glass); border: 1px solid var(--ui-brd3);
     opacity: 0; pointer-events: none;
   }
   .lbl.dim.on { opacity: 1; }
 
   .hud { position: absolute; left: 18px; top: 14px; pointer-events: none; max-width: calc(100% - 220px); }
-  .title { font-size: 13px; font-weight: 650; letter-spacing: .08em; color: #2b3036; }
-  .title span { color: #b0793a; font-weight: 500; letter-spacing: .1em; }
-  .meta { font-size: 11px; color: #79818a; margin-top: 3px; letter-spacing: .02em; }
+  .title { font-size: 13px; font-weight: 650; letter-spacing: .08em; color: var(--ui-ink-strong); }
+  .title span { color: var(--ui-accent); font-weight: 500; letter-spacing: .1em; }
+  .meta { font-size: 11px; color: var(--ui-ink-mute); margin-top: 3px; letter-spacing: .02em; }
 
   .floors { display: flex; gap: 6px; margin-top: 9px; pointer-events: auto; }
   .ftab {
     font-size: 11px; padding: 3px 10px; border-radius: 8px; cursor: pointer;
-    color: #5e666e; background: rgba(255,255,255,.86); border: 1px solid rgba(30,40,50,.1);
-    transition: .18s; box-shadow: 0 1px 3px rgba(40,55,70,.06);
+    color: var(--ui-ink2); background: var(--ui-glass-soft); border: 1px solid var(--ui-brd);
+    transition: .18s; box-shadow: 0 1px 3px var(--ui-shadow);
   }
-  .ftab:hover { color: #b0793a; border-color: rgba(198,146,74,.45); }
+  .ftab:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 45%, transparent); }
   .ftab.active { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
   .ftab.add { border-style: dashed; }
 
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; pointer-events: auto; }
-  .chip { font-size: 11px; padding: 3px 8px; border-radius: 7px; color: #5e666e;
-    background: rgba(255,255,255,.86); border: 1px solid rgba(30,40,50,.1); }
-  .chip.on { color: #9a6218; border-color: rgba(198,146,74,.45); background: rgba(255,246,233,.95); }
-  .chip.cool.on { color: #2a7392; border-color: rgba(74,150,178,.4); background: rgba(234,246,250,.95); }
-  .chip.more { color: #6b8f9e; border-style: dashed; cursor: pointer; }
-  .chip.more:hover { color: #b0793a; border-color: rgba(198,146,74,.5); }
+  .chip { font-size: 11px; padding: 3px 8px; border-radius: 7px; color: var(--ui-ink2);
+    background: var(--ui-glass-soft); border: 1px solid var(--ui-brd); }
+  .chip.on { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 45%, transparent); background: var(--ui-accent-soft); }
+  .chip.cool.on { color: var(--ui-cool); border-color: color-mix(in srgb, #4a96b2 45%, transparent); background: var(--ui-cool-soft); }
+  .chip.more { color: var(--ui-ink-dim); border-style: dashed; cursor: pointer; }
+  .chip.more:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 50%, transparent); }
 
   .tools { position: absolute; right: 16px; top: 14px; display: flex; gap: 8px; }
   .btn { font-size: 11.5px; padding: 6px 11px; border-radius: 8px; cursor: pointer;
-    color: #4d555c; background: rgba(255,255,255,.9); border: 1px solid rgba(30,40,50,.12);
-    transition: .18s; user-select: none; box-shadow: 0 1px 4px rgba(40,55,70,.08); }
-  .btn:hover { color: #b0793a; border-color: rgba(198,146,74,.45); }
+    color: var(--ui-ink); background: var(--ui-glass-soft); border: 1px solid var(--ui-brd2);
+    transition: .18s; user-select: none; box-shadow: 0 1px 4px var(--ui-shadow); }
+  .btn:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 45%, transparent); }
   .btn.active { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
   .btn.warm.active { background: linear-gradient(180deg,#e8a86a,#cf8144); }
 
   /* 模式开关：查看 / 设计 */
   .seg {
     display: flex; padding: 2px; border-radius: 9px; gap: 2px;
-    background: rgba(255,255,255,.9); border: 1px solid rgba(30,40,50,.12);
-    box-shadow: 0 1px 4px rgba(40,55,70,.08);
+    background: var(--ui-glass-soft); border: 1px solid var(--ui-brd2);
+    box-shadow: 0 1px 4px var(--ui-shadow);
   }
   .seg i {
     font-style: normal; font-size: 11.5px; padding: 4px 10px; border-radius: 7px;
-    color: #5e666e; cursor: pointer; transition: .16s; user-select: none;
+    color: var(--ui-ink2); cursor: pointer; transition: .16s; user-select: none;
   }
-  .seg i:hover { color: #b0793a; }
+  .seg i:hover { color: var(--ui-accent); }
   .seg i.on { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); font-weight: 600; }
 
   .net {
-    display: none; margin-top: 7px; font-size: 10.5px; color: #9a6218;
-    background: rgba(255,246,233,.95); border: 1px solid rgba(198,146,74,.35);
+    display: none; margin-top: 7px; font-size: 10.5px; color: var(--ui-accent);
+    background: var(--ui-accent-soft); border: 1px solid color-mix(in srgb, var(--ui-warm) 35%, transparent);
     border-radius: 7px; padding: 2px 8px; width: fit-content;
   }
   .net.on { display: block; }
@@ -144,9 +145,9 @@ const CSS = `
   .side {
     position: absolute; left: 14px; top: 114px; bottom: 54px; width: 252px;
     padding: 9px 10px 10px;
-    background: rgba(255,255,255,.94);
-    border: 1px solid rgba(30,40,50,.1); border-radius: 12px;
-    box-shadow: 0 12px 34px rgba(40,55,70,.16);
+    background: var(--ui-glass);
+    border: 1px solid var(--ui-brd); border-radius: 12px;
+    box-shadow: 0 12px 34px var(--ui-shadow-strong);
     transform: translateX(-118%); transition: transform .26s cubic-bezier(.4,0,.2,1);
     display: flex; flex-direction: column; z-index: 7;
   }
@@ -154,12 +155,12 @@ const CSS = `
   .stabs { display: flex; align-items: center; gap: 4px; }
   .stabs i {
     font-style: normal; font-size: 11px; padding: 4px 9px; border-radius: 7px; cursor: pointer;
-    color: #5e666e; border: 1px solid transparent;
+    color: var(--ui-ink2); border: 1px solid transparent;
   }
   .stabs i.on { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); font-weight: 600; }
-  .stabs .cnt { margin-left: auto; font-size: 10.5px; color: #b0793a; }
-  .stabs .sclose { font-size: 14px; color: #8b9299; cursor: pointer; padding: 0 3px; line-height: 1; margin-left: 8px; }
-  .stabs .sclose:hover { color: #b0793a; }
+  .stabs .cnt { margin-left: auto; font-size: 10.5px; color: var(--ui-accent); }
+  .stabs .sclose { font-size: 14px; color: var(--ui-ink-dim); cursor: pointer; padding: 0 3px; line-height: 1; margin-left: 8px; }
+  .stabs .sclose:hover { color: var(--ui-accent); }
   /* 面板展开时让开左上角的设备筛选条，避免半截被压住 */
   .wrap.sided .chips { opacity: 0; visibility: hidden; }
   .spane { display: none; flex: 1; min-height: 0; flex-direction: column; padding-top: 8px; }
@@ -167,111 +168,111 @@ const CSS = `
 
   .rlist { flex: 1; overflow-y: auto; padding-right: 2px; }
   .rlist::-webkit-scrollbar { width: 5px; }
-  .rlist::-webkit-scrollbar-thumb { background: rgba(30,40,50,.18); border-radius: 3px; }
+  .rlist::-webkit-scrollbar-thumb { background: var(--ui-scroll); border-radius: 3px; }
   .ritem {
-    border: 1px solid rgba(30,40,50,.1); border-radius: 9px; margin-bottom: 6px;
-    background: rgba(247,248,249,.9); overflow: hidden;
+    border: 1px solid var(--ui-brd); border-radius: 9px; margin-bottom: 6px;
+    background: var(--ui-row); overflow: hidden;
   }
-  .ritem:hover { border-color: rgba(198,146,74,.4); }
-  .ritem.sel { border-color: rgba(198,146,74,.65); background: rgba(255,246,233,.9); }
+  .ritem:hover { border-color: color-mix(in srgb, var(--ui-warm) 40%, transparent); }
+  .ritem.sel { border-color: color-mix(in srgb, var(--ui-warm) 65%, transparent); background: var(--ui-accent-soft); }
   .rhit { display: flex; align-items: center; gap: 6px; padding: 7px 8px; cursor: pointer; }
-  .rhit .rn { font-size: 11.5px; color: #333940; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .rhit .rs { margin-left: auto; font-size: 10px; color: #8b9299; flex: none; }
-  .rhit .rc { font-size: 10px; color: #b0793a; flex: none; min-width: 18px; text-align: right; }
+  .rhit .rn { font-size: 11.5px; color: var(--ui-ink-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rhit .rs { margin-left: auto; font-size: 10px; color: var(--ui-ink-dim); flex: none; }
+  .rhit .rc { font-size: 10px; color: var(--ui-accent); flex: none; min-width: 18px; text-align: right; }
   .redit { display: none; padding: 0 8px 8px; }
   .ritem.sel .redit { display: block; }
-  .redit label { display: block; font-size: 10px; color: #8b9299; letter-spacing: .06em; margin-bottom: 5px; }
+  .redit label { display: block; font-size: 10px; color: var(--ui-ink-dim); letter-spacing: .06em; margin-bottom: 5px; }
   .redit input, .redit select {
     width: 100%; box-sizing: border-box; margin-top: 2px; font-size: 11px; padding: 4px 7px;
-    border-radius: 6px; color: #333940; background: #fff;
-    border: 1px solid rgba(30,40,50,.16); outline: none;
+    border-radius: 6px; color: var(--ui-ink-body); background: var(--ui-field);
+    border: 1px solid var(--ui-brd3); outline: none;
   }
-  .redit input:focus, .redit select:focus { border-color: rgba(198,146,74,.7); }
+  .redit input:focus, .redit select:focus { border-color: color-mix(in srgb, var(--ui-warm) 70%, transparent); }
   .redit .fr { display: flex; gap: 5px; margin-bottom: 5px; }
   .redit .fr label { flex: 1; min-width: 0; margin-bottom: 0; }
   .rdel {
     margin-top: 4px; text-align: center; font-size: 10.5px; padding: 5px 0; border-radius: 7px;
-    color: #b4553a; border: 1px solid rgba(196,90,60,.28); cursor: pointer;
+    color: var(--ui-danger); border: 1px solid color-mix(in srgb, var(--ui-danger) 30%, transparent); cursor: pointer;
   }
-  .rdel:hover { color: #973f26; border-color: rgba(196,90,60,.6); }
-  .rdel.armed { background: rgba(196,90,60,.9); border-color: rgba(196,90,60,.9); color: #fff; }
+  .rdel:hover { border-color: color-mix(in srgb, var(--ui-danger) 62%, transparent); }
+  .rdel.armed { background: color-mix(in srgb, var(--ui-danger) 90%, transparent); border-color: transparent; color: #fff; }
   .radd {
     margin-top: 4px; text-align: center; font-size: 11px; padding: 7px 0; border-radius: 8px;
-    color: #b0793a; border: 1px dashed rgba(198,146,74,.5); cursor: pointer;
+    color: var(--ui-accent); border: 1px dashed color-mix(in srgb, var(--ui-warm) 50%, transparent); cursor: pointer;
   }
-  .radd:hover { background: rgba(255,246,233,.9); border-color: rgba(198,146,74,.85); }
+  .radd:hover { background: var(--ui-accent-soft); border-color: color-mix(in srgb, var(--ui-warm) 85%, transparent); }
 
   .menu {
     position: absolute; right: 16px; top: 52px; width: 208px; padding: 10px;
-    background: rgba(255,255,255,.97); border: 1px solid rgba(30,40,50,.12);
-    border-radius: 12px; box-shadow: 0 12px 34px rgba(40,55,70,.18);
+    background: var(--ui-glass-strong); border: 1px solid var(--ui-brd2);
+    border-radius: 12px; box-shadow: 0 12px 34px var(--ui-shadow-strong);
     display: none; z-index: 6; backdrop-filter: blur(10px);
   }
   .menu.on { display: block; }
-  .menu .h { font-size: 10.5px; color: #8b9299; letter-spacing: .08em; margin: 2px 0 7px; }
+  .menu .h { font-size: 10.5px; color: var(--ui-ink-dim); letter-spacing: .08em; margin: 2px 0 7px; }
   .menu .row { display: flex; gap: 6px; flex-wrap: wrap; }
   .menu .opt { font-size: 11px; padding: 5px 9px; border-radius: 7px; cursor: pointer;
-    color: #4d555c; background: #f6f7f8; border: 1px solid rgba(30,40,50,.12); }
-  .menu .opt:hover { color: #b0793a; border-color: rgba(198,146,74,.5); }
+    color: var(--ui-ink); background: var(--ui-row); border: 1px solid var(--ui-brd2); }
+  .menu .opt:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 50%, transparent); }
   .menu .opt.sel { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; }
-  .menu .sep { height: 1px; background: rgba(30,40,50,.1); margin: 9px 0; }
+  .menu .sep { height: 1px; background: var(--ui-brd); margin: 9px 0; }
 
   /* 设备列表（放在左侧面板的设备页签里） */
   .dsearch { margin-top: 2px; }
   .dsearch input {
     width: 100%; box-sizing: border-box; font-size: 11.5px; padding: 6px 9px; border-radius: 8px;
-    color: #333940; background: #fff; border: 1px solid rgba(30,40,50,.16); outline: none;
+    color: var(--ui-ink-body); background: var(--ui-field); border: 1px solid var(--ui-brd3); outline: none;
   }
-  .dsearch input:focus { border-color: rgba(198,146,74,.7); }
+  .dsearch input:focus { border-color: color-mix(in srgb, var(--ui-warm) 70%, transparent); }
   .dlist { margin-top: 10px; overflow-y: auto; flex: 1; min-height: 260px; max-height: 52vh; padding-right: 2px; }
   .dlist::-webkit-scrollbar { width: 5px; }
-  .dlist::-webkit-scrollbar-thumb { background: rgba(30,40,50,.18); border-radius: 3px; }
-  .dgroup { font-size: 10px; color: #9aa1a8; letter-spacing: .1em; margin: 10px 0 5px; }
+  .dlist::-webkit-scrollbar-thumb { background: var(--ui-scroll); border-radius: 3px; }
+  .dgroup { font-size: 10px; color: var(--ui-ink-mute); letter-spacing: .1em; margin: 10px 0 5px; }
   .ditem {
     display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 8px;
-    font-size: 11.5px; color: #3c434a; cursor: grab; user-select: none;
+    font-size: 11.5px; color: var(--ui-ink-body); cursor: grab; user-select: none;
     border: 1px solid transparent; transition: .15s;
   }
-  .ditem:hover { background: rgba(240,242,244,.95); border-color: rgba(198,146,74,.35); }
-  .ditem.placed { color: #8b9299; }
-  .ditem .dot { width: 6px; height: 6px; border-radius: 50%; background: #b9bec3; flex: none; }
-  .ditem.placed .dot { background: #c9873a; }
+  .ditem:hover { background: var(--ui-row-hover); border-color: color-mix(in srgb, var(--ui-warm) 35%, transparent); }
+  .ditem.placed { color: var(--ui-ink-dim); }
+  .ditem .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ui-ink-dim); opacity: .55; flex: none; }
+  .ditem.placed .dot { background: var(--ui-warm); opacity: .85; }
   .ditem .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ditem .rm { margin-left: auto; font-size: 10px; color: #8b9299; flex: none; }
-  .ditem .rm.todo { color: #b0793a; }
+  .ditem .rm { margin-left: auto; font-size: 10px; color: var(--ui-ink-dim); flex: none; }
+  .ditem .rm.todo { color: var(--ui-accent); }
   .ditem .rm.mk { margin-left: 0; margin-right: 6px; padding: 1px 5px; border-radius: 5px;
-    border: 1px solid rgba(30,40,50,.16); color: #6b7a86; cursor: pointer; }
-  .ditem .rm.mk:hover { border-color: rgba(198,146,74,.7); color: #b0793a; }
-  .dempty { font-size: 11px; color: #8b9299; padding: 10px 4px; }
+    border: 1px solid var(--ui-brd3); color: var(--ui-ink2); cursor: pointer; }
+  .ditem .rm.mk:hover { border-color: color-mix(in srgb, var(--ui-warm) 70%, transparent); color: var(--ui-accent); }
+  .dempty { font-size: 11px; color: var(--ui-ink-dim); padding: 10px 4px; }
 
   .status {
     position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
-    font-size: 11.5px; color: #4d555c; padding: 6px 14px; border-radius: 999px;
-    background: rgba(255,255,255,.94); border: 1px solid rgba(30,40,50,.1);
-    box-shadow: 0 4px 14px rgba(40,55,70,.12);
+    font-size: 11.5px; color: var(--ui-ink); padding: 6px 14px; border-radius: 999px;
+    background: var(--ui-glass); border: 1px solid var(--ui-brd);
+    box-shadow: 0 4px 14px var(--ui-shadow-strong);
     display: flex; align-items: center; gap: 7px; white-space: nowrap; max-width: 86%; overflow: hidden;
     backdrop-filter: blur(8px);
   }
-  .status i { width: 6px; height: 6px; border-radius: 50%; background: #c9873a; display: block; flex: none; }
-  .status.warm { color: #9a6218; border-color: rgba(198,146,74,.4); }
+  .status i { width: 6px; height: 6px; border-radius: 50%; background: var(--ui-warm); display: block; flex: none; }
+  .status.warm { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 40%, transparent); }
   .status.warm i { background: #dd9440; }
-  .status.cool { color: #2a7392; border-color: rgba(74,150,178,.35); }
+  .status.cool { color: var(--ui-cool); border-color: color-mix(in srgb, #4a96b2 40%, transparent); }
   .status.cool i { background: #4a96b2; }
 
   .hint {
-    position: absolute; right: 16px; bottom: 16px; font-size: 10.5px; color: #8b9299;
+    position: absolute; right: 16px; bottom: 16px; font-size: 10.5px; color: var(--ui-ink-dim);
     text-align: right; line-height: 1.7; opacity: 0; transition: .3s; }
   .hint.on { opacity: 1; }
 
   .empty {
     position: absolute; inset: 0; display: grid; place-items: center;
-    font-size: 12px; color: #8b9299; pointer-events: none;
+    font-size: 12px; color: var(--ui-ink-dim); pointer-events: none;
   }
 
   .dropmask {
-    position: absolute; inset: 0; border: 1.5px dashed rgba(198,146,74,.65);
-    background: rgba(255,246,233,.55); border-radius: inherit; display: none;
-    align-items: center; justify-content: center; font-size: 12px; color: #9a6218;
+    position: absolute; inset: 0; border: 1.5px dashed color-mix(in srgb, var(--ui-warm) 65%, transparent);
+    background: var(--ui-accent-soft); border-radius: inherit; display: none;
+    align-items: center; justify-content: center; font-size: 12px; color: var(--ui-accent);
     letter-spacing: .05em; pointer-events: none; z-index: 4;
   }
   .dropmask.on { display: flex; }
@@ -429,6 +430,79 @@ const WARM = new THREE.Color(0xffb066);
 const COOL = new THREE.Color(0x6ef2ff);
 const OFFLINE = new THREE.Color(0xece9e3);
 
+/* ---------------- 跟着现实时间走的光线 ----------------
+   按当地钟点插值：深夜只剩室内灯，天亮后日光从侧面进来，傍晚偏暖偏斜。
+   关键帧之间线性过渡，界面配色也读同一份 night 值，光和界面不会各走各的。 */
+const SKY_KEYS = [
+  { h: 0.0, bg: '#23262c', exp: 0.9, key: 0.62, keyCol: '#a9bcd8', hemi: 0.3, amb: 0.15, fill: 0.18, night: 1 },
+  { h: 5.3, bg: '#282c34', exp: 0.9, key: 0.62, keyCol: '#b3c2d8', hemi: 0.28, amb: 0.13, fill: 0.2, night: 1 },
+  { h: 6.9, bg: '#e5d4bf', exp: 0.94, key: 1.15, keyCol: '#ffb97e', hemi: 0.4, amb: 0.16, fill: 0.26, night: 0.4 },
+  { h: 8.6, bg: '#e7eaec', exp: 0.95, key: 2.15, keyCol: '#fff1d8', hemi: 0.42, amb: 0.14, fill: 0.34, night: 0 },
+  { h: 12.0, bg: '#e4e7e9', exp: 0.95, key: 2.4, keyCol: '#fff6e8', hemi: 0.42, amb: 0.14, fill: 0.36, night: 0 },
+  { h: 15.6, bg: '#e6e8e7', exp: 0.95, key: 2.2, keyCol: '#fff0d4', hemi: 0.42, amb: 0.14, fill: 0.34, night: 0 },
+  { h: 17.2, bg: '#f0d8c0', exp: 0.95, key: 1.4, keyCol: '#ffb173', hemi: 0.4, amb: 0.15, fill: 0.28, night: 0.28 },
+  { h: 17.9, bg: '#6f5a4d', exp: 0.93, key: 1.05, keyCol: '#ffa96a', hemi: 0.34, amb: 0.14, fill: 0.24, night: 0.58 },
+  { h: 18.4, bg: '#3a3a41', exp: 0.92, key: 0.78, keyCol: '#a6b7d0', hemi: 0.32, amb: 0.14, fill: 0.2, night: 0.92 },
+  { h: 21.0, bg: '#23262c', exp: 0.9, key: 0.62, keyCol: '#a9bcd8', hemi: 0.3, amb: 0.15, fill: 0.18, night: 1 },
+  { h: 24.0, bg: '#23262c', exp: 0.9, key: 0.62, keyCol: '#a9bcd8', hemi: 0.3, amb: 0.15, fill: 0.18, night: 1 },
+];
+
+const KEY_LIGHT_DAY = new THREE.Color(0xfff6e8);
+
+// 界面配色就两套：白天是白玻璃压浅灰，天黑后换成暖灰深玻璃
+const UI_TOKENS = [
+  ['--ui-bg1', '#f7f8f9', '#252a31'],
+  ['--ui-bg2', '#e9ecee', '#1d2128'],
+  ['--ui-bg3', '#e2e6e8', '#171b21'],
+  ['--ui-fg', '#2f3439', '#e4e8ec'],
+  ['--ui-ink-strong', '#2b3036', '#f2f5f8'],
+  ['--ui-ink', '#4d555c', '#c8d0d7'],
+  ['--ui-ink2', '#5e666e', '#b4bdc5'],
+  ['--ui-ink-body', '#333940', '#dde3e9'],
+  ['--ui-ink-dim', '#8b9299', '#9aa4ad'],
+  ['--ui-ink-mute', '#79818a', '#9ca6ae'],
+  ['--ui-glass', 'rgba(255,255,255,.92)', 'rgba(29,34,41,.9)'],
+  ['--ui-glass-soft', 'rgba(255,255,255,.86)', 'rgba(33,38,46,.82)'],
+  ['--ui-glass-strong', 'rgba(255,255,255,.97)', 'rgba(25,29,35,.97)'],
+  ['--ui-field', '#ffffff', 'rgba(255,255,255,.07)'],
+  ['--ui-row', 'rgba(247,248,249,.9)', 'rgba(255,255,255,.05)'],
+  ['--ui-row-hover', 'rgba(240,242,244,.95)', 'rgba(255,255,255,.09)'],
+  ['--ui-brd', 'rgba(30,40,50,.1)', 'rgba(255,255,255,.13)'],
+  ['--ui-brd2', 'rgba(30,40,50,.12)', 'rgba(255,255,255,.16)'],
+  ['--ui-brd3', 'rgba(30,40,50,.16)', 'rgba(255,255,255,.2)'],
+  ['--ui-shadow', 'rgba(40,55,70,.12)', 'rgba(0,0,0,.4)'],
+  ['--ui-shadow-strong', 'rgba(40,55,70,.18)', 'rgba(0,0,0,.55)'],
+  ['--ui-scroll', 'rgba(30,40,50,.18)', 'rgba(255,255,255,.2)'],
+  ['--ui-accent', '#b0793a', '#e6b076'],
+  ['--ui-accent-soft', 'rgba(255,246,233,.95)', 'rgba(230,176,118,.16)'],
+  ['--ui-sel', 'rgba(255,248,238,.95)', 'rgba(230,176,118,.22)'],
+  ['--ui-warm', '#c6924a', '#e2ab6c'],
+  ['--ui-danger', '#b4553a', '#e69a7d'],
+  ['--ui-cool', '#2a7392', '#8ec9e2'],
+  ['--ui-cool-soft', 'rgba(234,246,250,.95)', 'rgba(120,190,215,.16)'],
+];
+
+// 当前钟点落在哪两个关键帧之间
+function skyAt(hour) {
+  const h = Math.max(0, Math.min(24, hour));
+  let i = 0;
+  while (i < SKY_KEYS.length - 2 && SKY_KEYS[i + 1].h <= h) i += 1;
+  const a = SKY_KEYS[i];
+  const b = SKY_KEYS[i + 1];
+  const k = b.h === a.h ? 0 : (h - a.h) / (b.h - a.h);
+  const num = (x, y) => x + (y - x) * k;
+  return {
+    bg: new THREE.Color(a.bg).lerp(new THREE.Color(b.bg), k),
+    keyCol: new THREE.Color(a.keyCol).lerp(new THREE.Color(b.keyCol), k),
+    exp: num(a.exp, b.exp),
+    key: num(a.key, b.key),
+    hemi: num(a.hemi, b.hemi),
+    amb: num(a.amb, b.amb),
+    fill: num(a.fill, b.fill),
+    night: num(a.night, b.night),
+  };
+}
+
 /* ---------------- 光锥 ---------------- */
 function makeCone(radius, height, color, strength) {
   const geo = new THREE.ConeGeometry(radius, height, 36, 1, true);
@@ -494,8 +568,9 @@ class RoomScene {
 
     this.camera = new THREE.OrthographicCamera(-5, 5, 3, -3, 0.1, 300);
 
-    // 写实日照：天光打底、一盏主光投影、一盏冷补光提暗面
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.14));
+    // 写实日照：具体亮度和色温由 _applySky 按当前钟点算，这里只搭骨架
+    this.ambLight = new THREE.AmbientLight(0xffffff, 0.14);
+    this.scene.add(this.ambLight);
     const hemi = new THREE.HemisphereLight(0xffffff, 0xc7bdb0, 0.42);
     this.scene.add(hemi);
     this.hemiLight = hemi;
@@ -516,6 +591,7 @@ class RoomScene {
     const fill = new THREE.DirectionalLight(0xdde9f4, 0.36);
     fill.position.set(-8, 6, -7);
     this.scene.add(fill);
+    this.fillLight = fill;
 
     this.shell = new THREE.Group();
     this.scene.add(this.shell);
@@ -524,13 +600,46 @@ class RoomScene {
     this.mouse = new THREE.Vector2();
     this.pointer = new THREE.Vector2();
     this.viewYaw = Math.PI / 4;
-    this.viewPitch = 0.9;
+    this.viewPitch = 1.10;
     this.targetYaw = this.viewYaw;
     this.targetPitch = this.viewPitch;
+    this._skyAcc = 99;
 
     this._bindPointer();
     this._observe();
+    this._applySky();
     this._loop();
+  }
+
+  /* ---- 按当前钟点换光：日出后光线从侧面进来，入夜就只剩室内灯 ---- */
+  _applySky() {
+    const now = new Date();
+    const hour = now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
+    const sky = skyAt(hour);
+    const plan = this.viewMode === 'plan';
+    this.sky = sky;
+
+    if (this.scene.background && this.scene.background.isColor) {
+      this.scene.background.copy(sky.bg);
+    } else {
+      this.scene.background = sky.bg.clone();
+    }
+    this.renderer.toneMappingExposure = sky.exp;
+
+    if (this.keyLight) {
+      this.keyLight.color.copy(plan ? KEY_LIGHT_DAY : sky.keyCol);
+      // 平面图是图纸：亮度钉死，不受钟点影响，夜里也得看得清地面和家具
+      this.keyLight.intensity = plan ? 2.2 : sky.key;
+      this.keyLight.castShadow = !plan;
+    }
+    if (this.hemiLight) this.hemiLight.intensity = plan ? 0.7 : sky.hemi;
+    if (this.ambLight) this.ambLight.intensity = plan ? 0.34 : sky.amb;
+    if (this.fillLight) {
+      // 夜里补光改冷色，像窗外的天光，不要把屋子打成暖黄一团
+      this.fillLight.intensity = plan ? 0.3 : sky.fill;
+      this.fillLight.color.setHex(sky.night > 0.5 ? 0xb9cbe6 : 0xdde9f4);
+    }
+    if (this.hooks.onSky) this.hooks.onSky(sky);
   }
 
   /* ---- 尺寸自适应 ---- */
@@ -1421,7 +1530,7 @@ class RoomScene {
         }
         // 墙是实心的，转到背面就只剩一堵墙：角度收在正面斜视这一段
         this.targetYaw = THREE.MathUtils.clamp(orbit.yaw + dx * 0.0085, 0.42, 1.15);
-        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0068, 0.1, 0.95);
+        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0068, 0.1, 1.2);
         return;
       }
 
@@ -1688,7 +1797,7 @@ class RoomScene {
       this.devices.forEach((d) => d.label.classList.remove('sel', 'on'));
     } else {
       this.viewYaw = this.targetYaw = Math.PI / 4;
-      this.viewPitch = this.targetPitch = 0.9;
+      this.viewPitch = this.targetPitch = 1.10;
       this.selectRoom(null);
     }
     this.renderer.domElement.style.cursor = plan ? 'move' : '';
@@ -1728,11 +1837,7 @@ class RoomScene {
       (shell.tops || []).forEach((l) => (l.visible = !plan));
     });
     // 平面图是"图纸"：关掉投影，否则家具拖影会把地面弄得脏兮兮
-    if (this.keyLight) {
-      this.keyLight.castShadow = !plan;
-      this.keyLight.intensity = plan ? 1.25 : 2.4;
-    }
-    if (this.hemiLight) this.hemiLight.intensity = plan ? 0.6 : 0.42;
+    this._applySky();
     // 改完位置立刻刷新矩阵，否则紧随其后的点击会用旧坐标做射线检测
     this.scene?.updateMatrixWorld(true);
   }
@@ -2002,6 +2107,8 @@ class RoomScene {
 
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
+      // 天越黑，室内的灯光越该抢眼：光池和墙面光弧跟着时间放大一点
+      const glow = 1 + (this.sky ? this.sky.night : 0) * 0.45;
 
       const ease = Math.min(1, dt * 13);
       let refit = false;
@@ -2033,7 +2140,7 @@ class RoomScene {
           dev.mouth.material.opacity = 0.4 + dev.level * 0.55;
         }
         if (dev.wallGlow) {
-          dev.wallGlow.material.opacity = dev.level * 0.62;
+          dev.wallGlow.material.opacity = Math.min(1, dev.level * 0.62 * glow);
           dev.wallGlow.material.color.copy(WARM);
         }
         if (dev.cone) {
@@ -2043,7 +2150,7 @@ class RoomScene {
           dev.outer.material.uniforms.uOpacity.value = L * (0.24 + Math.sin(t * 1.7) * 0.03);
         }
         if (dev.pool) {
-          dev.pool.material.opacity = dev.level * 0.8;
+          dev.pool.material.opacity = Math.min(1, dev.level * 0.8 * glow);
           dev.pool.scale.setScalar(0.84 + dev.level * 0.28);
           dev.pool.material.color.copy(new THREE.Color(0xffe6c8)).lerp(WARM, dev.level);
         }
@@ -2106,6 +2213,12 @@ class RoomScene {
       }
 
       this._updateLabels();
+      // 15 秒对一次表：天色是慢慢变的，不需要每帧重算
+      this._skyAcc += dt;
+      if (this._skyAcc > 15) {
+        this._skyAcc = 0;
+        this._applySky();
+      }
       this.renderer.render(this.scene, this.camera);
     };
     tick();
@@ -2494,6 +2607,7 @@ class RoomView {
         this._pendingEntity = null;
         this._dropEntity(eid, ev.clientX, ev.clientY);
       },
+      onSky: (sky) => this._applySkyUi(sky),
     });
 
     this._buildMenu();
@@ -2504,6 +2618,19 @@ class RoomView {
       { threshold: 0.05 }
     );
     this.observer.observe(root);
+  }
+
+  // 界面配色跟着钟点走：白天白玻璃、夜里深玻璃。
+  // 两套之间不做颜色插值——中间灰底配中间灰字会糊成一片，天黑了就整块换掉
+  _applySkyUi(sky) {
+    const w = this.el.wrap;
+    if (!w) return;
+    const dark = sky.night >= 0.5;
+    if (this._uiDark === dark) return;
+    this._uiDark = dark;
+    UI_TOKENS.forEach(([name, day, night]) => {
+      w.style.setProperty(name, dark ? night : day);
+    });
   }
 
   _buildMenu() {
