@@ -77,6 +77,12 @@ const CSS = `
     color: #8fc4d8; font-size: 11px; letter-spacing: .1em; padding: 2px 10px;
   }
   .lbl.room.sel { background: rgba(16,52,68,.85); border-color: rgba(110,242,255,.75); color: #d7f6ff; }
+  .lbl.dim {
+    font-size: 10px; color: #bdf6ff; padding: 1px 7px; letter-spacing: .04em;
+    background: rgba(6,32,44,.9); border: 1px solid rgba(110,242,255,.4);
+    opacity: 0; pointer-events: none;
+  }
+  .lbl.dim.on { opacity: 1; }
 
   .hud { position: absolute; left: 18px; top: 14px; pointer-events: none; max-width: calc(100% - 220px); }
   .title { font-size: 13px; font-weight: 650; letter-spacing: .08em; color: #cfe6f3; }
@@ -109,6 +115,18 @@ const CSS = `
   .btn.active { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); border-color: transparent; font-weight: 600; }
   .btn.warm.active { background: linear-gradient(180deg,#ffcf9e,#f0954a); }
 
+  /* 模式开关：查看 / 设计 */
+  .seg {
+    display: flex; padding: 2px; border-radius: 9px; gap: 2px;
+    background: rgba(10,24,36,.86); border: 1px solid rgba(90,140,170,.24);
+  }
+  .seg i {
+    font-style: normal; font-size: 11.5px; padding: 4px 10px; border-radius: 7px;
+    color: #7ba6bb; cursor: pointer; transition: .16s; user-select: none;
+  }
+  .seg i:hover { color: #cdeffb; }
+  .seg i.on { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); font-weight: 600; }
+
   .net {
     display: none; margin-top: 7px; font-size: 10.5px; color: #ffc18a;
     background: rgba(46,28,12,.6); border: 1px solid rgba(255,176,102,.3);
@@ -116,35 +134,66 @@ const CSS = `
   }
   .net.on { display: block; }
 
-  /* 房间属性：布局模式下选中房间后出现 */
-  .insp {
-    position: absolute; right: 16px; bottom: 52px; width: 216px; padding: 11px 11px 10px;
-    background: rgba(6,16,26,.97); border: 1px solid rgba(90,140,170,.24);
-    border-radius: 12px; box-shadow: 0 18px 50px rgba(0,0,0,.55);
-    display: none; z-index: 7;
+  /* 左侧面板：房间 / 设备 两个页签共用一块地方 */
+  .side {
+    position: absolute; left: 14px; top: 114px; bottom: 54px; width: 252px;
+    padding: 9px 10px 10px;
+    background: linear-gradient(180deg, rgba(8,19,29,.97), rgba(5,11,18,.97));
+    border: 1px solid rgba(90,140,170,.2); border-radius: 12px;
+    box-shadow: 0 18px 50px rgba(0,0,0,.5);
+    transform: translateX(-118%); transition: transform .26s cubic-bezier(.4,0,.2,1);
+    display: flex; flex-direction: column; z-index: 7;
   }
-  .insp.on { display: block; }
-  .insp .ih { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-  .insp .ih span { font-size: 11px; color: #7fb0c6; letter-spacing: .08em; }
-  .insp .ih .x { cursor: pointer; color: #5f8ba0; font-size: 13px; line-height: 1; padding: 0 2px; }
-  .insp .ih .x:hover { color: #bdf6ff; }
-  .insp label { display: block; font-size: 10px; color: #5f8ba0; letter-spacing: .06em; }
-  .insp input, .insp select {
-    width: 100%; box-sizing: border-box; margin: 3px 0 7px; font-size: 11.5px; padding: 5px 8px;
-    border-radius: 7px; color: #cfe6f3; background: rgba(12,26,38,.92);
+  .side.on { transform: translateX(0); }
+  .stabs { display: flex; align-items: center; gap: 4px; }
+  .stabs i {
+    font-style: normal; font-size: 11px; padding: 4px 9px; border-radius: 7px; cursor: pointer;
+    color: #7ba6bb; border: 1px solid transparent;
+  }
+  .stabs i.on { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); font-weight: 600; }
+  .stabs .cnt { margin-left: auto; font-size: 10.5px; color: #6ef2ff; }
+  .stabs .sclose { font-size: 14px; color: #5f8ba0; cursor: pointer; padding: 0 3px; line-height: 1; margin-left: 8px; }
+  .stabs .sclose:hover { color: #bdf6ff; }
+  /* 面板展开时让开左上角的设备筛选条，避免半截被压住 */
+  .wrap.sided .chips { opacity: 0; visibility: hidden; }
+  .spane { display: none; flex: 1; min-height: 0; flex-direction: column; padding-top: 8px; }
+  .spane.on { display: flex; }
+
+  .rlist { flex: 1; overflow-y: auto; padding-right: 2px; }
+  .rlist::-webkit-scrollbar { width: 5px; }
+  .rlist::-webkit-scrollbar-thumb { background: rgba(110,242,255,.2); border-radius: 3px; }
+  .ritem {
+    border: 1px solid rgba(90,140,170,.16); border-radius: 9px; margin-bottom: 6px;
+    background: rgba(11,26,38,.6); overflow: hidden;
+  }
+  .ritem:hover { border-color: rgba(110,242,255,.32); }
+  .ritem.sel { border-color: rgba(110,242,255,.6); background: rgba(14,42,56,.72); }
+  .rhit { display: flex; align-items: center; gap: 6px; padding: 7px 8px; cursor: pointer; }
+  .rhit .rn { font-size: 11.5px; color: #cfe6f3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rhit .rs { margin-left: auto; font-size: 10px; color: #5f8ba0; flex: none; }
+  .rhit .rc { font-size: 10px; color: #6ef2ff; flex: none; min-width: 18px; text-align: right; }
+  .redit { display: none; padding: 0 8px 8px; }
+  .ritem.sel .redit { display: block; }
+  .redit label { display: block; font-size: 10px; color: #5f8ba0; letter-spacing: .06em; margin-bottom: 5px; }
+  .redit input, .redit select {
+    width: 100%; box-sizing: border-box; margin-top: 2px; font-size: 11px; padding: 4px 7px;
+    border-radius: 6px; color: #cfe6f3; background: rgba(8,20,30,.95);
     border: 1px solid rgba(90,140,170,.24); outline: none;
   }
-  .insp input:focus, .insp select:focus { border-color: rgba(110,242,255,.5); }
-  .insp .irow { display: flex; gap: 7px; }
-  .insp .irow > * { flex: 1; min-width: 0; }
-  .insp .ibtn {
-    font-size: 11px; text-align: center; padding: 6px 0; border-radius: 8px; cursor: pointer;
-    color: #a7cfe0; background: rgba(14,32,46,.92); border: 1px solid rgba(90,140,170,.22);
+  .redit input:focus, .redit select:focus { border-color: rgba(110,242,255,.55); }
+  .redit .fr { display: flex; gap: 5px; margin-bottom: 5px; }
+  .redit .fr label { flex: 1; min-width: 0; margin-bottom: 0; }
+  .rdel {
+    margin-top: 4px; text-align: center; font-size: 10.5px; padding: 5px 0; border-radius: 7px;
+    color: #ffb692; border: 1px solid rgba(255,130,100,.24); cursor: pointer;
   }
-  .insp .ibtn:hover { color: #d8f6ff; border-color: rgba(110,242,255,.45); }
-  .insp .ibtn.del { color: #ffb692; border-color: rgba(255,130,100,.28); }
-  .insp .ibtn.del:hover { color: #ffd0bd; border-color: rgba(255,130,100,.6); }
-  .insp .ibtn.del.armed { background: rgba(96,32,22,.9); border-color: rgba(255,130,100,.7); color: #ffd9c9; }
+  .rdel:hover { color: #ffd0bd; border-color: rgba(255,130,100,.55); }
+  .rdel.armed { background: rgba(96,32,22,.9); border-color: rgba(255,130,100,.7); color: #ffd9c9; }
+  .radd {
+    margin-top: 4px; text-align: center; font-size: 11px; padding: 7px 0; border-radius: 8px;
+    color: #9eefff; border: 1px dashed rgba(110,242,255,.4); cursor: pointer;
+  }
+  .radd:hover { background: rgba(110,242,255,.08); border-color: rgba(110,242,255,.7); }
 
   .menu {
     position: absolute; right: 16px; top: 52px; width: 208px; padding: 10px;
@@ -161,20 +210,8 @@ const CSS = `
   .menu .opt.sel { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); border-color: transparent; }
   .menu .sep { height: 1px; background: rgba(90,140,170,.18); margin: 9px 0; }
 
-  /* 设备抽屉：浮在地图左下的卡片，不压住顶部楼层标签 */
-  .drawer {
-    position: absolute; left: 14px; top: 114px; bottom: 54px; width: 248px; padding: 12px 11px 10px;
-    background: linear-gradient(180deg, rgba(8,19,29,.97), rgba(5,11,18,.97));
-    border: 1px solid rgba(90,140,170,.2);
-    border-radius: 12px;
-    box-shadow: 0 18px 50px rgba(0,0,0,.5);
-    transform: translateX(-118%); transition: transform .28s cubic-bezier(.4,0,.2,1);
-    display: flex; flex-direction: column; z-index: 7;
-  }
-  .drawer.on { transform: translateX(0); }
-  .drawer .dh { font-size: 11.5px; color: #9fc9da; letter-spacing: .05em; display: flex; justify-content: space-between; align-items: center; }
-  .drawer .dh b { color: #6ef2ff; font-weight: 600; }
-  .dsearch { margin-top: 9px; }
+  /* 设备列表（放在左侧面板的设备页签里） */
+  .dsearch { margin-top: 2px; }
   .dsearch input {
     width: 100%; box-sizing: border-box; font-size: 11.5px; padding: 6px 9px; border-radius: 8px;
     color: #cfe6f3; background: rgba(12,26,38,.9); border: 1px solid rgba(90,140,170,.24); outline: none;
@@ -553,7 +590,10 @@ class RoomScene {
       child.geometry?.dispose?.();
       child.material?.dispose?.();
     }
-    this.roomShells.forEach((s) => s.label?.remove());
+    this.roomShells.forEach((s) => {
+      s.label?.remove();
+      s.dim?.remove();
+    });
     this.roomShells.clear();
   }
 
@@ -627,15 +667,25 @@ class RoomScene {
     line([[X1, h, Z0], [X1, h, Z1]], 0x3aa8c9, 0.16);
     line([[X0, h, Z1], [X1, h, Z1]], 0x3aa8c9, 0.1);
 
+    // 家具：按房型摆，跟着房间一起移动
+    g.add(buildFurniture(room));
+
     // 房名标签
     const label = document.createElement('div');
     label.className = 'lbl room';
     label.textContent = room.name;
     this.labelHost.appendChild(label);
 
+    // 尺寸标注：只在选中房间时出现
+    const dim = document.createElement('div');
+    dim.className = 'lbl dim';
+    dim.textContent = `${(w).toFixed(1)} × ${(d).toFixed(1)} m`;
+    this.labelHost.appendChild(dim);
+
     this.roomShells.set(room.id, {
       group: g,
       label,
+      dim,
       floor,
       paras,
       planes: {
@@ -1265,6 +1315,7 @@ class RoomScene {
   selectRoom(room) {
     this.selRoom = room || null;
     this._selRoomId = room?.id || null;
+    if (!room) this._overlapRoom = null;
     this._paintRooms();
     if (room) this.hooks.onRoomSelect?.(room);
   }
@@ -1272,9 +1323,11 @@ class RoomScene {
   _paintRooms() {
     this.roomShells.forEach((shell, id) => {
       const on = this.layoutMode && this.selRoom && this.selRoom.id === id;
-      shell.floor?.material.color.set(on ? 0xd7f4ff : 0x9fd8ea);
-      (shell.paras || []).forEach((m) => m.material.color.set(on ? 0x49b6d4 : 0x2b6478));
+      const bad = this._overlapRoom && this._overlapRoom.id === id && this._overlaps(this._overlapRoom) > 0.02;
+      shell.floor?.material.color.set(bad ? 0xff9d7a : on ? 0xd7f4ff : 0x9fd8ea);
+      (shell.paras || []).forEach((m) => m.material.color.set(bad ? 0xe8734e : on ? 0x49b6d4 : 0x2b6478));
       shell.label?.classList.toggle('sel', !!on);
+      if (shell.dim) shell.dim.classList.toggle('on', !!on);
     });
   }
 
@@ -1306,9 +1359,9 @@ class RoomScene {
 
   // 拖动房间：整体平移，房间里的设备跟着走
   _moveRoom(room, x, z) {
-    const snap = (v) => Math.round(v / 0.1) * 0.1;
-    room.x = snap(x);
-    room.z = snap(z);
+    const spot = this._snapRoom(room, x, z);
+    room.x = spot.x;
+    room.z = spot.z;
     const shell = this.roomShells.get(room.id);
     if (shell) {
       shell.group.position.set(room.x, 0, room.z);
@@ -1320,6 +1373,49 @@ class RoomScene {
       dev.group.position.copy(dev.targetPos);
       dev.hit.position.copy(dev.targetPos);
     });
+    this._overlapRoom = room;
+    this._paintRooms();
+  }
+
+  // 网格 0.1 m + 与相邻房间的边/中心对齐（差 0.22 m 以内自动贴齐）
+  _snapRoom(room, x, z) {
+    const grid = (v) => Math.round(v / 0.1) * 0.1;
+    const snapAxis = (v, half, other, otherHalf) => {
+      const cands = [grid(v), other, other - otherHalf - half, other + otherHalf + half];
+      let best = cands[0];
+      let bestD = 0.23;
+      cands.forEach((c) => {
+        const d = Math.abs(c - v);
+        if (d < bestD) {
+          bestD = d;
+          best = c;
+        }
+      });
+      return Math.round(best * 100) / 100;
+    };
+    let nx = grid(x);
+    let nz = grid(z);
+    this.rooms.forEach((o) => {
+      if (o === room) return;
+      // 只在另一个方向确实挨着的时候才吸附，免得八竿子打不着的房间也把位置拉过去
+      const nearZ = Math.abs(nz - o.z) < (o.d + room.d) / 2 + 1.2;
+      const nearX = Math.abs(nx - o.x) < (o.w + room.w) / 2 + 1.2;
+      if (nearZ) nx = snapAxis(nx, room.w / 2, o.x, o.w / 2);
+      if (nearX) nz = snapAxis(nz, room.d / 2, o.z, o.d / 2);
+    });
+    return { x: nx, z: nz };
+  }
+
+  // 与其它房间重叠的程度（0 = 不重叠）
+  _overlaps(room) {
+    let worst = 0;
+    this.rooms.forEach((o) => {
+      if (o === room) return;
+      const ox = (room.w + o.w) / 2 - Math.abs(room.x - o.x);
+      const oz = (room.d + o.d) / 2 - Math.abs(room.z - o.z);
+      if (ox > 0.02 && oz > 0.02) worst = Math.max(worst, Math.min(ox, oz));
+    });
+    return worst;
   }
 
   _syncRoomPlanes(room, shell) {
@@ -1353,6 +1449,15 @@ class RoomScene {
       const y = (-this._tmp.y * 0.5 + 0.5) * this.height;
       shell.label.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px)`;
       shell.label.style.opacity = x > -80 && x < this.width + 80 ? '0.9' : '0';
+
+      if (shell.dim) {
+        this._tmp
+          .set(room.x, 0.02, room.z + room.d / 2 + 0.78)
+          .project(this.camera);
+        const dx = (this._tmp.x * 0.5 + 0.5) * this.width;
+        const dy = (-this._tmp.y * 0.5 + 0.5) * this.height;
+        shell.dim.style.transform = `translate(-50%,-50%) translate(${dx}px,${dy}px)`;
+      }
     });
 
     // 一屏只挂有限个设备名：选中/悬停的必显示，其余按重要度补，
@@ -1528,6 +1633,138 @@ class RoomScene {
   }
 }
 
+/* ---------------- 家具 ---------------- */
+// 家具只用低矮实体块表达：顶面比侧面亮一档，跟房间的板式语言一致，
+// 高度压在 1.2 m 以内，不抢设备的注意力
+// 家具用中性灰蓝（白模感），把高饱和的青留给房间结构与设备，
+// 一眼能分出「房子」和「家具」
+const F_BODY = 0x33454e;
+const F_TOP = 0x536f7b;
+const F_SOFT = 0x3d5158;
+const F_METAL = 0x5a7681;
+const F_EDGE = 0xa8c8d4;
+
+function furnBox(w, h, d, x, y, z, color, noEdge) {
+  const geo = new THREE.BoxGeometry(Math.max(w, 0.04), Math.max(h, 0.03), Math.max(d, 0.04));
+  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: color ?? F_BODY }));
+  m.position.set(x, y + h / 2, z);
+  // 细棱边让家具在大俯视角下也有实体轮廓，不至于糊成一块地板
+  if (!noEdge) {
+    m.add(
+      new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo),
+        new THREE.LineBasicMaterial({ color: F_EDGE, transparent: true, opacity: 0.32 })
+      )
+    );
+  }
+  return m;
+}
+
+// 带「台面」的家具：主体 + 一层 3 cm 亮顶
+function furnTop(w, h, d, x, y, z, body, top) {
+  const g = new THREE.Group();
+  g.add(furnBox(w, h - 0.03, d, 0, y, 0, body ?? F_BODY));
+  g.add(furnBox(w, 0.03, d, 0, y + h - 0.03, 0, top ?? F_TOP));
+  g.position.set(x, 0, z);
+  return g;
+}
+
+function furnLine(pts, color = 0x59b8d0, opacity = 0.4) {
+  const geo = new THREE.BufferGeometry().setFromPoints(
+    pts.map((p) => new THREE.Vector3(p[0], p[1], p[2]))
+  );
+  return new THREE.Line(
+    geo,
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity })
+  );
+}
+
+function buildFurniture(room) {
+  const group = new THREE.Group();
+  const { w, d } = room;
+  const X0 = -w / 2, X1 = w / 2, Z0 = -d / 2, Z1 = d / 2;
+  const type = String(room.type || '').toLowerCase();
+
+  if (type === 'living') {
+    // 沙发（靠左墙）+ 茶几 + 电视柜（后墙）
+    const sw = Math.min(2.0, w * 0.55);
+    const sx = X0 + 0.62;
+    const sz = Z0 + 0.95;
+    group.add(furnTop(sw, 0.38, 0.86, sx, 0, sz, F_SOFT, 0x455b64));
+    group.add(furnBox(sw, 0.42, 0.16, sx, 0.38, sz - 0.35, F_SOFT));
+    group.add(furnBox(0.16, 0.24, 0.86, sx - sw / 2 + 0.08, 0.38, sz, F_SOFT));
+    group.add(furnBox(0.16, 0.24, 0.86, sx + sw / 2 - 0.08, 0.38, sz, F_SOFT));
+    group.add(furnTop(Math.min(1.05, w * 0.3), 0.3, 0.55, -0.1, 0, sz + 1.05));
+    group.add(furnTop(Math.min(1.8, w * 0.5), 0.4, 0.34, 0.2, 0, Z1 - 0.24, F_METAL, 0x5f7f8b));
+    group.add(furnBox(Math.min(1.3, w * 0.36), 0.62, 0.05, 0.2, 0.5, Z1 - 0.11, 0x0e2a36));
+    // 沙发坐垫分缝
+    group.add(furnBox(0.02, 0.1, 0.72, sx - sw * 0.17, 0.34, sz, 0x27363c));
+    group.add(furnBox(0.02, 0.1, 0.72, sx + sw * 0.17, 0.34, sz, 0x27363c));
+    // 绿植：盆 + 冠
+    group.add(furnTop(0.3, 0.34, 0.3, X1 - 0.32, 0, Z1 - 0.34, 0x1b4a44, 0x2f7a68));
+    group.add(furnBox(0.34, 0.46, 0.34, X1 - 0.32, 0.34, Z1 - 0.34, 0x2c6b52));
+
+  } else if (type === 'master' || type === 'bedroom') {
+    // 双人床靠后墙 + 两个床头柜 + 衣柜靠左墙
+    const bw = Math.min(1.62, w * 0.5);
+    const bl = Math.min(2.0, d * 0.55);
+    const bx = (type === 'master' ? 0.35 : 0.2);
+    group.add(furnTop(bw, 0.44, bl, bx, 0, Z0 + bl / 2 + 0.22, 0x33454e, 0x51707c));
+    group.add(furnBox(bw, 0.62, 0.1, bx, 0.44, Z0 + 0.26, 0x2b3a42));
+    // 被子 + 两个枕头，让床一眼能认出来
+    group.add(furnBox(bw * 0.94, 0.1, bl * 0.62, bx, 0.44, Z0 + 0.22 + bl * 0.7, 0x7fa9b8));
+    group.add(furnBox(bw * 0.36, 0.12, 0.3, bx - bw * 0.22, 0.44, Z0 + 0.5, 0xb6d2dc));
+    group.add(furnBox(bw * 0.36, 0.12, 0.3, bx + bw * 0.22, 0.44, Z0 + 0.5, 0xb6d2dc));
+    group.add(furnTop(0.42, 0.4, 0.38, bx - bw / 2 - 0.32, 0, Z0 + 0.42, F_BODY));
+    group.add(furnTop(0.42, 0.4, 0.38, bx + bw / 2 + 0.32, 0, Z0 + 0.42, F_BODY));
+    group.add(furnTop(0.56, 1.25, Math.min(1.7, d * 0.5), X0 + 0.3, 0, Z1 - 0.95, 0x2b3a42, 0x41555e));
+
+  } else if (type === 'kitchen') {
+    // L 形操作台 + 吊柜
+    group.add(furnTop(w - 0.5, 0.85, 0.58, 0.05, 0, Z1 - 0.3, F_BODY, 0x5c7d89));
+    group.add(furnTop(0.58, 0.85, Math.max(0.8, d - 1.0), X0 + 0.3, 0, Z0 + (d - 1.0) / 2, F_BODY, 0x5c7d89));
+    group.add(furnBox(0.42, 0.3, 0.36, X0 + 0.3, 0.85, Z0 + 0.55, 0x0f2b36)); // 灶
+    group.add(furnBox(Math.min(1.6, w * 0.45), 0.62, 0.34, 0.3, 1.5, Z1 - 0.19, 0x384b54));
+
+  } else if (type === 'bath' || type === 'bathroom') {
+    // 马桶 + 洗手台 + 淋浴区
+    group.add(furnTop(0.4, 0.4, 0.62, X1 - 0.34, 0, Z0 + 0.55, 0x33454e, 0x51707c));
+    group.add(furnBox(0.4, 0.34, 0.16, X1 - 0.34, 0.4, Z0 + 0.3, 0x33454e));
+    group.add(furnTop(0.92, 0.8, 0.46, X0 + 0.5, 0, Z0 + 0.3, F_BODY, 0x5c7d89));
+    group.add(furnBox(0.9, 0.03, 1.25, X1 - 0.5, 0.02, Z1 - 0.7, 0x0f2b36));
+    group.add(furnLine([[X1 - 1.0, 0, Z1 - 0.08], [X1 - 1.0, 1.1, Z1 - 0.08]], 0x6fe6ff, 0.3));
+    group.add(furnLine([[X1 - 0.06, 0, Z1 - 0.08], [X1 - 1.0, 0, Z1 - 0.08]], 0x6fe6ff, 0.18));
+
+  } else if (type === 'dining') {
+    // 餐桌 + 四把椅子
+    group.add(furnTop(1.3, 0.74, 0.85, 0, 0, 0.1, F_BODY, 0x5c7d89));
+    [[-0.42, 0], [0.42, 0], [0, -0.68], [0, 0.88]].forEach(([cx, cz]) => {
+      group.add(furnTop(0.4, 0.44, 0.4, cx, 0, cz + 0.1, 0x33454e, 0x455b64));
+      const back = cz > 0 ? 0.18 : -0.18;
+      group.add(furnBox(0.4, 0.36, 0.06, cx, 0.44, cz + 0.1 + back, 0x33454e));
+    });
+
+  } else if (type === 'study') {
+    // 书桌 + 椅子 + 书架
+    group.add(furnTop(Math.min(1.4, w * 0.6), 0.74, 0.6, 0, 0, Z1 - 0.4, F_BODY, 0x5c7d89));
+    group.add(furnTop(0.42, 0.46, 0.42, 0, 0, Z1 - 1.0, 0x33454e, 0x455b64));
+    group.add(furnTop(0.36, 1.35, 1.1, X0 + 0.28, 0, Z0 + 0.9, 0x2b3a42, 0x41555e));
+
+  } else if (type === 'balcony') {
+    // 洗衣机 + 晾衣线
+    group.add(furnTop(0.62, 0.85, 0.62, X0 + 0.45, 0, Z0 + 0.45, F_BODY, 0x5c7d89));
+    group.add(furnLine([[X0 + 0.2, 1.5, Z1 - 0.2], [X1 - 0.2, 1.5, Z1 - 0.2]], 0x6fe6ff, 0.35));
+    group.add(furnLine([[X0 + 0.2, 1.5, Z1 - 0.2], [X0 + 0.2, 0, Z1 - 0.2]], 0x6fe6ff, 0.16));
+    group.add(furnLine([[X1 - 0.2, 1.5, Z1 - 0.2], [X1 - 0.2, 0, Z1 - 0.2]], 0x6fe6ff, 0.16));
+
+  } else {
+    // 其他：一条矮柜，保证空房间不至于完全空着
+    group.add(furnTop(Math.min(1.1, w * 0.45), 0.86, 0.34, 0, 0, Z1 - 0.26, F_BODY, 0x5c7d89));
+  }
+
+  return group;
+}
+
 /* ---------------- 视图（卡片与面板共用） ---------------- */
 class RoomView {
   constructor(root, config) {
@@ -1551,8 +1788,8 @@ class RoomView {
           <div class="chips"></div>
         </div>
         <div class="tools">
-          <div class="btn layoutBtn">布局</div>
-          <div class="btn drawerBtn">设备库</div>
+          <div class="seg"><i class="segv on">查看</i><i class="segd">设计</i></div>
+          <div class="btn drawerBtn">设备</div>
           <div class="btn menuBtn">户型</div>
         </div>
         <div class="menu">
@@ -1562,40 +1799,26 @@ class RoomView {
           <div class="h">层数</div>
           <div class="row lvls"></div>
         </div>
-        <div class="drawer">
-          <div class="dh"><span>设备库</span><b class="dcount">0</b></div>
-          <div class="dsearch"><input type="search" placeholder="搜索设备名…"></div>
-          <div class="dlist"></div>
+        <div class="side">
+          <div class="stabs">
+            <i class="st on" data-tab="rooms">房间</i>
+            <i class="st" data-tab="dev">设备</i>
+            <b class="cnt"></b>
+            <b class="sclose">×</b>
+          </div>
+          <div class="spane rooms on">
+            <div class="rlist"></div>
+            <div class="radd">＋ 新房间</div>
+          </div>
+          <div class="spane dev">
+            <div class="dsearch"><input type="search" placeholder="搜索设备名…"></div>
+            <div class="dlist"></div>
+          </div>
         </div>
         <div class="status"><i></i><span>正在读取空间…</span></div>
         <div class="hint">拖动空白处旋转 · 拖动设备改位置 · 从设备库拖进房间</div>
         <div class="empty" style="display:none">这一层还没有设备</div>
         <div class="dropmask">松手放到这里的房间</div>
-        <div class="insp">
-          <div class="ih"><span class="ititle">房间</span><div class="x">×</div></div>
-          <label>名称<input class="i-name" type="text" maxlength="12"></label>
-          <label>类型
-            <select class="i-type">
-              <option value="living">客厅</option>
-              <option value="bedroom">卧室</option>
-              <option value="kitchen">厨房</option>
-              <option value="bathroom">卫生间</option>
-              <option value="dining">餐厅</option>
-              <option value="study">书房</option>
-              <option value="balcony">阳台</option>
-              <option value="hallway">过道</option>
-            </select>
-          </label>
-          <div class="irow">
-            <label>宽 m<input class="i-w" type="number" step="0.1" min="1.5" max="20"></label>
-            <label>深 m<input class="i-d" type="number" step="0.1" min="1.5" max="20"></label>
-            <label>高 m<input class="i-h" type="number" step="0.1" min="2" max="6"></label>
-          </div>
-          <div class="irow">
-            <div class="ibtn addroom">＋ 加房间</div>
-            <div class="ibtn del">删房间</div>
-          </div>
-        </div>
       </div>`;
 
     this.el = {
@@ -1605,26 +1828,23 @@ class RoomView {
       meta: root.querySelector('.meta'),
       floors: root.querySelector('.floors'),
       chips: root.querySelector('.chips'),
-      layoutBtn: root.querySelector('.layoutBtn'),
+      segv: root.querySelector('.segv'),
+      segd: root.querySelector('.segd'),
       net: root.querySelector('.net'),
-      insp: root.querySelector('.insp'),
-      inspName: root.querySelector('.i-name'),
-      inspType: root.querySelector('.i-type'),
-      inspW: root.querySelector('.i-w'),
-      inspD: root.querySelector('.i-d'),
-      inspH: root.querySelector('.i-h'),
-      inspClose: root.querySelector('.insp .x'),
-      inspAdd: root.querySelector('.insp .addroom'),
-      inspDel: root.querySelector('.insp .del'),
-      inspTitle: root.querySelector('.insp .ititle'),
+      side: root.querySelector('.side'),
+      stabs: root.querySelectorAll('.stabs .st'),
+      sclose: root.querySelector('.sclose'),
+      pRooms: root.querySelector('.spane.rooms'),
+      pDev: root.querySelector('.spane.dev'),
+      rlist: root.querySelector('.rlist'),
+      radd: root.querySelector('.radd'),
+      cnt: root.querySelector('.cnt'),
       drawerBtn: root.querySelector('.drawerBtn'),
       menuBtn: root.querySelector('.menuBtn'),
       menu: root.querySelector('.menu'),
       tmpl: root.querySelector('.tmpl'),
       lvls: root.querySelector('.lvls'),
-      drawer: root.querySelector('.drawer'),
       dlist: root.querySelector('.dlist'),
-      dcount: root.querySelector('.dcount'),
       search: root.querySelector('.dsearch input'),
       status: root.querySelector('.status'),
       statusText: root.querySelector('.status span'),
@@ -1638,8 +1858,8 @@ class RoomView {
       onSelect: (dev) => this._status(`${dev.name} · 拖动可改位置`, 'cool'),
       onDrag: (dev, p) => this._status(`${dev.name} · ${this._where(dev, p)}`, 'cool'),
       onDrop: (dev, p) => this._saveOne(dev, p),
-      onRoomSelect: (room) => this._showInsp(room),
-      onRoomDrag: () => {},
+      onRoomSelect: (room) => this._selectRoom(room),
+      onRoomDrag: (room) => this._status(`${room.name} · ${room.w.toFixed(1)}×${room.d.toFixed(1)} m · 松手保存`, 'cool'),
       onRoomMove: (room) => this._roomSave(room, { x: room.x, z: room.z }),
       onBlank: (ev) => {
         if (!this._pendingEntity) return;
@@ -1698,45 +1918,18 @@ class RoomView {
   }
 
   _bindUi() {
-    this.el.drawerBtn.addEventListener('click', () => {
-      const on = this.el.drawer.classList.toggle('on');
-      this.el.drawerBtn.classList.toggle('active', on);
-    });
     this.el.menuBtn.addEventListener('click', () => {
       this.el.menu.classList.toggle('on');
     });
 
-    this.el.layoutBtn.addEventListener('click', () => this._toggleLayout());
-
-    // 房间属性面板
-    this.el.inspClose.addEventListener('click', () => {
-      this.scene.selectRoom(null);
-      this.el.insp.classList.remove('on');
-    });
-    this.el.inspName.addEventListener('change', () => {
-      const room = this.scene.selRoom;
-      if (room && this.el.inspName.value.trim()) {
-        this._roomSave(room, { name: this.el.inspName.value.trim() });
-      }
-    });
-    this.el.inspType.addEventListener('change', () => {
-      const room = this.scene.selRoom;
-      if (room) this._roomSave(room, { room_type: this.el.inspType.value });
-    });
-    const sizeSave = () => {
-      const room = this.scene.selRoom;
-      if (!room) return;
-      this._roomSave(room, {
-        w: Number(this.el.inspW.value) || room.w,
-        d: Number(this.el.inspD.value) || room.d,
-        h: Number(this.el.inspH.value) || room.h,
-      });
-    };
-    this.el.inspW.addEventListener('change', sizeSave);
-    this.el.inspD.addEventListener('change', sizeSave);
-    this.el.inspH.addEventListener('change', sizeSave);
-    this.el.inspAdd.addEventListener('click', () => this._roomAdd());
-    this.el.inspDel.addEventListener('click', () => this._roomDelete());
+    this.el.segv.addEventListener('click', () => this._setMode('view'));
+    this.el.segd.addEventListener('click', () => this._setMode('design'));
+    this.el.drawerBtn.addEventListener('click', () => this._openSide('dev'));
+    this.el.sclose.addEventListener('click', () => this._openSide(null));
+    this.el.stabs.forEach((st) =>
+      st.addEventListener('click', () => this._openSide(st.dataset.tab))
+    );
+    this.el.radd.addEventListener('click', () => this._roomAdd());
     this.el.search.addEventListener('input', () => {
       this._filter = this.el.search.value.trim().toLowerCase();
       this._renderDrawer();
@@ -1759,41 +1952,152 @@ class RoomView {
     });
   }
 
-  /* ---- 布局模式 ---- */
-  _toggleLayout() {
-    this._layout = !this._layout;
-    this.el.layoutBtn.classList.toggle('active', this._layout);
+  /* ---- 查看 / 设计 两种模式 ---- */
+  _setMode(mode) {
+    const design = mode === 'design';
+    this._layout = design;
+    this.el.segv.classList.toggle('on', !design);
+    this.el.segd.classList.toggle('on', design);
     this.el.menu.classList.remove('on');
-    this.scene.setLayoutMode(this._layout);
-    if (!this._layout) {
-      this.el.insp.classList.remove('on');
-      this._status('已退出布局模式', '');
-    } else {
-      this.el.insp.classList.add('on');
-      this._showInsp(this.scene.selRoom || (this._floor?.rooms || [])[0] || null);
-      this._status('布局模式 · 拖房间摆位，点房间改名字和尺寸', 'cool');
-    }
+    this.scene.setLayoutMode(design);
+    if (design) this._openSide('rooms');
+    else if (this.el.pRooms.classList.contains('on')) this._openSide(null);
     this._syncHint();
+    this._renderRoomList();
+    this._status(
+      design
+        ? '设计模式 · 按住房间拖动摆位，左侧列表可改名改尺寸'
+        : '查看模式 · 点设备控制，拖空白处转视角',
+      design ? 'cool' : ''
+    );
+  }
+
+  _openSide(tab) {
+    this.el.wrap.classList.toggle('sided', !!tab);
+    if (!tab) {
+      this.el.side.classList.remove('on');
+      this.el.drawerBtn.classList.remove('active');
+      return;
+    }
+    this.el.side.classList.add('on');
+    Array.from(this.el.stabs).forEach((st) =>
+      st.classList.toggle('on', st.dataset.tab === tab)
+    );
+    this.el.pRooms.classList.toggle('on', tab === 'rooms');
+    this.el.pDev.classList.toggle('on', tab === 'dev');
+    if (tab === 'rooms') this._renderRoomList();
+    else {
+      this.el.drawerBtn.classList.add('active');
+      this._renderDrawer();
+    }
+    if (tab === 'rooms') this.el.drawerBtn.classList.remove('active');
   }
 
   _syncHint() {
     this.el.hint.textContent = this._layout
-      ? '拖动房间改位置 · 点房间调尺寸 · 设备库可拖入'
-      : '拖动空白处旋转 · 拖动设备改位置 · 从设备库拖进房间';
+      ? '按住房间拖动摆位 · 边缘会自动贴合 · 重叠会变红'
+      : '拖动空白处旋转 · 拖动设备改位置 · 设备里可拖入设备';
     this.el.hint.classList.add('on');
   }
 
-  _showInsp(room) {
-    this.el.insp.classList.toggle('on', !!room && !!this._layout);
-    if (!room) return;
-    this.el.inspTitle.textContent = room.name;
-    this.el.inspName.value = room.name;
-    this.el.inspType.value = room.type || 'bedroom';
-    this.el.inspW.value = Number(room.w).toFixed(1);
-    this.el.inspD.value = Number(room.d).toFixed(1);
-    this.el.inspH.value = Number(room.h).toFixed(1);
-    this.el.inspDel.classList.remove('armed');
-    this.el.inspDel.textContent = '删房间';
+  _selectRoom(room) {
+    this._renderRoomList();
+    if (room) this._status(`${room.name} · ${room.w.toFixed(1)} × ${room.d.toFixed(1)} m`, 'cool');
+  }
+
+  // 房间列表：一行一个房间，选中的那行原地展开编辑器
+  _renderRoomList() {
+    const list = this.el.rlist;
+    if (!list) return;
+    const rooms = this._floor?.rooms || [];
+    const selId = this.scene?.selRoom?.id;
+    this.el.cnt.textContent = `${rooms.length} 间`;
+    list.innerHTML = '';
+    if (!rooms.length) {
+      const empty = document.createElement('div');
+      empty.className = 'dempty';
+      empty.textContent = '这一层还没有房间';
+      list.appendChild(empty);
+      return;
+    }
+
+    rooms.forEach((room) => {
+      const item = document.createElement('div');
+      item.className = 'ritem' + (room.id === selId ? ' sel' : '');
+      item.innerHTML = `
+        <div class="rhit">
+          <span class="rn"></span>
+          <span class="rs">${Number(room.w).toFixed(1)}×${Number(room.d).toFixed(1)}</span>
+          <span class="rc">${room.count ?? 0}</span>
+        </div>
+        <div class="redit">
+          <label>名称<input class="f-n" type="text" maxlength="12"></label>
+          <label>类型
+            <select class="f-t">
+              <option value="living">客厅</option>
+              <option value="master">主卧</option>
+              <option value="bedroom">卧室</option>
+              <option value="kitchen">厨房</option>
+              <option value="bath">卫生间</option>
+              <option value="dining">餐厅</option>
+              <option value="study">书房</option>
+              <option value="balcony">阳台</option>
+              <option value="hallway">过道</option>
+            </select>
+          </label>
+          <div class="fr">
+            <label>宽<input class="f-w" type="number" step="0.1" min="1.5" max="20"></label>
+            <label>深<input class="f-d" type="number" step="0.1" min="1.5" max="20"></label>
+            <label>高<input class="f-h" type="number" step="0.1" min="2" max="6"></label>
+          </div>
+          <div class="rdel">删除房间 · 设备退回设备库</div>
+        </div>`;
+
+      item.querySelector('.rn').textContent = room.name;
+      item.querySelector('.rhit').addEventListener('click', () => {
+        if (this.scene.selRoom?.id === room.id) this.scene.selectRoom(null);
+        else this.scene.selectRoom(room);
+      });
+
+      const name = item.querySelector('.f-n');
+      const type = item.querySelector('.f-t');
+      const fw = item.querySelector('.f-w');
+      const fd = item.querySelector('.f-d');
+      const fh = item.querySelector('.f-h');
+      name.value = room.name;
+      type.value = room.type || 'bedroom';
+      fw.value = Number(room.w).toFixed(1);
+      fd.value = Number(room.d).toFixed(1);
+      fh.value = Number(room.h).toFixed(1);
+
+      const save = (patch) => this._roomSave(room, patch);
+      name.addEventListener('change', () => {
+        const v = name.value.trim();
+        if (v && v !== room.name) save({ name: v });
+        else name.value = room.name;
+      });
+      type.addEventListener('change', () => save({ room_type: type.value }));
+      const sizeSave = () =>
+        save({
+          w: Number(fw.value) || room.w,
+          d: Number(fd.value) || room.d,
+          h: Number(fh.value) || room.h,
+        });
+      fw.addEventListener('change', sizeSave);
+      fd.addEventListener('change', sizeSave);
+      fh.addEventListener('change', sizeSave);
+
+      const del = item.querySelector('.rdel');
+      if (this._delArmed && this.scene.selRoom?.id === room.id) {
+        del.classList.add('armed');
+        del.textContent = '再点一次确认删除';
+      }
+      del.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this._roomDelete(room);
+      });
+      list.appendChild(item);
+    });
   }
 
   async _roomSave(room, patch) {
@@ -1814,10 +2118,8 @@ class RoomView {
       const res = await this.hass.callWS(body);
       this._apply(res);
       const back = (this.scene.rooms || []).find((r) => r.id === room.id);
-      if (back) {
-        this.scene.selRoom = back;
-        this._showInsp(back);
-      }
+      if (back) this.scene.selectRoom(back);
+      this._renderRoomList();
       this._status(patch.x !== undefined ? '房间位置已保存' : '房间已更新', 'cool');
     } catch (err) {
       this._status('保存失败：' + (err?.message || err), '');
@@ -1840,43 +2142,40 @@ class RoomView {
       const before = new Set((this._floor?.rooms || []).map((r) => r.id));
       this._apply(res);
       const fresh = (this.scene.rooms || []).find((r) => !before.has(r.id));
-      if (fresh) {
-        this.scene.selectRoom(fresh);
-        this._showInsp(this.scene.selRoom);
-      }
-      this._status('已加一个房间 · 拖到想要的位置', 'cool');
+      if (fresh) this.scene.selectRoom(fresh);
+      this._status('新房间已加在最右侧 · 按住可拖到想要的位置', 'cool');
     } catch (err) {
       this._status('加房间失败：' + (err?.message || err), '');
     }
   }
 
-  async _roomDelete() {
-    const room = this.scene.selRoom;
+  async _roomDelete(room) {
     if (!this.hass || !room) return;
     if ((this._floor?.rooms || []).length <= 1) {
       this._status('至少要留一个房间', '');
       return;
     }
-    // 两段确认，避免手滑点掉房间
     if (!this._delArmed) {
       this._delArmed = true;
-      this.el.inspDel.textContent = '再点一次删除';
-      this.el.inspDel.classList.add('armed');
-      this._status(`删除「${room.name}」会把里面的设备退回设备库`, 'warm');
-      setTimeout(() => {
+      this._renderRoomList();
+      this._status(
+        `再点一次删除「${room.name}」· 里面的设备会退回设备库`,
+        'warm'
+      );
+      clearTimeout(this._delTimer);
+      this._delTimer = setTimeout(() => {
         this._delArmed = false;
-        this.el.inspDel.textContent = '删房间';
-        this.el.inspDel.classList.remove('armed');
-      }, 4000);
+        this._renderRoomList();
+      }, 5000);
       return;
     }
     this._delArmed = false;
+    clearTimeout(this._delTimer);
     try {
       const res = await this.hass.callWS({ type: WS_ROOM, action: 'remove', room_id: room.id });
       this._apply(res);
       this.scene.selectRoom(null);
-      this.el.insp.classList.remove('on');
-      this._status(`已删除「${room.name}」`, '');
+      this._status(`已删除「${room.name}」· 设备已退回设备库`, '');
     } catch (err) {
       this._status('删除失败：' + (err?.message || err), '');
     }
@@ -1938,7 +2237,8 @@ class RoomView {
 
     this._renderFloors();
     this._renderChips(sorted, shown, hidden);
-    this._renderDrawer();
+    this._renderRoomList();
+    if (this.el.pDev.classList.contains('on')) this._renderDrawer();
 
     // 网关不在时明确告诉用户：现在看到的是设计稿，不是真实状态
     const states = inFloor
@@ -1953,8 +2253,11 @@ class RoomView {
 
     this.el.empty.style.display = shown.length ? 'none' : 'grid';
     if (!this._layout) {
+      const rooms = this._floor?.rooms || [];
       this._status(
-        shown.length ? '拖动旋转 · 拖动设备改位置 · 设备库可拖入' : '从左侧设备库拖一台设备进来',
+        shown.length
+          ? `${rooms.length} 间房 · ${shown.length}/${this._devices.length} 台设备已摆进房间`
+          : '这一层还没有设备 · 右侧「设备」里拖一台进来',
         ''
       );
     }
@@ -2018,7 +2321,7 @@ class RoomView {
       return ar - br || String(a.name).localeCompare(String(b.name), 'zh');
     });
 
-    this.el.dcount.textContent = String(pool.length);
+    this.el.cnt.textContent = `${pool.length} 台`;
     list.innerHTML = '';
     if (!pool.length) {
       const empty = document.createElement('div');
