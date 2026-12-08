@@ -507,9 +507,13 @@ class RoomScene {
 
     const padTop = Math.min(104, H * 0.24);
     const padBottom = Math.min(62, H * 0.15);
+    // 平面图左侧要给面板让位，否则房间被压在面板底下
+    const padLeft = this.viewMode === 'plan' ? Math.min(this.insetLeft || 0, W * 0.42) : 0;
+    const regionLeft = -1 + (2 * padLeft) / W;
+    const regionRight = 0.90;
     const regionTop = 1 - (2 * padTop) / H;
     const regionBottom = -1 + (2 * padBottom) / H;
-    const regionW = 0.86 * 2;
+    const regionW = regionRight - regionLeft;
     const regionH = regionTop - regionBottom;
 
     const apply = () => {
@@ -544,7 +548,7 @@ class RoomScene {
         x0b = Math.min(x0b, v.x); x1b = Math.max(x1b, v.x);
         y0b = Math.min(y0b, v.y); y1b = Math.max(y1b, v.y);
       });
-      const shiftX = ((x0b + x1b) / 2) * (viewW / 2);
+      const shiftX = ((x0b + x1b) / 2 - (regionLeft + regionRight) / 2) * (viewW / 2);
       const shiftY = ((y0b + y1b) / 2 - (regionTop + regionBottom) / 2) * (viewH / 2);
 
       const e = cam.matrixWorld.elements;
@@ -566,13 +570,17 @@ class RoomScene {
       h: Number(r.h) || 2.8,
       x: Number(r.x) || 0,
       z: Number(r.z) || 0,
+      furn: r.furn || {},
     }));
-    const key = JSON.stringify(rooms.map((r) => [r.id, r.w, r.d, r.h, r.x, r.z, r.name]));
+    const key = JSON.stringify(
+      rooms.map((r) => [r.id, r.w, r.d, r.h, r.x, r.z, r.name, r.type, r.furn])
+    );
     if (key === this._floorKey) return;
     this._floorKey = key;
     this.rooms = rooms;
     if (this._selRoomId) this.selRoom = rooms.find((r) => r.id === this._selRoomId) || null;
     this._buildShell();
+    this._applyViewVisuals();
     this._fitCamera();
     this._paintRooms();
   }
@@ -584,7 +592,10 @@ class RoomScene {
         o.geometry?.dispose?.();
         if (o.material) {
           const mats = Array.isArray(o.material) ? o.material : [o.material];
-          mats.forEach((m) => m.map?.dispose?.(), m.dispose?.());
+          mats.forEach((m) => {
+            m.map?.dispose?.();
+            m.dispose?.();
+          });
         }
       });
       child.geometry?.dispose?.();
@@ -648,27 +659,41 @@ class RoomScene {
     addPara(d, X1, 0, Math.PI / 2);
 
     // 墙面不糊整面玻璃：只留四根角柱 + 顶面轮廓，房间高度读得出来又不挡视线
-    const line = (pts, color, opacity) => {
+    const topLines = [];
+    const line = (pts, color, opacity, isTop) => {
       const geo = new THREE.BufferGeometry().setFromPoints(
         pts.map((p) => new THREE.Vector3(p[0], p[1], p[2]))
       );
-      g.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity })));
+      const obj = new THREE.Line(
+        geo,
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity })
+      );
+      g.add(obj);
+      if (isTop) topLines.push(obj);
     };
-    line([[X0, paraH, Z0], [X0, h, Z0]], 0x5fd8f5, 0.26);
-    line([[X1, paraH, Z0], [X1, h, Z0]], 0x5fd8f5, 0.26);
-    line([[X0, paraH, Z1], [X0, h, Z1]], 0x5fd8f5, 0.12);
-    line([[X1, paraH, Z1], [X1, h, Z1]], 0x5fd8f5, 0.12);
+    line([[X0, paraH, Z0], [X0, h, Z0]], 0x5fd8f5, 0.26, true);
+    line([[X1, paraH, Z0], [X1, h, Z0]], 0x5fd8f5, 0.26, true);
+    line([[X0, paraH, Z1], [X0, h, Z1]], 0x5fd8f5, 0.12, true);
+    line([[X1, paraH, Z1], [X1, h, Z1]], 0x5fd8f5, 0.12, true);
     line([[X0, 0.004, Z0], [X1, 0.004, Z0]], 0x6fe6ff, 0.85);
     line([[X0, 0.004, Z1], [X1, 0.004, Z1]], 0x6fe6ff, 0.5);
     line([[X0, 0.004, Z0], [X0, 0.004, Z1]], 0x6fe6ff, 0.5);
     line([[X1, 0.004, Z0], [X1, 0.004, Z1]], 0x6fe6ff, 0.5);
-    line([[X0, h, Z0], [X1, h, Z0]], 0x3aa8c9, 0.3);
-    line([[X0, h, Z0], [X0, h, Z1]], 0x3aa8c9, 0.22);
-    line([[X1, h, Z0], [X1, h, Z1]], 0x3aa8c9, 0.16);
-    line([[X0, h, Z1], [X1, h, Z1]], 0x3aa8c9, 0.1);
+    line([[X0, h, Z0], [X1, h, Z0]], 0x3aa8c9, 0.3, true);
+    line([[X0, h, Z0], [X0, h, Z1]], 0x3aa8c9, 0.22, true);
+    line([[X1, h, Z0], [X1, h, Z1]], 0x3aa8c9, 0.16, true);
+    line([[X0, h, Z1], [X1, h, Z1]], 0x3aa8c9, 0.1, true);
 
-    // 家具：按房型摆，跟着房间一起移动
-    g.add(buildFurniture(room));
+    // 家具：按房型摆，跟着房间一起移动；每件家具自己也是一个可拖的组
+    const furn = buildFurniture(room);
+    furn.children.forEach((piece) => {
+      piece.userData.roomId = room.id;
+      piece.traverse((o) => {
+        o.userData.piece = piece;
+        o.userData.roomId = room.id;
+      });
+    });
+    g.add(furn);
 
     // 房名标签
     const label = document.createElement('div');
@@ -688,6 +713,8 @@ class RoomScene {
       dim,
       floor,
       paras,
+      tops: topLines,
+      furn,
       planes: {
         // 平面都按世界坐标存，射线交点直接可用
         floor: new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.0),
@@ -735,6 +762,7 @@ class RoomScene {
       if (!next.includes(d)) this._removeDevice(d);
     });
     this.devices = next;
+    this._applyViewVisuals();
   }
 
   _createDevice(item, room) {
@@ -809,6 +837,7 @@ class RoomScene {
       pool.position.y = -dev.targetPos.y + 0.018;
       g.add(pool);
       dev.pool = pool;
+      dev.poolY = pool.position.y;
 
       const halo = new THREE.Sprite(
         new THREE.SpriteMaterial({
@@ -858,6 +887,7 @@ class RoomScene {
       pool.position.y = -dev.targetPos.y + 0.02;
       g.add(pool);
       dev.pool = pool;
+      dev.poolY = pool.position.y;
 
     } else if (dev.domain === 'climate') {
       const body = new THREE.Mesh(
@@ -1073,6 +1103,7 @@ class RoomScene {
     let orbit = null;
     let drag = null;
     let roomDrag = null;
+    let furnDrag = null;
     let moved = false;
     let swallowClick = false;
 
@@ -1084,6 +1115,21 @@ class RoomScene {
 
     el.addEventListener('pointermove', (ev) => {
       setPointer(ev);
+
+      if (furnDrag) {
+        const dist = Math.hypot(ev.clientX - furnDrag.x, ev.clientY - furnDrag.y);
+        if (!moved && dist < 3) return;
+        moved = true;
+        swallowClick = true;
+        el.style.cursor = 'grabbing';
+        this.ray.setFromCamera(this.pointer, this.camera);
+        const hit = new THREE.Vector3();
+        if (this.ray.ray.intersectPlane(furnDrag.plane, hit)) {
+          const spot = this._moveFurn(furnDrag.piece, hit.x - furnDrag.room.x, hit.z - furnDrag.room.z);
+          if (spot) this.hooks.onFurnDrag?.(spot.room, furnDrag.piece.userData.fkey, spot.x, spot.z);
+        }
+        return;
+      }
 
       if (roomDrag) {
         const dist = Math.hypot(ev.clientX - roomDrag.x, ev.clientY - roomDrag.y);
@@ -1123,6 +1169,16 @@ class RoomScene {
         moved = true;
         swallowClick = true;
         el.style.cursor = 'grabbing';
+        if (orbit.pan) {
+          // 平面视图：拖空白 = 平移图纸，不转角度
+          const m = this.camera.matrixWorld.elements;
+          const right = new THREE.Vector3(m[0], m[1], m[2]);
+          const upv = new THREE.Vector3(m[4], m[5], m[6]);
+          const k = (this.camera.top - this.camera.bottom) / Math.max(this.height, 1);
+          this.camera.position.addScaledVector(right, -dx * k).addScaledVector(upv, dy * k);
+          this.camera.updateMatrixWorld();
+          return;
+        }
         this.targetYaw = orbit.yaw + dx * 0.0085;
         this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0068, 0.1, 0.95);
         return;
@@ -1131,7 +1187,13 @@ class RoomScene {
       const dev = this._pick(ev);
       this.hover = dev;
       if (this.layoutMode) {
-        el.style.cursor = this._pickRoom(ev.clientX, ev.clientY) ? 'move' : 'default';
+        el.style.cursor = dev
+          ? 'pointer'
+          : this._pickFurn(ev.clientX, ev.clientY)
+            ? 'move'
+            : this._pickRoom(ev.clientX, ev.clientY)
+              ? 'move'
+              : 'default';
         return;
       }
       el.style.cursor = dev ? 'pointer' : 'default';
@@ -1142,8 +1204,31 @@ class RoomScene {
       setPointer(ev);
       moved = false;
 
-      // 布局模式：先看是不是要搬房间
+      // 平面视图才可以摆东西：设备 → 家具 → 房间，都没打到就平移图纸
       if (this.layoutMode) {
+        const dev0 = this._pick(ev);
+        if (dev0) {
+          this.select(dev0);
+          drag = { dev: dev0, x: ev.clientX, y: ev.clientY };
+          el.setPointerCapture?.(ev.pointerId);
+          return;
+        }
+        const piece = this._pickFurn(ev.clientX, ev.clientY);
+        if (piece) {
+          const room = this.roomById(piece.userData.roomId);
+          this.selectRoom(room);
+          furnDrag = {
+            piece,
+            room,
+            x: ev.clientX,
+            y: ev.clientY,
+            plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),
+          };
+          drag = null;
+          orbit = null;
+          el.setPointerCapture?.(ev.pointerId);
+          return;
+        }
         const r = this._pickRoom(ev.clientX, ev.clientY);
         if (r) {
           this.selectRoom(r.room);
@@ -1162,22 +1247,39 @@ class RoomScene {
           return;
         }
         this.selectRoom(null);
+        drag = null;
+        orbit = { x: ev.clientX, y: ev.clientY, pan: true };
+        el.setPointerCapture?.(ev.pointerId);
+        return;
       }
 
+      // 3D 视图只负责看状态：点设备就控制，拖动只转视角，不摆位置
       const dev = this._pick(ev);
-      if (dev && (this.assignMode || dev.draggable !== false)) {
-        this.select(dev);
-        drag = { dev, x: ev.clientX, y: ev.clientY };
-      } else {
-        drag = null;
-        orbit = { x: ev.clientX, y: ev.clientY, yaw: this.targetYaw, pitch: this.targetPitch };
-      }
+      drag = null;
+      orbit = { x: ev.clientX, y: ev.clientY, yaw: this.targetYaw, pitch: this.targetPitch };
+      if (dev) this.select(dev);
       el.setPointerCapture?.(ev.pointerId);
     });
 
     el.addEventListener('pointerup', (ev) => {
       el.style.cursor = this.layoutMode ? 'move' : '';
       el.releasePointerCapture?.(ev.pointerId);
+      if (furnDrag) {
+        if (moved) {
+          const p = furnDrag.piece;
+          this.hooks.onFurnMove?.(
+            furnDrag.room,
+            p.userData.fkey,
+            p.position.x,
+            p.position.z
+          );
+        }
+        furnDrag = null;
+        drag = null;
+        orbit = null;
+        setTimeout(() => { swallowClick = false; }, 0);
+        return;
+      }
       if (roomDrag) {
         if (moved) {
           this._fitCamera();
@@ -1201,6 +1303,7 @@ class RoomScene {
       drag = null;
       orbit = null;
       roomDrag = null;
+      furnDrag = null;
       el.style.cursor = this.layoutMode ? 'move' : '';
     });
 
@@ -1235,6 +1338,18 @@ class RoomScene {
     const plane = shell.planes[dev.surface] || shell.planes.wall;
     this.ray.setFromCamera(pointer2 || this.pointer, this.camera);
     const hit = new THREE.Vector3();
+
+    // 平面视图：设备在当前高度所在的水平面里挪，高度保持不变
+    if (this.layoutMode) {
+      const y = THREE.MathUtils.clamp(dev.targetPos.y, 0, room.h);
+      if (!this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), hit)) {
+        return null;
+      }
+      const lx = THREE.MathUtils.clamp(hit.x - room.x, -room.w / 2 + 0.18, room.w / 2 - 0.18);
+      const lz = THREE.MathUtils.clamp(hit.z - room.z, -room.d / 2 + 0.18, room.d / 2 - 0.18);
+      return new THREE.Vector3(room.x + lx, y, room.z + lz);
+    }
+
     if (!this.ray.ray.intersectPlane(plane, hit)) return null;
 
     const lx = THREE.MathUtils.clamp(hit.x - room.x, -room.w / 2 + 0.18, room.w / 2 - 0.18);
@@ -1299,6 +1414,64 @@ class RoomScene {
     this.hooks.onSelect?.(dev);
   }
 
+  /* ---- 视图维度：3D 看状态 / 平面做布局 ---- */
+  setViewMode(mode) {
+    const plan = mode === 'plan';
+    this.viewMode = plan ? 'plan' : '3d';
+    this.layoutMode = plan; // 布局能力只给平面视图
+    if (plan) {
+      this.viewYaw = this.targetYaw = 0;
+      this.viewPitch = this.targetPitch = 1.45; // 几乎正俯视：读起来是平面图，又不会让 lookAt 退化
+      this.selected = null;
+      this.hover = null;
+      this.devices.forEach((d) => d.label.classList.remove('sel', 'on'));
+    } else {
+      this.viewYaw = this.targetYaw = Math.PI / 4;
+      this.viewPitch = this.targetPitch = 0.6;
+      this.selectRoom(null);
+    }
+    this.renderer.domElement.style.cursor = plan ? 'move' : '';
+    this._applyViewVisuals();
+    this._fitCamera();
+    this._paintRooms();
+  }
+
+  // 平面视图里设备只剩一个小标记、墙裙收起：读图干净，点位仍然准
+  _applyViewVisuals() {
+    const plan = this.viewMode === 'plan';
+    this.devices.forEach((dev) => {
+      // 高度压到 0：吸顶灯之类原本浮在 2.4m 的标记，俯视时才不会投到房间外面去
+      dev.group.scale.set(plan ? 0.36 : 1, plan ? 0.02 : 1, plan ? 0.36 : 1);
+      dev.group.position.y = plan ? 0.02 : dev.targetPos.y;
+      if (dev.cone) dev.cone.visible = !plan;
+      if (dev.outer) dev.outer.visible = !plan;
+      if (dev.hit) {
+        // 命中盒必须跟着一起贴地，否则平面图里点不到设备
+        dev.hit.position.set(
+          dev.targetPos.x,
+          plan ? 0.02 : dev.targetPos.y,
+          dev.targetPos.z
+        );
+        // 命中盒不跟着视觉缩小：平面图里点中率优先
+        dev.hit.scale.setScalar(1);
+      }
+      if (dev.pool) dev.pool.position.y = plan ? 0 : dev.poolY;
+    });
+    this.roomShells.forEach((shell) => {
+      (shell.paras || []).forEach((m) => (m.visible = !plan));
+      // 天花板轮廓会把图纸搅乱，平面视图只留地面那一圈
+      (shell.tops || []).forEach((l) => (l.visible = !plan));
+    });
+    // 改完位置立刻刷新矩阵，否则紧随其后的点击会用旧坐标做射线检测
+    this.scene?.updateMatrixWorld(true);
+  }
+
+  // 面板占掉的左侧像素：平面图取景要避开
+  setInsetLeft(px) {
+    this.insetLeft = Math.max(0, Number(px) || 0);
+    if (this.viewMode === 'plan') this._fitCamera();
+  }
+
   /* ---- 布局模式：拖房间、选房间 ---- */
   setLayoutMode(on) {
     this.layoutMode = !!on;
@@ -1357,6 +1530,34 @@ class RoomScene {
     return best;
   }
 
+  // 平面视图里打一件家具（返回最近的家具组）
+  _pickFurn(clientX, clientY) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.ray.setFromCamera(this.mouse, this.camera);
+    const meshes = [];
+    this.roomShells.forEach((shell) => {
+      shell.furn?.children.forEach((piece) =>
+        piece.traverse((o) => {
+          if (o.isMesh) meshes.push(o);
+        })
+      );
+    });
+    const hit = this.ray.intersectObjects(meshes, false)[0];
+    return hit ? hit.object.userData.piece || null : null;
+  }
+
+  // 拖家具：只在房间范围内走，存相对房间中心的坐标
+  _moveFurn(piece, x, z) {
+    const room = this.roomById(piece.userData.roomId);
+    if (!room) return null;
+    const lx = THREE.MathUtils.clamp(x, -room.w / 2 + 0.12, room.w / 2 - 0.12);
+    const lz = THREE.MathUtils.clamp(z, -room.d / 2 + 0.12, room.d / 2 - 0.12);
+    piece.position.set(lx, 0, lz);
+    return { room, x: lx, z: lz };
+  }
+
   // 拖动房间：整体平移，房间里的设备跟着走
   _moveRoom(room, x, z) {
     const spot = this._snapRoom(room, x, z);
@@ -1367,11 +1568,14 @@ class RoomScene {
       shell.group.position.set(room.x, 0, room.z);
       this._syncRoomPlanes(room, shell);
     }
+    const plan = this.viewMode === 'plan';
     this.devices.forEach((dev) => {
       if (dev.room !== room || !dev.data) return;
       dev.targetPos.set(room.x + dev.data.x, dev.data.y, room.z + dev.data.z);
       dev.group.position.copy(dev.targetPos);
+      if (plan) dev.group.position.y = 0.02;
       dev.hit.position.copy(dev.targetPos);
+      if (plan) dev.hit.position.y = 0.02;
     });
     this._overlapRoom = room;
     this._paintRooms();
@@ -1444,16 +1648,20 @@ class RoomScene {
     this.roomShells.forEach((shell, id) => {
       const room = this.roomById(id);
       if (!room || !shell.label) return;
-      this._tmp.set(room.x, 0.02, room.z + room.d / 2 - 0.25).project(this.camera);
+      // 平面图把房名放房间正中，3D 放后沿，互不打架
+      if (this.layoutMode) this._tmp.set(room.x, 0.02, room.z - Math.min(0.5, room.d * 0.12)).project(this.camera);
+      else this._tmp.set(room.x, 0.02, room.z + room.d / 2 - 0.25).project(this.camera);
       const x = (this._tmp.x * 0.5 + 0.5) * this.width;
       const y = (-this._tmp.y * 0.5 + 0.5) * this.height;
       shell.label.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px)`;
       shell.label.style.opacity = x > -80 && x < this.width + 80 ? '0.9' : '0';
 
       if (shell.dim) {
-        this._tmp
-          .set(room.x, 0.02, room.z + room.d / 2 + 0.78)
-          .project(this.camera);
+        // 平面图里尺寸标注放进房间内侧，否则会压到下一排房间上
+        const dimZ = this.layoutMode
+          ? room.z + Math.min(0.6, room.d * 0.16)
+          : room.z + room.d / 2 + 0.78;
+        this._tmp.set(room.x, 0.02, dimZ).project(this.camera);
         const dx = (this._tmp.x * 0.5 + 0.5) * this.width;
         const dy = (-this._tmp.y * 0.5 + 0.5) * this.height;
         shell.dim.style.transform = `translate(-50%,-50%) translate(${dx}px,${dy}px)`;
@@ -1480,7 +1688,7 @@ class RoomScene {
       });
     });
 
-    const budget = this.assignMode ? 99 : 12;
+    const budget = this.layoutMode ? 0 : this.assignMode ? 99 : 12;
     const list = cand.filter((c) => c.dev === this.selected || c.dev === this.hover);
     const rest = cand
       .filter((c) => c.dev !== this.selected && c.dev !== this.hover && c.rank < 9)
@@ -1679,88 +1887,159 @@ function furnLine(pts, color = 0x59b8d0, opacity = 0.4) {
   );
 }
 
+// 一件家具 = 一个可拖的 Group，原点就是这件家具的中心；
+// 里面的块用相对坐标，这样拖它、转它只要改 Group 的 transform
+function furnPiece(host, key, x, z, build) {
+  const g = new THREE.Group();
+  g.userData.fkey = key;
+  g.position.set(x, 0, z);
+  build(g);
+  host.add(g);
+  return g;
+}
+
 function buildFurniture(room) {
   const group = new THREE.Group();
   const { w, d } = room;
   const X0 = -w / 2, X1 = w / 2, Z0 = -d / 2, Z1 = d / 2;
   const type = String(room.type || '').toLowerCase();
+  const gap = 0.07; // 家具离墙留一道缝，视觉上不糊在一起
 
   if (type === 'living') {
-    // 沙发（靠左墙）+ 茶几 + 电视柜（后墙）
-    const sw = Math.min(2.0, w * 0.55);
-    const sx = X0 + 0.62;
-    const sz = Z0 + 0.95;
-    group.add(furnTop(sw, 0.38, 0.86, sx, 0, sz, F_SOFT, 0x455b64));
-    group.add(furnBox(sw, 0.42, 0.16, sx, 0.38, sz - 0.35, F_SOFT));
-    group.add(furnBox(0.16, 0.24, 0.86, sx - sw / 2 + 0.08, 0.38, sz, F_SOFT));
-    group.add(furnBox(0.16, 0.24, 0.86, sx + sw / 2 - 0.08, 0.38, sz, F_SOFT));
-    group.add(furnTop(Math.min(1.05, w * 0.3), 0.3, 0.55, -0.1, 0, sz + 1.05));
-    group.add(furnTop(Math.min(1.8, w * 0.5), 0.4, 0.34, 0.2, 0, Z1 - 0.24, F_METAL, 0x5f7f8b));
-    group.add(furnBox(Math.min(1.3, w * 0.36), 0.62, 0.05, 0.2, 0.5, Z1 - 0.11, 0x0e2a36));
-    // 沙发坐垫分缝
-    group.add(furnBox(0.02, 0.1, 0.72, sx - sw * 0.17, 0.34, sz, 0x27363c));
-    group.add(furnBox(0.02, 0.1, 0.72, sx + sw * 0.17, 0.34, sz, 0x27363c));
-    // 绿植：盆 + 冠
-    group.add(furnTop(0.3, 0.34, 0.3, X1 - 0.32, 0, Z1 - 0.34, 0x1b4a44, 0x2f7a68));
-    group.add(furnBox(0.34, 0.46, 0.34, X1 - 0.32, 0.34, Z1 - 0.34, 0x2c6b52));
+    // 沙发靠左墙、沿墙摆；电视柜靠右墙对着沙发；中间一张茶几
+    const L = Math.min(2.1, Math.max(1.4, d * 0.55));
+    furnPiece(group, 'sofa', X0 + 0.45 + gap, 0, (g) => {
+      g.add(furnTop(0.9, 0.36, L, 0, 0, 0, F_SOFT, 0x455b64));
+      g.add(furnBox(0.15, 0.44, L, -0.37, 0.36, 0, F_SOFT)); // 靠背贴墙
+      g.add(furnBox(0.9, 0.2, 0.13, 0, 0.36, -L / 2 + 0.065, F_SOFT));
+      g.add(furnBox(0.9, 0.2, 0.13, 0, 0.36, L / 2 - 0.065, F_SOFT));
+      g.add(furnBox(0.02, 0.06, L * 0.72, 0.06, 0.36, 0, 0x27363c)); // 坐垫分缝
+    });
+    furnPiece(group, 'tea', X0 + 1.5, 0, (g) => {
+      g.add(furnTop(0.52, 0.28, Math.min(1.05, L * 0.6), 0, 0, 0, F_BODY, F_TOP));
+    });
+    furnPiece(group, 'tv', X1 - 0.24 - gap, 0, (g) => {
+      g.add(furnTop(0.32, 0.4, Math.min(1.8, d * 0.5), 0, 0, 0, F_METAL, 0x6a8794));
+      g.add(furnBox(0.05, 0.62, Math.min(1.3, d * 0.36), -0.15, 0.5, 0, 0x27363c));
+    });
+    furnPiece(group, 'plant', X1 - 0.34 - gap, Z1 - 0.34 - gap, (g) => {
+      g.add(furnTop(0.3, 0.32, 0.3, 0, 0, 0, 0x2c4a44, 0x3a6b5c));
+      g.add(furnBox(0.34, 0.48, 0.34, 0, 0.32, 0, 0x39684f));
+    });
 
   } else if (type === 'master' || type === 'bedroom') {
-    // 双人床靠后墙 + 两个床头柜 + 衣柜靠左墙
-    const bw = Math.min(1.62, w * 0.5);
-    const bl = Math.min(2.0, d * 0.55);
-    const bx = (type === 'master' ? 0.35 : 0.2);
-    group.add(furnTop(bw, 0.44, bl, bx, 0, Z0 + bl / 2 + 0.22, 0x33454e, 0x51707c));
-    group.add(furnBox(bw, 0.62, 0.1, bx, 0.44, Z0 + 0.26, 0x2b3a42));
-    // 被子 + 两个枕头，让床一眼能认出来
-    group.add(furnBox(bw * 0.94, 0.1, bl * 0.62, bx, 0.44, Z0 + 0.22 + bl * 0.7, 0x7fa9b8));
-    group.add(furnBox(bw * 0.36, 0.12, 0.3, bx - bw * 0.22, 0.44, Z0 + 0.5, 0xb6d2dc));
-    group.add(furnBox(bw * 0.36, 0.12, 0.3, bx + bw * 0.22, 0.44, Z0 + 0.5, 0xb6d2dc));
-    group.add(furnTop(0.42, 0.4, 0.38, bx - bw / 2 - 0.32, 0, Z0 + 0.42, F_BODY));
-    group.add(furnTop(0.42, 0.4, 0.38, bx + bw / 2 + 0.32, 0, Z0 + 0.42, F_BODY));
-    group.add(furnTop(0.56, 1.25, Math.min(1.7, d * 0.5), X0 + 0.3, 0, Z1 - 0.95, 0x2b3a42, 0x41555e));
+    // 床靠后墙（床头贴墙），两侧床头柜，衣柜靠右墙
+    const bw = Math.min(1.62, Math.max(1.2, w * 0.55));
+    const bl = Math.min(2.05, Math.max(1.6, d * 0.62));
+    furnPiece(group, 'bed', 0, Z0 + bl / 2 + gap, (g) => {
+      g.add(furnTop(bw, 0.42, bl, 0, 0, 0, 0x3d5158, 0x53707c));
+      g.add(furnBox(bw, 0.56, 0.09, 0, 0.42, -bl / 2 + 0.045, 0x33454e)); // 床头板
+      g.add(furnBox(bw * 0.94, 0.1, bl * 0.58, 0, 0.42, bl * 0.34, 0x7fa9b8)); // 被子
+      g.add(furnBox(bw * 0.34, 0.12, 0.3, -bw * 0.2, 0.42, -bl * 0.3, 0xb6d2dc));
+      g.add(furnBox(bw * 0.34, 0.12, 0.3, bw * 0.2, 0.42, -bl * 0.3, 0xb6d2dc));
+    });
+    furnPiece(group, 'n1', -bw / 2 - 0.3, Z0 + 0.3, (g) => {
+      g.add(furnTop(0.42, 0.4, 0.38, 0, 0, 0, F_BODY, F_TOP));
+    });
+    furnPiece(group, 'n2', bw / 2 + 0.3, Z0 + 0.3, (g) => {
+      g.add(furnTop(0.42, 0.4, 0.38, 0, 0, 0, F_BODY, F_TOP));
+    });
+    furnPiece(group, 'wardrobe', X1 - 0.28 - gap, Z1 - Math.min(1.0, d * 0.3), (g) => {
+      g.add(furnTop(0.56, 1.25, Math.min(1.7, d * 0.45), 0, 0, 0, 0x2b3a42, 0x41555e));
+    });
 
   } else if (type === 'kitchen') {
-    // L 形操作台 + 吊柜
-    group.add(furnTop(w - 0.5, 0.85, 0.58, 0.05, 0, Z1 - 0.3, F_BODY, 0x5c7d89));
-    group.add(furnTop(0.58, 0.85, Math.max(0.8, d - 1.0), X0 + 0.3, 0, Z0 + (d - 1.0) / 2, F_BODY, 0x5c7d89));
-    group.add(furnBox(0.42, 0.3, 0.36, X0 + 0.3, 0.85, Z0 + 0.55, 0x0f2b36)); // 灶
-    group.add(furnBox(Math.min(1.6, w * 0.45), 0.62, 0.34, 0.3, 1.5, Z1 - 0.19, 0x384b54));
+    // L 形操作台：后墙一段 + 左墙一段，灶在后墙那段上，吊柜挂在后墙上方
+    const cD = 0.58;
+    const backW = Math.max(1.2, w - 0.6);
+    furnPiece(group, 'counter-back', 0, Z0 + cD / 2 + gap, (g) => {
+      g.add(furnTop(backW, 0.86, cD, 0, 0, 0, F_BODY, 0x5c7d89));
+    });
+    furnPiece(group, 'counter-left', X0 + cD / 2 + gap, 0, (g) => {
+      g.add(furnTop(cD, 0.86, Math.max(0.8, d - 1.2), 0, 0, 0, F_BODY, 0x5c7d89));
+    });
+    furnPiece(group, 'hob', -backW * 0.2, Z0 + cD / 2 + gap, (g) => {
+      g.add(furnBox(0.46, 0.03, 0.36, 0, 0.86, 0, 0x27363c));
+      g.add(furnBox(0.46, 0.02, 0.36, 0, 0.86, 0, 0x27363c));
+    });
+    furnPiece(group, 'cabinet', 0, Z0 + 0.22, (g) => {
+      g.add(furnBox(Math.min(1.6, w * 0.5), 0.58, 0.32, 0, 1.52, 0, 0x41555e));
+    });
 
   } else if (type === 'bath' || type === 'bathroom') {
-    // 马桶 + 洗手台 + 淋浴区
-    group.add(furnTop(0.4, 0.4, 0.62, X1 - 0.34, 0, Z0 + 0.55, 0x33454e, 0x51707c));
-    group.add(furnBox(0.4, 0.34, 0.16, X1 - 0.34, 0.4, Z0 + 0.3, 0x33454e));
-    group.add(furnTop(0.92, 0.8, 0.46, X0 + 0.5, 0, Z0 + 0.3, F_BODY, 0x5c7d89));
-    group.add(furnBox(0.9, 0.03, 1.25, X1 - 0.5, 0.02, Z1 - 0.7, 0x0f2b36));
-    group.add(furnLine([[X1 - 1.0, 0, Z1 - 0.08], [X1 - 1.0, 1.1, Z1 - 0.08]], 0x6fe6ff, 0.3));
-    group.add(furnLine([[X1 - 0.06, 0, Z1 - 0.08], [X1 - 1.0, 0, Z1 - 0.08]], 0x6fe6ff, 0.18));
+    // 马桶靠右墙、洗手台靠后墙、淋浴区占前右角
+    furnPiece(group, 'wc', X1 - 0.34 - gap, Z0 + 0.6, (g) => {
+      g.add(furnTop(0.4, 0.38, 0.56, 0, 0, 0, 0x3d5158, 0x53707c));
+      g.add(furnBox(0.4, 0.32, 0.15, 0, 0.38, -0.21, 0x33454e));
+    });
+    furnPiece(group, 'sink', X0 + 0.55, Z0 + 0.28 + gap, (g) => {
+      g.add(furnTop(0.86, 0.78, 0.44, 0, 0, 0, F_BODY, 0x5c7d89));
+      g.add(furnBox(0.34, 0.05, 0.28, 0, 0.78, 0.02, 0x8fb4c1));
+    });
+    furnPiece(group, 'shower', X1 - 0.72, Z1 - 0.72, (g) => {
+      g.add(furnBox(1.0, 0.04, 1.0, 0, 0.02, 0, 0x27363c));
+      g.add(furnLine([[-0.5, 0, -0.5], [0.5, 0, -0.5]], 0x9fc0cc, 0.4));
+      g.add(furnLine([[-0.5, 0, -0.5], [-0.5, 0, 0.5]], 0x9fc0cc, 0.4));
+    });
 
   } else if (type === 'dining') {
-    // 餐桌 + 四把椅子
-    group.add(furnTop(1.3, 0.74, 0.85, 0, 0, 0.1, F_BODY, 0x5c7d89));
-    [[-0.42, 0], [0.42, 0], [0, -0.68], [0, 0.88]].forEach(([cx, cz]) => {
-      group.add(furnTop(0.4, 0.44, 0.4, cx, 0, cz + 0.1, 0x33454e, 0x455b64));
-      const back = cz > 0 ? 0.18 : -0.18;
-      group.add(furnBox(0.4, 0.36, 0.06, cx, 0.44, cz + 0.1 + back, 0x33454e));
+    // 餐桌 + 四把椅子，椅子朝桌子摆
+    furnPiece(group, 'table', 0, 0, (g) => {
+      g.add(furnTop(1.35, 0.74, 0.85, 0, 0, 0, F_BODY, 0x5c7d89));
+    });
+    [
+      ['chair1', -0.42, -0.86, 0],
+      ['chair2', 0.42, -0.86, 0],
+      ['chair3', -0.42, 0.86, 180],
+      ['chair4', 0.42, 0.86, 180],
+    ].forEach(([key, cx, cz, rot]) => {
+      furnPiece(group, key, cx, cz, (g) => {
+        if (rot) g.rotation.y = (rot * Math.PI) / 180;
+        g.add(furnTop(0.42, 0.44, 0.42, 0, 0, 0, 0x3d5158, 0x455b64));
+        g.add(furnBox(0.42, 0.36, 0.06, 0, 0.44, -0.18, 0x3d5158));
+      });
     });
 
   } else if (type === 'study') {
-    // 书桌 + 椅子 + 书架
-    group.add(furnTop(Math.min(1.4, w * 0.6), 0.74, 0.6, 0, 0, Z1 - 0.4, F_BODY, 0x5c7d89));
-    group.add(furnTop(0.42, 0.46, 0.42, 0, 0, Z1 - 1.0, 0x33454e, 0x455b64));
-    group.add(furnTop(0.36, 1.35, 1.1, X0 + 0.28, 0, Z0 + 0.9, 0x2b3a42, 0x41555e));
+    // 书桌靠前墙、椅子面向书桌、书架靠左墙
+    furnPiece(group, 'desk', 0, Z1 - 0.34 - gap, (g) => {
+      g.add(furnTop(Math.min(1.4, w * 0.65), 0.74, 0.6, 0, 0, 0, F_BODY, 0x5c7d89));
+    });
+    furnPiece(group, 'chair', 0, Z1 - 1.05, (g) => {
+      g.add(furnTop(0.42, 0.46, 0.42, 0, 0, 0, 0x3d5158, 0x455b64));
+      g.add(furnBox(0.42, 0.36, 0.06, 0, 0.46, 0.18, 0x3d5158));
+    });
+    furnPiece(group, 'shelf', X0 + 0.2 + gap, Z0 + 0.85, (g) => {
+      g.add(furnTop(0.36, 1.35, 1.1, 0, 0, 0, 0x2b3a42, 0x41555e));
+    });
 
   } else if (type === 'balcony') {
-    // 洗衣机 + 晾衣线
-    group.add(furnTop(0.62, 0.85, 0.62, X0 + 0.45, 0, Z0 + 0.45, F_BODY, 0x5c7d89));
-    group.add(furnLine([[X0 + 0.2, 1.5, Z1 - 0.2], [X1 - 0.2, 1.5, Z1 - 0.2]], 0x6fe6ff, 0.35));
-    group.add(furnLine([[X0 + 0.2, 1.5, Z1 - 0.2], [X0 + 0.2, 0, Z1 - 0.2]], 0x6fe6ff, 0.16));
-    group.add(furnLine([[X1 - 0.2, 1.5, Z1 - 0.2], [X1 - 0.2, 0, Z1 - 0.2]], 0x6fe6ff, 0.16));
+    // 洗衣机 + 晾衣杆
+    furnPiece(group, 'washer', X0 + 0.38 + gap, Z0 + 0.38 + gap, (g) => {
+      g.add(furnTop(0.62, 0.85, 0.62, 0, 0, 0, F_BODY, 0x5c7d89));
+      g.add(furnBox(0.3, 0.3, 0.02, 0, 0.42, 0.31, 0x8fb4c1));
+    });
+    furnPiece(group, 'rack', 0, Z1 - 0.3, (g) => {
+      g.add(furnLine([[-w / 2 + 0.3, 1.5, 0], [w / 2 - 0.3, 1.5, 0]], 0x9fc0cc, 0.35));
+      g.add(furnLine([[-w / 2 + 0.3, 1.5, 0], [-w / 2 + 0.3, 0, 0]], 0x9fc0cc, 0.16));
+      g.add(furnLine([[w / 2 - 0.3, 1.5, 0], [w / 2 - 0.3, 0, 0]], 0x9fc0cc, 0.16));
+    });
 
   } else {
-    // 其他：一条矮柜，保证空房间不至于完全空着
-    group.add(furnTop(Math.min(1.1, w * 0.45), 0.86, 0.34, 0, 0, Z1 - 0.26, F_BODY, 0x5c7d89));
+    // 其他房型：一条矮柜兜底，免得太空
+    furnPiece(group, 'low', 0, Z1 - 0.26 - gap, (g) => {
+      g.add(furnTop(Math.min(1.2, w * 0.5), 0.86, 0.34, 0, 0, 0, F_BODY, 0x5c7d89));
+    });
   }
+
+  // 用户拖过的家具：按保存的相对位置还原
+  const saved = room.furn || {};
+  group.children.forEach((piece) => {
+    const o = saved[piece.userData.fkey];
+    if (!o) return;
+    piece.position.set(Number(o.x) || 0, 0, Number(o.z) || 0);
+    piece.rotation.y = ((Number(o.rot) || 0) * Math.PI) / 180;
+  });
 
   return group;
 }
@@ -1788,7 +2067,7 @@ class RoomView {
           <div class="chips"></div>
         </div>
         <div class="tools">
-          <div class="seg"><i class="segv on">查看</i><i class="segd">设计</i></div>
+          <div class="seg"><i class="segv on">3D</i><i class="segp">平面</i></div>
           <div class="btn drawerBtn">设备</div>
           <div class="btn menuBtn">户型</div>
         </div>
@@ -1829,7 +2108,7 @@ class RoomView {
       floors: root.querySelector('.floors'),
       chips: root.querySelector('.chips'),
       segv: root.querySelector('.segv'),
-      segd: root.querySelector('.segd'),
+      segp: root.querySelector('.segp'),
       net: root.querySelector('.net'),
       side: root.querySelector('.side'),
       stabs: root.querySelectorAll('.stabs .st'),
@@ -1861,6 +2140,8 @@ class RoomView {
       onRoomSelect: (room) => this._selectRoom(room),
       onRoomDrag: (room) => this._status(`${room.name} · ${room.w.toFixed(1)}×${room.d.toFixed(1)} m · 松手保存`, 'cool'),
       onRoomMove: (room) => this._roomSave(room, { x: room.x, z: room.z }),
+      onFurnDrag: (room, key) => this._status(`${room.name} · 松手保存家具位置`, 'cool'),
+      onFurnMove: (room, key, hx, hz) => this._furnSave(room, key, hx, hz),
       onBlank: (ev) => {
         if (!this._pendingEntity) return;
         const eid = this._pendingEntity;
@@ -1922,8 +2203,8 @@ class RoomView {
       this.el.menu.classList.toggle('on');
     });
 
-    this.el.segv.addEventListener('click', () => this._setMode('view'));
-    this.el.segd.addEventListener('click', () => this._setMode('design'));
+    this.el.segv.addEventListener('click', () => this._setView('3d'));
+    this.el.segp.addEventListener('click', () => this._setView('plan'));
     this.el.drawerBtn.addEventListener('click', () => this._openSide('dev'));
     this.el.sclose.addEventListener('click', () => this._openSide(null));
     this.el.stabs.forEach((st) =>
@@ -1952,28 +2233,30 @@ class RoomView {
     });
   }
 
-  /* ---- 查看 / 设计 两种模式 ---- */
-  _setMode(mode) {
-    const design = mode === 'design';
-    this._layout = design;
-    this.el.segv.classList.toggle('on', !design);
-    this.el.segd.classList.toggle('on', design);
+  /* ---- 3D（看状态）/ 平面（摆布局） ---- */
+  _setView(mode) {
+    const plan = mode === 'plan';
+    this._plan = plan;
+    this.el.segv.classList.toggle('on', !plan);
+    this.el.segp.classList.toggle('on', plan);
     this.el.menu.classList.remove('on');
-    this.scene.setLayoutMode(design);
-    if (design) this._openSide('rooms');
+    this.scene.setViewMode(plan ? 'plan' : '3d');
+    if (plan) this._openSide('rooms');
     else if (this.el.pRooms.classList.contains('on')) this._openSide(null);
     this._syncHint();
     this._renderRoomList();
     this._status(
-      design
-        ? '设计模式 · 按住房间拖动摆位，左侧列表可改名改尺寸'
-        : '查看模式 · 点设备控制，拖空白处转视角',
-      design ? 'cool' : ''
+      plan
+        ? '平面布局 · 拖房间 / 拖设备 / 拖家具，松手即保存'
+        : '3D 状态 · 点设备控制，拖空白处转视角',
+      plan ? 'cool' : ''
     );
   }
 
   _openSide(tab) {
     this.el.wrap.classList.toggle('sided', !!tab);
+    // 面板 252 + 左 14 + 间隙 20：平面图取景避开这块
+    this.scene?.setInsetLeft(tab ? 286 : 0);
     if (!tab) {
       this.el.side.classList.remove('on');
       this.el.drawerBtn.classList.remove('active');
@@ -1994,9 +2277,9 @@ class RoomView {
   }
 
   _syncHint() {
-    this.el.hint.textContent = this._layout
-      ? '按住房间拖动摆位 · 边缘会自动贴合 · 重叠会变红'
-      : '拖动空白处旋转 · 拖动设备改位置 · 设备里可拖入设备';
+    this.el.hint.textContent = this._plan
+      ? '拖房间移动整间 · 拖设备/家具单独摆 · 拖空白平移图纸'
+      : '拖空白处转视角 · 点设备控制 · 切到平面才动布局';
     this.el.hint.classList.add('on');
   }
 
@@ -2149,6 +2432,26 @@ class RoomView {
     }
   }
 
+  // 家具位置：存相对房间中心的坐标，房间搬家时家具跟着走
+  async _furnSave(room, key, x, z, rot) {
+    if (!this.hass || !room || !key) return;
+    try {
+      const res = await this.hass.callWS({
+        type: WS_ROOM,
+        action: 'furniture',
+        room_id: room.id,
+        furn_key: key,
+        furn_x: Number(x.toFixed ? x.toFixed(2) : x),
+        furn_z: Number(z.toFixed ? z.toFixed(2) : z),
+        furn_rot: rot || 0,
+      });
+      this._apply(res);
+      this._status(`${room.name} · 家具位置已保存`, 'cool');
+    } catch (err) {
+      this._status('保存家具失败：' + (err?.message || err), '');
+    }
+  }
+
   async _roomDelete(room) {
     if (!this.hass || !room) return;
     if ((this._floor?.rooms || []).length <= 1) {
@@ -2252,7 +2555,7 @@ class RoomView {
     this._syncHint();
 
     this.el.empty.style.display = shown.length ? 'none' : 'grid';
-    if (!this._layout) {
+    if (!this._plan) {
       const rooms = this._floor?.rooms || [];
       this._status(
         shown.length
@@ -2525,9 +2828,9 @@ class RoomView {
     clearTimeout(this._statusTimer);
     this._statusTimer = setTimeout(() => {
       this.el.status.className = 'status';
-      this.el.statusText.textContent = this._layout
-        ? '布局模式 · 拖房间摆位'
-        : '拖动旋转 · 拖动设备改位置';
+      this.el.statusText.textContent = this._plan
+        ? '平面布局 · 拖房间 / 拖设备 / 拖家具'
+        : '拖动转视角 · 点设备控制';
     }, 4200);
   }
 

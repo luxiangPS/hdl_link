@@ -187,7 +187,7 @@ async def ws_floor(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_ROOM,
-        vol.Required("action"): vol.In(["add", "remove", "update"]),
+        vol.Required("action"): vol.In(["add", "remove", "update", "furniture"]),
         vol.Optional("floor_id"): str,
         vol.Optional("room_id"): str,
         vol.Optional("name"): str,
@@ -197,11 +197,15 @@ async def ws_floor(hass: HomeAssistant, connection, msg) -> None:
         vol.Optional("h"): vol.Coerce(float),
         vol.Optional("x"): vol.Coerce(float),
         vol.Optional("z"): vol.Coerce(float),
+        vol.Optional("furn_key"): str,
+        vol.Optional("furn_x"): vol.Coerce(float),
+        vol.Optional("furn_z"): vol.Coerce(float),
+        vol.Optional("furn_rot"): vol.Coerce(int),
     }
 )
 @websocket_api.async_response
 async def ws_room(hass: HomeAssistant, connection, msg) -> None:
-    """增删房间 / 改房间名、尺寸、位置。"""
+    """增删房间 / 改房间名、尺寸、位置 / 摆家具。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
     await store.async_room_action(
         msg["action"],
@@ -214,5 +218,9 @@ async def ws_room(hass: HomeAssistant, connection, msg) -> None:
         height=msg.get("h"),
         x=msg.get("x"),
         z=msg.get("z"),
+        furn_key=msg.get("furn_key"),
+        furn_x=msg.get("furn_x"),
+        furn_z=msg.get("furn_z"),
+        furn_rot=msg.get("furn_rot"),
     )
     connection.send_result(msg["id"], _payload(hass, store))

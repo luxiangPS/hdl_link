@@ -446,6 +446,7 @@ class SpatialStore:
                         "h": old.get("h"),
                         "x": old.get("x"),
                         "z": old.get("z"),
+                        "furn": dict(old.get("furn") or {}),
                         "devices": {},
                     }
             if not rooms:
@@ -502,6 +503,10 @@ class SpatialStore:
         x: float | None = None,
         z: float | None = None,
         entity_ids: list[str] | None = None,
+        furn_key: str | None = None,
+        furn_x: float | None = None,
+        furn_z: float | None = None,
+        furn_rot: int | None = None,
     ) -> dict:
         await self.async_load()
         floor = self.floor(floor_id)
@@ -555,6 +560,17 @@ class SpatialStore:
                 room["x"] = _r(x)
             if z is not None:
                 room["z"] = _r(z)
+
+        elif action == "furniture" and room_id in rooms and furn_key:
+            # 平面视图里拖过的家具：只记相对房间的偏移与朝向，
+            # 房间搬家或改尺寸时家具跟着走，不用重摆
+            room = rooms[room_id]
+            box = room.setdefault("furn", {})
+            box[str(furn_key)] = {
+                "x": _r(furn_x or 0.0),
+                "z": _r(furn_z or 0.0),
+                "rot": int(furn_rot or 0) % 360,
+            }
 
         await self.async_save()
         return self._data
@@ -622,6 +638,7 @@ class SpatialStore:
                 "h": r.get("h"),
                 "x": r.get("x"),
                 "z": r.get("z"),
+                "furn": r.get("furn") or {},
                 "count": len(r.get("devices") or {}),
             }
             for r in (floor.get("rooms") or {}).values()
