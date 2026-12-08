@@ -31,11 +31,11 @@ const DEVICE_PRIORITY = {
 };
 const ROOM_CAP = 40;
 
-// 墙体配色：朝房间那面压暗、朝外那面提亮、墙顶一条亮边，斜面看过去才有体积
-const WALL_IN_HEX = 0x0e3140;
-const WALL_OUT_HEX = 0x1c5063;
-const WALL_SIDE_HEX = 0x15404f;
-const WALL_TOP_HEX = 0x4fb6d4;
+// 墙体配色：朝房间那面是暖白乳胶漆，朝外那面稍暗，墙顶压一条浅色收边
+const WALL_IN_HEX = 0xe2dbcd;
+const WALL_OUT_HEX = 0xd5cfc4;
+const WALL_SIDE_HEX = 0xc6c0b4;
+const WALL_TOP_HEX = 0xf1eee7;
 
 const SURFACE_OF_DOMAIN = {
   light: 'ceiling',
@@ -61,9 +61,8 @@ const CSS = `
   .wrap {
     position: relative; width: 100%; height: 100%; overflow: hidden;
     border-radius: var(--ha-card-border-radius, 14px);
-    background:
-      radial-gradient(120% 90% at 50% 0%, #0b1c2e 0%, #060b14 55%, #04070c 100%);
-    color: #dbe7f2; font-family: var(--ha-font-family-body, -apple-system, "PingFang SC", sans-serif);
+    background: linear-gradient(180deg, #f7f8f9 0%, #e9ecee 60%, #e2e6e8 100%);
+    color: #2f3439; font-family: var(--ha-font-family-body, -apple-system, "PingFang SC", sans-serif);
     -webkit-font-smoothing: antialiased;
   }
   .scene { position: absolute; inset: 0; }
@@ -73,69 +72,70 @@ const CSS = `
   .lbl {
     position: absolute; left: 0; top: 0; padding: 3px 9px; border-radius: 999px;
     font-size: 11px; white-space: nowrap; transition: opacity .25s, border-color .25s, color .25s;
-    background: rgba(9,20,32,.74); border: 1px solid rgba(110,242,255,.22);
-    color: #a9d8e8; backdrop-filter: blur(8px);
+    background: rgba(255,255,255,.9); border: 1px solid rgba(30,40,50,.12);
+    color: #4a5158; box-shadow: 0 1px 4px rgba(40,55,70,.08);
   }
-  .lbl.on { border-color: rgba(255,176,102,.55); color: #ffd9b0; }
-  .lbl.sel { border-color: rgba(110,242,255,.9); color: #bdf6ff; }
+  .lbl.on { border-color: rgba(198,146,74,.55); color: #9a6218; }
+  .lbl.sel { border-color: rgba(58,120,180,.75); color: #1f4f78; }
   .lbl.room {
-    background: rgba(6,16,24,.55); border: 1px solid rgba(110,242,255,.14);
-    color: #8fc4d8; font-size: 11px; letter-spacing: .1em; padding: 2px 10px;
+    background: rgba(255,255,255,.78); border: 1px solid rgba(30,40,50,.1);
+    color: #5c636a; font-size: 11px; letter-spacing: .1em; padding: 2px 10px;
   }
-  .lbl.room.sel { background: rgba(16,52,68,.85); border-color: rgba(110,242,255,.75); color: #d7f6ff; }
+  .lbl.room.sel { background: rgba(255,248,238,.95); border-color: rgba(198,146,74,.7); color: #8a5a1e; }
   .lbl.dim {
-    font-size: 10px; color: #bdf6ff; padding: 1px 7px; letter-spacing: .04em;
-    background: rgba(6,32,44,.9); border: 1px solid rgba(110,242,255,.4);
+    font-size: 10px; color: #4a5058; padding: 1px 7px; letter-spacing: .04em;
+    background: rgba(255,255,255,.94); border: 1px solid rgba(30,40,50,.14);
     opacity: 0; pointer-events: none;
   }
   .lbl.dim.on { opacity: 1; }
 
   .hud { position: absolute; left: 18px; top: 14px; pointer-events: none; max-width: calc(100% - 220px); }
-  .title { font-size: 13px; font-weight: 650; letter-spacing: .08em; color: #cfe6f3; }
-  .title span { color: #6ef2ff; font-weight: 500; letter-spacing: .1em; }
-  .meta { font-size: 11px; color: #628ba2; margin-top: 3px; letter-spacing: .02em; }
+  .title { font-size: 13px; font-weight: 650; letter-spacing: .08em; color: #2b3036; }
+  .title span { color: #b0793a; font-weight: 500; letter-spacing: .1em; }
+  .meta { font-size: 11px; color: #79818a; margin-top: 3px; letter-spacing: .02em; }
 
   .floors { display: flex; gap: 6px; margin-top: 9px; pointer-events: auto; }
   .ftab {
     font-size: 11px; padding: 3px 10px; border-radius: 8px; cursor: pointer;
-    color: #7ba6bb; background: rgba(10,24,36,.72); border: 1px solid rgba(90,140,170,.18);
-    transition: .18s;
+    color: #5e666e; background: rgba(255,255,255,.86); border: 1px solid rgba(30,40,50,.1);
+    transition: .18s; box-shadow: 0 1px 3px rgba(40,55,70,.06);
   }
-  .ftab:hover { color: #bdf6ff; border-color: rgba(110,242,255,.35); }
-  .ftab.active { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); border-color: transparent; font-weight: 600; }
+  .ftab:hover { color: #b0793a; border-color: rgba(198,146,74,.45); }
+  .ftab.active { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
   .ftab.add { border-style: dashed; }
 
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; pointer-events: auto; }
-  .chip { font-size: 11px; padding: 3px 8px; border-radius: 7px; color: #86b0c4;
-    background: rgba(12,26,38,.78); border: 1px solid rgba(90,140,170,.2); }
-  .chip.on { color: #ffc894; border-color: rgba(255,176,102,.36); background: rgba(46,32,18,.6); }
-  .chip.cool.on { color: #9eefff; border-color: rgba(110,242,255,.36); background: rgba(12,44,56,.6); }
-  .chip.more { color: #7fb6cf; border-style: dashed; cursor: pointer; }
-  .chip.more:hover { color: #bdf6ff; border-color: rgba(110,242,255,.5); }
+  .chip { font-size: 11px; padding: 3px 8px; border-radius: 7px; color: #5e666e;
+    background: rgba(255,255,255,.86); border: 1px solid rgba(30,40,50,.1); }
+  .chip.on { color: #9a6218; border-color: rgba(198,146,74,.45); background: rgba(255,246,233,.95); }
+  .chip.cool.on { color: #2a7392; border-color: rgba(74,150,178,.4); background: rgba(234,246,250,.95); }
+  .chip.more { color: #6b8f9e; border-style: dashed; cursor: pointer; }
+  .chip.more:hover { color: #b0793a; border-color: rgba(198,146,74,.5); }
 
   .tools { position: absolute; right: 16px; top: 14px; display: flex; gap: 8px; }
   .btn { font-size: 11.5px; padding: 6px 11px; border-radius: 8px; cursor: pointer;
-    color: #a7cfe0; background: rgba(12,28,40,.82); border: 1px solid rgba(90,140,170,.24);
-    transition: .18s; user-select: none; }
-  .btn:hover { color: #d8f6ff; border-color: rgba(110,242,255,.45); }
-  .btn.active { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); border-color: transparent; font-weight: 600; }
-  .btn.warm.active { background: linear-gradient(180deg,#ffcf9e,#f0954a); }
+    color: #4d555c; background: rgba(255,255,255,.9); border: 1px solid rgba(30,40,50,.12);
+    transition: .18s; user-select: none; box-shadow: 0 1px 4px rgba(40,55,70,.08); }
+  .btn:hover { color: #b0793a; border-color: rgba(198,146,74,.45); }
+  .btn.active { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
+  .btn.warm.active { background: linear-gradient(180deg,#e8a86a,#cf8144); }
 
   /* 模式开关：查看 / 设计 */
   .seg {
     display: flex; padding: 2px; border-radius: 9px; gap: 2px;
-    background: rgba(10,24,36,.86); border: 1px solid rgba(90,140,170,.24);
+    background: rgba(255,255,255,.9); border: 1px solid rgba(30,40,50,.12);
+    box-shadow: 0 1px 4px rgba(40,55,70,.08);
   }
   .seg i {
     font-style: normal; font-size: 11.5px; padding: 4px 10px; border-radius: 7px;
-    color: #7ba6bb; cursor: pointer; transition: .16s; user-select: none;
+    color: #5e666e; cursor: pointer; transition: .16s; user-select: none;
   }
-  .seg i:hover { color: #cdeffb; }
-  .seg i.on { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); font-weight: 600; }
+  .seg i:hover { color: #b0793a; }
+  .seg i.on { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); font-weight: 600; }
 
   .net {
-    display: none; margin-top: 7px; font-size: 10.5px; color: #ffc18a;
-    background: rgba(46,28,12,.6); border: 1px solid rgba(255,176,102,.3);
+    display: none; margin-top: 7px; font-size: 10.5px; color: #9a6218;
+    background: rgba(255,246,233,.95); border: 1px solid rgba(198,146,74,.35);
     border-radius: 7px; padding: 2px 8px; width: fit-content;
   }
   .net.on { display: block; }
@@ -144,9 +144,9 @@ const CSS = `
   .side {
     position: absolute; left: 14px; top: 114px; bottom: 54px; width: 252px;
     padding: 9px 10px 10px;
-    background: linear-gradient(180deg, rgba(8,19,29,.97), rgba(5,11,18,.97));
-    border: 1px solid rgba(90,140,170,.2); border-radius: 12px;
-    box-shadow: 0 18px 50px rgba(0,0,0,.5);
+    background: rgba(255,255,255,.94);
+    border: 1px solid rgba(30,40,50,.1); border-radius: 12px;
+    box-shadow: 0 12px 34px rgba(40,55,70,.16);
     transform: translateX(-118%); transition: transform .26s cubic-bezier(.4,0,.2,1);
     display: flex; flex-direction: column; z-index: 7;
   }
@@ -154,12 +154,12 @@ const CSS = `
   .stabs { display: flex; align-items: center; gap: 4px; }
   .stabs i {
     font-style: normal; font-size: 11px; padding: 4px 9px; border-radius: 7px; cursor: pointer;
-    color: #7ba6bb; border: 1px solid transparent;
+    color: #5e666e; border: 1px solid transparent;
   }
-  .stabs i.on { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); font-weight: 600; }
-  .stabs .cnt { margin-left: auto; font-size: 10.5px; color: #6ef2ff; }
-  .stabs .sclose { font-size: 14px; color: #5f8ba0; cursor: pointer; padding: 0 3px; line-height: 1; margin-left: 8px; }
-  .stabs .sclose:hover { color: #bdf6ff; }
+  .stabs i.on { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); font-weight: 600; }
+  .stabs .cnt { margin-left: auto; font-size: 10.5px; color: #b0793a; }
+  .stabs .sclose { font-size: 14px; color: #8b9299; cursor: pointer; padding: 0 3px; line-height: 1; margin-left: 8px; }
+  .stabs .sclose:hover { color: #b0793a; }
   /* 面板展开时让开左上角的设备筛选条，避免半截被压住 */
   .wrap.sided .chips { opacity: 0; visibility: hidden; }
   .spane { display: none; flex: 1; min-height: 0; flex-direction: column; padding-top: 8px; }
@@ -167,110 +167,111 @@ const CSS = `
 
   .rlist { flex: 1; overflow-y: auto; padding-right: 2px; }
   .rlist::-webkit-scrollbar { width: 5px; }
-  .rlist::-webkit-scrollbar-thumb { background: rgba(110,242,255,.2); border-radius: 3px; }
+  .rlist::-webkit-scrollbar-thumb { background: rgba(30,40,50,.18); border-radius: 3px; }
   .ritem {
-    border: 1px solid rgba(90,140,170,.16); border-radius: 9px; margin-bottom: 6px;
-    background: rgba(11,26,38,.6); overflow: hidden;
+    border: 1px solid rgba(30,40,50,.1); border-radius: 9px; margin-bottom: 6px;
+    background: rgba(247,248,249,.9); overflow: hidden;
   }
-  .ritem:hover { border-color: rgba(110,242,255,.32); }
-  .ritem.sel { border-color: rgba(110,242,255,.6); background: rgba(14,42,56,.72); }
+  .ritem:hover { border-color: rgba(198,146,74,.4); }
+  .ritem.sel { border-color: rgba(198,146,74,.65); background: rgba(255,246,233,.9); }
   .rhit { display: flex; align-items: center; gap: 6px; padding: 7px 8px; cursor: pointer; }
-  .rhit .rn { font-size: 11.5px; color: #cfe6f3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .rhit .rs { margin-left: auto; font-size: 10px; color: #5f8ba0; flex: none; }
-  .rhit .rc { font-size: 10px; color: #6ef2ff; flex: none; min-width: 18px; text-align: right; }
+  .rhit .rn { font-size: 11.5px; color: #333940; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rhit .rs { margin-left: auto; font-size: 10px; color: #8b9299; flex: none; }
+  .rhit .rc { font-size: 10px; color: #b0793a; flex: none; min-width: 18px; text-align: right; }
   .redit { display: none; padding: 0 8px 8px; }
   .ritem.sel .redit { display: block; }
-  .redit label { display: block; font-size: 10px; color: #5f8ba0; letter-spacing: .06em; margin-bottom: 5px; }
+  .redit label { display: block; font-size: 10px; color: #8b9299; letter-spacing: .06em; margin-bottom: 5px; }
   .redit input, .redit select {
     width: 100%; box-sizing: border-box; margin-top: 2px; font-size: 11px; padding: 4px 7px;
-    border-radius: 6px; color: #cfe6f3; background: rgba(8,20,30,.95);
-    border: 1px solid rgba(90,140,170,.24); outline: none;
+    border-radius: 6px; color: #333940; background: #fff;
+    border: 1px solid rgba(30,40,50,.16); outline: none;
   }
-  .redit input:focus, .redit select:focus { border-color: rgba(110,242,255,.55); }
+  .redit input:focus, .redit select:focus { border-color: rgba(198,146,74,.7); }
   .redit .fr { display: flex; gap: 5px; margin-bottom: 5px; }
   .redit .fr label { flex: 1; min-width: 0; margin-bottom: 0; }
   .rdel {
     margin-top: 4px; text-align: center; font-size: 10.5px; padding: 5px 0; border-radius: 7px;
-    color: #ffb692; border: 1px solid rgba(255,130,100,.24); cursor: pointer;
+    color: #b4553a; border: 1px solid rgba(196,90,60,.28); cursor: pointer;
   }
-  .rdel:hover { color: #ffd0bd; border-color: rgba(255,130,100,.55); }
-  .rdel.armed { background: rgba(96,32,22,.9); border-color: rgba(255,130,100,.7); color: #ffd9c9; }
+  .rdel:hover { color: #973f26; border-color: rgba(196,90,60,.6); }
+  .rdel.armed { background: rgba(196,90,60,.9); border-color: rgba(196,90,60,.9); color: #fff; }
   .radd {
     margin-top: 4px; text-align: center; font-size: 11px; padding: 7px 0; border-radius: 8px;
-    color: #9eefff; border: 1px dashed rgba(110,242,255,.4); cursor: pointer;
+    color: #b0793a; border: 1px dashed rgba(198,146,74,.5); cursor: pointer;
   }
-  .radd:hover { background: rgba(110,242,255,.08); border-color: rgba(110,242,255,.7); }
+  .radd:hover { background: rgba(255,246,233,.9); border-color: rgba(198,146,74,.85); }
 
   .menu {
     position: absolute; right: 16px; top: 52px; width: 208px; padding: 10px;
-    background: rgba(8,18,28,.96); border: 1px solid rgba(90,140,170,.26);
-    border-radius: 12px; box-shadow: 0 18px 48px rgba(0,0,0,.55);
+    background: rgba(255,255,255,.97); border: 1px solid rgba(30,40,50,.12);
+    border-radius: 12px; box-shadow: 0 12px 34px rgba(40,55,70,.18);
     display: none; z-index: 6; backdrop-filter: blur(10px);
   }
   .menu.on { display: block; }
-  .menu .h { font-size: 10.5px; color: #6f9fb4; letter-spacing: .08em; margin: 2px 0 7px; }
+  .menu .h { font-size: 10.5px; color: #8b9299; letter-spacing: .08em; margin: 2px 0 7px; }
   .menu .row { display: flex; gap: 6px; flex-wrap: wrap; }
   .menu .opt { font-size: 11px; padding: 5px 9px; border-radius: 7px; cursor: pointer;
-    color: #a7cfe0; background: rgba(14,32,46,.9); border: 1px solid rgba(90,140,170,.2); }
-  .menu .opt:hover { color: #bdf6ff; border-color: rgba(110,242,255,.45); }
-  .menu .opt.sel { color: #061318; background: linear-gradient(180deg,#7fe9ff,#3fb6d6); border-color: transparent; }
-  .menu .sep { height: 1px; background: rgba(90,140,170,.18); margin: 9px 0; }
+    color: #4d555c; background: #f6f7f8; border: 1px solid rgba(30,40,50,.12); }
+  .menu .opt:hover { color: #b0793a; border-color: rgba(198,146,74,.5); }
+  .menu .opt.sel { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; }
+  .menu .sep { height: 1px; background: rgba(30,40,50,.1); margin: 9px 0; }
 
   /* 设备列表（放在左侧面板的设备页签里） */
   .dsearch { margin-top: 2px; }
   .dsearch input {
     width: 100%; box-sizing: border-box; font-size: 11.5px; padding: 6px 9px; border-radius: 8px;
-    color: #cfe6f3; background: rgba(12,26,38,.9); border: 1px solid rgba(90,140,170,.24); outline: none;
+    color: #333940; background: #fff; border: 1px solid rgba(30,40,50,.16); outline: none;
   }
-  .dsearch input:focus { border-color: rgba(110,242,255,.5); }
+  .dsearch input:focus { border-color: rgba(198,146,74,.7); }
   .dlist { margin-top: 10px; overflow-y: auto; flex: 1; min-height: 260px; max-height: 52vh; padding-right: 2px; }
   .dlist::-webkit-scrollbar { width: 5px; }
-  .dlist::-webkit-scrollbar-thumb { background: rgba(110,242,255,.2); border-radius: 3px; }
-  .dgroup { font-size: 10px; color: #577f95; letter-spacing: .1em; margin: 10px 0 5px; }
+  .dlist::-webkit-scrollbar-thumb { background: rgba(30,40,50,.18); border-radius: 3px; }
+  .dgroup { font-size: 10px; color: #9aa1a8; letter-spacing: .1em; margin: 10px 0 5px; }
   .ditem {
     display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 8px;
-    font-size: 11.5px; color: #b6d6e5; cursor: grab; user-select: none;
+    font-size: 11.5px; color: #3c434a; cursor: grab; user-select: none;
     border: 1px solid transparent; transition: .15s;
   }
-  .ditem:hover { background: rgba(20,44,60,.72); border-color: rgba(110,242,255,.28); }
-  .ditem.placed { color: #7fa3b6; }
-  .ditem .dot { width: 6px; height: 6px; border-radius: 50%; background: #2f6f8f; flex: none; }
-  .ditem.placed .dot { background: #ffb066; }
+  .ditem:hover { background: rgba(240,242,244,.95); border-color: rgba(198,146,74,.35); }
+  .ditem.placed { color: #8b9299; }
+  .ditem .dot { width: 6px; height: 6px; border-radius: 50%; background: #b9bec3; flex: none; }
+  .ditem.placed .dot { background: #c9873a; }
   .ditem .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ditem .rm { margin-left: auto; font-size: 10px; color: #5f8ba0; flex: none; }
-  .ditem .rm.todo { color: #ffb066; }
+  .ditem .rm { margin-left: auto; font-size: 10px; color: #8b9299; flex: none; }
+  .ditem .rm.todo { color: #b0793a; }
   .ditem .rm.mk { margin-left: 0; margin-right: 6px; padding: 1px 5px; border-radius: 5px;
-    border: 1px solid #2b5566; color: #7fc6dd; cursor: pointer; }
-  .ditem .rm.mk:hover { border-color: #49b6d4; color: #c9f0ff; }
-  .dempty { font-size: 11px; color: #5f8ba0; padding: 10px 4px; }
+    border: 1px solid rgba(30,40,50,.16); color: #6b7a86; cursor: pointer; }
+  .ditem .rm.mk:hover { border-color: rgba(198,146,74,.7); color: #b0793a; }
+  .dempty { font-size: 11px; color: #8b9299; padding: 10px 4px; }
 
   .status {
     position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
-    font-size: 11.5px; color: #8fb9cc; padding: 6px 14px; border-radius: 999px;
-    background: rgba(8,18,28,.86); border: 1px solid rgba(90,140,170,.22);
+    font-size: 11.5px; color: #4d555c; padding: 6px 14px; border-radius: 999px;
+    background: rgba(255,255,255,.94); border: 1px solid rgba(30,40,50,.1);
+    box-shadow: 0 4px 14px rgba(40,55,70,.12);
     display: flex; align-items: center; gap: 7px; white-space: nowrap; max-width: 86%; overflow: hidden;
     backdrop-filter: blur(8px);
   }
-  .status i { width: 6px; height: 6px; border-radius: 50%; background: #3fb6d6; display: block; flex: none; }
-  .status.warm { color: #ffd0a4; border-color: rgba(255,176,102,.35); }
-  .status.warm i { background: #ffb066; }
-  .status.cool { color: #9eefff; border-color: rgba(110,242,255,.35); }
-  .status.cool i { background: #6ef2ff; }
+  .status i { width: 6px; height: 6px; border-radius: 50%; background: #c9873a; display: block; flex: none; }
+  .status.warm { color: #9a6218; border-color: rgba(198,146,74,.4); }
+  .status.warm i { background: #dd9440; }
+  .status.cool { color: #2a7392; border-color: rgba(74,150,178,.35); }
+  .status.cool i { background: #4a96b2; }
 
   .hint {
-    position: absolute; right: 16px; bottom: 16px; font-size: 10.5px; color: #5f8ba0;
+    position: absolute; right: 16px; bottom: 16px; font-size: 10.5px; color: #8b9299;
     text-align: right; line-height: 1.7; opacity: 0; transition: .3s; }
   .hint.on { opacity: 1; }
 
   .empty {
     position: absolute; inset: 0; display: grid; place-items: center;
-    font-size: 12px; color: #5f8ba0; pointer-events: none;
+    font-size: 12px; color: #8b9299; pointer-events: none;
   }
 
   .dropmask {
-    position: absolute; inset: 0; border: 1.5px dashed rgba(110,242,255,.55);
-    background: rgba(110,242,255,.05); border-radius: inherit; display: none;
-    align-items: center; justify-content: center; font-size: 12px; color: #bdf6ff;
+    position: absolute; inset: 0; border: 1.5px dashed rgba(198,146,74,.65);
+    background: rgba(255,246,233,.55); border-radius: inherit; display: none;
+    align-items: center; justify-content: center; font-size: 12px; color: #9a6218;
     letter-spacing: .05em; pointer-events: none; z-index: 4;
   }
   .dropmask.on { display: flex; }
@@ -310,45 +311,90 @@ function ringTex() {
 
 function wallTex() {
   const c = document.createElement('canvas');
-  c.width = 8;
-  c.height = 256;
+  c.width = c.height = 256;
   const g = c.getContext('2d');
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, 256, 256);
+  // 乳胶漆的呼吸感：轻微的纵向渐变 + 细颗粒，纯色墙在写实场景里一眼假
   const gr = g.createLinearGradient(0, 0, 0, 256);
-  gr.addColorStop(0, 'rgba(64,144,180,.46)');
-  gr.addColorStop(0.5, 'rgba(28,78,104,.28)');
-  gr.addColorStop(1, 'rgba(8,24,36,.05)');
+  gr.addColorStop(0, 'rgba(255,255,255,0)');
+  gr.addColorStop(0.62, 'rgba(226,219,206,.28)');
+  gr.addColorStop(1, 'rgba(196,186,170,.5)');
   g.fillStyle = gr;
-  g.fillRect(0, 0, 8, 256);
+  g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 3200; i += 1) {
+    const v = 120 + Math.round(Math.random() * 90);
+    g.fillStyle = `rgba(${v},${v - 6},${v - 16},.06)`;
+    g.fillRect(Math.random() * 256, Math.random() * 256, 1.4, 1.4);
+  }
   const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
-// 地板：细密的地砖缝，比纯网格更耐看
+// 地板：橡木长板，横向铺、板缝错开，木纹是画出来的细曲线
 function floorTex() {
   const c = document.createElement('canvas');
-  c.width = c.height = 256;
+  c.width = c.height = 512;
   const g = c.getContext('2d');
-  g.fillStyle = '#1d4a5e';
-  g.fillRect(0, 0, 256, 256);
-  // 每格再叠一层很淡的斜向高光，地砖有反光感
-  const sheen = g.createLinearGradient(0, 0, 256, 256);
-  sheen.addColorStop(0, 'rgba(150,225,255,.10)');
-  sheen.addColorStop(0.5, 'rgba(150,225,255,0)');
-  sheen.addColorStop(1, 'rgba(150,225,255,.08)');
-  g.fillStyle = sheen;
-  g.fillRect(0, 0, 256, 256);
-  g.strokeStyle = 'rgba(140,235,255,.42)';
+  g.fillStyle = '#b08a5e';
+  g.fillRect(0, 0, 512, 512);
+  const plankH = 64;
+  for (let row = 0; row < 512 / plankH; row += 1) {
+    const y = row * plankH;
+    const tone = 162 + Math.round(Math.random() * 20);
+    g.fillStyle = `rgb(${tone + 12},${tone - 26},${tone - 72})`;
+    g.fillRect(0, y + 1.5, 512, plankH - 3);
+    // 板内木纹
+    for (let i = 0; i < 22; i += 1) {
+      g.strokeStyle = `rgba(112,78,46,${0.03 + Math.random() * 0.06})`;
+      g.lineWidth = Math.random() < 0.3 ? 1.6 : 1;
+      const yy = y + 5 + Math.random() * (plankH - 10);
+      g.beginPath();
+      g.moveTo(0, yy);
+      g.bezierCurveTo(170, yy + (Math.random() - 0.5) * 7, 350, yy + (Math.random() - 0.5) * 7, 512, yy);
+      g.stroke();
+    }
+    // 板缝
+    g.fillStyle = 'rgba(92,64,38,.34)';
+    g.fillRect(0, y, 512, 1.6);
+    // 每行错开一道竖缝
+    const cut = (row % 2 ? 128 : 384) + Math.round(Math.random() * 24);
+    g.fillStyle = 'rgba(92,64,38,.28)';
+    g.fillRect(cut, y, 1.6, plankH);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// 瓷砖：厨房、卫生间用浅灰方砖，缝比木地板细
+function tileTex() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#dedbd4';
+  g.fillRect(0, 0, 512, 512);
+  const step = 128;
+  for (let y = 0; y < 512; y += step) {
+    for (let x = 0; x < 512; x += step) {
+      const v = 232 + Math.round(Math.random() * 10);
+      g.fillStyle = `rgb(${v},${v - 2},${v - 8})`;
+      g.fillRect(x + 1.5, y + 1.5, step - 3, step - 3);
+    }
+  }
+  g.strokeStyle = 'rgba(150,146,136,.45)';
   g.lineWidth = 2;
-  for (let i = 0; i <= 4; i += 1) {
-    const p = (i / 4) * 256;
+  for (let i = 0; i <= 512; i += step) {
     g.beginPath();
-    g.moveTo(p, 0);
-    g.lineTo(p, 256);
+    g.moveTo(i, 0);
+    g.lineTo(i, 512);
     g.stroke();
     g.beginPath();
-    g.moveTo(0, p);
-    g.lineTo(256, p);
+    g.moveTo(0, i);
+    g.lineTo(512, i);
     g.stroke();
   }
   const t = new THREE.CanvasTexture(c);
@@ -361,10 +407,27 @@ const HALO_TEX = radialTex('rgba(255,255,255,.95)', 'rgba(200,235,255,.28)');
 const GLOW_TEX = radialTex('rgba(255,255,255,1)', 'rgba(170,235,255,.35)');
 const RING_TEX = ringTex();
 const FLOOR_TEX = floorTex();
+const TILE_TEX = tileTex();
+const WALL_TEX = wallTex();
+// 接触阴影的柔边遮罩：白心到全透明，靠材质的 color+opacity 变暗
+const SHADOW_TEX = radialTex('rgba(255,255,255,1)', 'rgba(255,255,255,0)');
+
+// 写实材质工厂：整个场景靠光照和粗糙度出体积，不再用平涂色块
+function std(color, opt) {
+  const o = opt || {};
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness: o.roughness ?? 0.82,
+    metalness: o.metalness ?? 0.03,
+    ...(o.transparent ? { transparent: true, opacity: o.opacity ?? 1 } : {}),
+    ...(o.map ? { map: o.map } : {}),
+    ...(o.side ? { side: o.side } : {}),
+  });
+}
 
 const WARM = new THREE.Color(0xffb066);
 const COOL = new THREE.Color(0x6ef2ff);
-const OFFLINE = new THREE.Color(0x16323f);
+const OFFLINE = new THREE.Color(0xece9e3);
 
 /* ---------------- 光锥 ---------------- */
 function makeCone(radius, height, color, strength) {
@@ -419,20 +482,39 @@ class RoomScene {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.95;
+    // 写实风格靠的是光：没有阴影，再准的配色也像塑料模型
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x04070d, 0.0085);
+    this.scene.background = new THREE.Color(0xe4e7e9);
+    // 注意：正交相机的机位离场景很远，任何雾都会把整栋房子染成背景灰，写实场景不要雾
 
     this.camera = new THREE.OrthographicCamera(-5, 5, 3, -3, 0.1, 300);
 
-    this.scene.add(new THREE.HemisphereLight(0x4f97b8, 0x081420, 1.7));
-    const key = new THREE.DirectionalLight(0x9bdcf4, 1.05);
-    key.position.set(6, 11, 8);
+    // 写实日照：天光打底、一盏主光投影、一盏冷补光提暗面
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.14));
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xc7bdb0, 0.42);
+    this.scene.add(hemi);
+    this.hemiLight = hemi;
+    const key = new THREE.DirectionalLight(0xfff6e8, 2.4);
+    key.position.set(7.5, 13, 9);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.left = -16;
+    key.shadow.camera.right = 16;
+    key.shadow.camera.top = 16;
+    key.shadow.camera.bottom = -16;
+    key.shadow.camera.near = 1;
+    key.shadow.camera.far = 60;
+    key.shadow.bias = -0.0006;
+    key.shadow.normalBias = 0.02;
     this.scene.add(key);
-    const fill = new THREE.DirectionalLight(0x2f6f8f, 0.45);
-    fill.position.set(-7, 4, -6);
+    this.keyLight = key;
+    const fill = new THREE.DirectionalLight(0xdde9f4, 0.36);
+    fill.position.set(-8, 6, -7);
     this.scene.add(fill);
 
     this.shell = new THREE.Group();
@@ -442,7 +524,7 @@ class RoomScene {
     this.mouse = new THREE.Vector2();
     this.pointer = new THREE.Vector2();
     this.viewYaw = Math.PI / 4;
-    this.viewPitch = 0.6;
+    this.viewPitch = 0.9;
     this.targetYaw = this.viewYaw;
     this.targetPitch = this.viewPitch;
 
@@ -634,27 +716,32 @@ class RoomScene {
     const slabH = 0.14;
     const slab = new THREE.Mesh(
       new THREE.BoxGeometry(w, slabH, d),
-      new THREE.MeshBasicMaterial({ color: 0x0a1c27 })
+      std(0xd8d3ca, { roughness: 0.95 })
     );
     slab.position.y = -slabH / 2;
+    slab.receiveShadow = true;
     g.add(slab);
 
-    // 地板：细砖缝，靠底色和描边出体积，不铺大面积玻璃
-    const tex = FLOOR_TEX.clone();
+    // 地板：木地板为主，厨房卫生间铺瓷砖
+    const type0 = String(room.type || '').toLowerCase();
+    const useTile = type0 === 'kitchen' || type0 === 'bath';
+    const tex = (useTile ? TILE_TEX : FLOOR_TEX).clone();
     tex.needsUpdate = true;
-    tex.repeat.set(Math.max(1, w / 1.6), Math.max(1, d / 1.6));
+    const texScale = useTile ? 1.2 : 2.4;
+    tex.repeat.set(Math.max(1, w / texScale), Math.max(1, d / texScale));
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(w - 0.02, d - 0.02),
-      new THREE.MeshBasicMaterial({ map: tex, color: 0x9fd8ea })
+      std(0xffffff, { map: tex, roughness: 0.6 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = 0.003;
+    floor.receiveShadow = true;
     g.add(floor);
 
     // 四面都是实体墙（不透明）：远侧的后墙、左墙做到顶，近侧的前墙、右墙只砌到 0.9 m，
     // 这样既有"房间被围起来"的实体感，又不会把屋里挡住；壁灯、开关也有墙可挂
     // 墙分内外两面：朝房间那面压暗，朝外那面提亮，斜面看过去才有体积感
-    const nearH = Math.min(0.92, h * 0.34);
+    const nearH = Math.min(0.58, h * 0.21);
     const WALL_IN = WALL_IN_HEX;
     const WALL_OUT = WALL_OUT_HEX;
     const WALL_SIDE = WALL_SIDE_HEX;
@@ -662,11 +749,11 @@ class RoomScene {
 
     // BoxGeometry 面序：+x, -x, +y, -y, +z, -z
     const wallMats = (dir) => {
-      const mk = (c) => new THREE.MeshBasicMaterial({ color: c });
-      const inM = mk(WALL_IN);
-      const outM = mk(WALL_OUT);
-      const sideM = mk(WALL_SIDE); // 墙体端面：太亮会在墙上竖出一道道反光
-      const topM = mk(WALL_TOP);
+      const mk = (c, r) => std(c, { roughness: r ?? 0.92, map: WALL_TEX });
+      const inM = mk(WALL_IN, 0.95);
+      const outM = mk(WALL_OUT, 0.92);
+      const sideM = mk(WALL_SIDE, 0.9);
+      const topM = mk(WALL_TOP, 0.85);
       if (dir === 'back') return [sideM, sideM, topM, sideM, inM, outM];
       if (dir === 'left') return [inM, sideM, topM, sideM, sideM, sideM];
       if (dir === 'front') return [sideM, sideM, topM, sideM, outM, inM];
@@ -678,6 +765,8 @@ class RoomScene {
       const geo = new THREE.BoxGeometry(bw, bh, bd);
       const m = new THREE.Mesh(geo, wallMats(dir));
       m.position.set(px, py, pz);
+      m.castShadow = true;
+      m.receiveShadow = true;
       g.add(m);
       walls.push(m);
       return m;
@@ -689,6 +778,23 @@ class RoomScene {
     const paras = [];
     paras.push(addWall(w + 0.2, nearH, 0.1, 0, nearH / 2, Z1 + 0.05, 'front'));
     paras.push(addWall(0.1, nearH, d + 0.1, X1 + 0.05, nearH / 2, 0, 'right'));
+
+    // 踢脚线：墙脚一圈 9 cm 白条，这是"这是间真房间"最便宜的视觉线索
+    const skirtMat = std(0xf5f2ec, { roughness: 0.6 });
+    const skirts = [];
+    const skirt = (sw, sh, sd, sx, sy, sz) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), skirtMat);
+      m.position.set(sx, sy, sz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      g.add(m);
+      skirts.push(m);
+    };
+    const skH = 0.09;
+    skirt(w, skH, 0.016, 0, skH / 2, Z0 + 0.008);
+    skirt(0.016, skH, d, X0 + 0.008, skH / 2, 0);
+    skirt(w, skH, 0.016, 0, skH / 2, Z1 - 0.008);
+    skirt(0.016, skH, d, X1 - 0.008, skH / 2, 0);
 
     // 墙顶那一圈亮面已经由 Box 的顶面给出，这里只留地面描边
     const topLines = [];
@@ -703,10 +809,7 @@ class RoomScene {
       g.add(obj);
       if (isTop) topLines.push(obj);
     };
-    line([[X0, 0.004, Z0], [X1, 0.004, Z0]], 0x6fe6ff, 0.85);
-    line([[X0, 0.004, Z1], [X1, 0.004, Z1]], 0x6fe6ff, 0.5);
-    line([[X0, 0.004, Z0], [X0, 0.004, Z1]], 0x6fe6ff, 0.5);
-    line([[X1, 0.004, Z0], [X1, 0.004, Z1]], 0x6fe6ff, 0.5);
+    // 房间边界交给墙体和阴影，写实场景里不再描亮线
 
     // 家具：按房型摆，跟着房间一起移动；每件家具自己也是一个可拖的组
     const furn = buildFurniture(room);
@@ -715,6 +818,11 @@ class RoomScene {
       piece.traverse((o) => {
         o.userData.piece = piece;
         o.userData.roomId = room.id;
+        // 统一开阴影：透明的（玻璃隔断等）会投影成一团黑块，跳过
+        if (o.isMesh && !o.material?.transparent) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+        }
       });
     });
     g.add(furn);
@@ -738,6 +846,7 @@ class RoomScene {
       floor,
       paras,
       walls,
+      skirts,
       tops: topLines,
       furn,
       planes: {
@@ -833,18 +942,19 @@ class RoomScene {
 
     if (isCeilingLight) {
       const plate = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.3, 0.31, 0.055, 40),
-        new THREE.MeshStandardMaterial({ color: 0x14313f, metalness: 0.45, roughness: 0.55 })
+        new THREE.CylinderGeometry(0.2, 0.21, 0.045, 40),
+        std(0xf4f2ee, { roughness: 0.45, metalness: 0.05 })
       );
-      plate.position.y = 0.052;
+      plate.position.y = 0.045;
+      plate.castShadow = true;
       g.add(plate);
 
       const face = new THREE.Mesh(
-        new THREE.CircleGeometry(0.275, 40),
-        new THREE.MeshBasicMaterial({ color: 0x16323f, side: THREE.DoubleSide })
+        new THREE.CircleGeometry(0.18, 40),
+        new THREE.MeshBasicMaterial({ color: 0xe8e6e1, side: THREE.DoubleSide })
       );
       face.rotation.x = -Math.PI / 2;
-      face.position.y = 0.081;
+      face.position.y = 0.069;
       g.add(face);
       dev.face = face;
 
@@ -884,14 +994,15 @@ class RoomScene {
         // 壁灯：竖向金属底座贴墙 + 出挑灯臂 + 开口朝下的锥形灯罩，墙上再铺一圈暖光斑
         const back = new THREE.Mesh(
           new THREE.BoxGeometry(0.16, 0.34, 0.055),
-          new THREE.MeshBasicMaterial({ color: 0x2c6379 })
+          std(0xe9e4da, { roughness: 0.5, metalness: 0.12 })
         );
         back.position.set(0, 0, 0.03);
+        back.castShadow = true;
         g.add(back);
         dev.body = back;
 
-        // 背板两侧的亮边 + 中间一条细指示亮条：暗态下也读得出"墙上挂着一块板"
-        const trimMat = new THREE.MeshBasicMaterial({ color: 0x8fdcf2 });
+        // 背板两侧的细边 + 中间一条细指示条：暗态下也读得出"墙上挂着一块板"
+        const trimMat = std(0xc9a86a, { roughness: 0.35, metalness: 0.65 });
         [-0.082, 0.082].forEach((x) => {
           const t = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.34, 0.058), trimMat);
           t.position.set(x, 0, 0.03);
@@ -899,7 +1010,7 @@ class RoomScene {
         });
         const strip = new THREE.Mesh(
           new THREE.BoxGeometry(0.012, 0.22, 0.006),
-          new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, opacity: 0.5 })
+          new THREE.MeshBasicMaterial({ color: 0xffd9a8, transparent: true, opacity: 0.35 })
         );
         strip.position.set(0, -0.02, 0.06);
         g.add(strip);
@@ -907,27 +1018,26 @@ class RoomScene {
 
         const arm = new THREE.Mesh(
           new THREE.BoxGeometry(0.045, 0.045, 0.14),
-          new THREE.MeshStandardMaterial({ color: 0x1d3d4d, metalness: 0.72, roughness: 0.34 })
+          std(0xc9a86a, { roughness: 0.35, metalness: 0.7 })
         );
         arm.position.set(0, 0.13, 0.11);
         g.add(arm);
 
         const shade = new THREE.Mesh(
           new THREE.CylinderGeometry(0.09, 0.19, 0.22, 30, 1, true),
-          new THREE.MeshBasicMaterial({
-            color: 0x16323f, transparent: true, opacity: 0.92, side: THREE.DoubleSide,
-          })
+          std(0xf0ece4, { roughness: 0.55, side: THREE.DoubleSide })
         );
         shade.position.set(0, -0.005, 0.19);
+        shade.castShadow = true;
         g.add(shade);
         dev.face = shade;
-        dev.shadeMix = 0.55; // 罩身只染一半色，光主要从罩口和光锥出来
+        dev.shadeMix = 0.9; // 罩身整体泛光，像磨砂玻璃
 
         // 罩口朝下，亮起来时是一枚发光圆盘
         const mouth = new THREE.Mesh(
           new THREE.CircleGeometry(0.185, 30),
           new THREE.MeshBasicMaterial({
-            color: 0x16323f, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
+            color: 0xeeece7, transparent: true, opacity: 0.9, side: THREE.DoubleSide,
           })
         );
         mouth.rotation.x = Math.PI / 2;
@@ -973,27 +1083,28 @@ class RoomScene {
       } else {
         const pole = new THREE.Mesh(
           new THREE.CylinderGeometry(0.022, 0.022, 1.36, 12),
-          new THREE.MeshStandardMaterial({ color: 0x1d3d4d, metalness: 0.7, roughness: 0.35 })
+          std(0xb9bcc0, { roughness: 0.35, metalness: 0.8 })
         );
         pole.position.y = 0.68;
+        pole.castShadow = true;
         g.add(pole);
 
         const base = new THREE.Mesh(
           new THREE.CylinderGeometry(0.17, 0.19, 0.035, 24),
-          new THREE.MeshBasicMaterial({ color: 0x14313f })
+          std(0x9ea2a6, { roughness: 0.4, metalness: 0.75 })
         );
         base.position.y = 0.018;
         g.add(base);
 
         const shade = new THREE.Mesh(
           new THREE.CylinderGeometry(0.19, 0.24, 0.32, 20, 1, true),
-          new THREE.MeshBasicMaterial({
-            color: 0x16323f, transparent: true, opacity: 0.8, side: THREE.DoubleSide,
-          })
+          std(0xf1ede5, { roughness: 0.6, side: THREE.DoubleSide, transparent: true, opacity: 0.94 })
         );
         shade.position.y = 1.55;
+        shade.castShadow = true;
         g.add(shade);
         dev.face = shade;
+        dev.shadeMix = 0.9;
 
         const halo = new THREE.Sprite(
           new THREE.SpriteMaterial({
@@ -1020,14 +1131,15 @@ class RoomScene {
     } else if (dev.domain === 'climate') {
       const body = new THREE.Mesh(
         new THREE.BoxGeometry(1.0, 0.3, 0.22),
-        new THREE.MeshStandardMaterial({ color: 0x0e2130, metalness: 0.55, roughness: 0.42 })
+        std(0xf2f0ec, { roughness: 0.42, metalness: 0.05 })
       );
+      body.castShadow = true;
       g.add(body);
       dev.body = body;
 
       const vent = new THREE.Mesh(
         new THREE.PlaneGeometry(0.88, 0.05),
-        new THREE.MeshBasicMaterial({ color: 0x6ef2ff, transparent: true, opacity: 0.15 })
+        new THREE.MeshBasicMaterial({ color: 0xcfd5d8, transparent: true, opacity: 0.55 })
       );
       vent.position.set(0, -0.12, 0.115);
       g.add(vent);
@@ -1072,7 +1184,7 @@ class RoomScene {
     } else if (dev.domain === 'cover') {
       dev.panels = [];
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x3f8bab, roughness: 0.62, metalness: 0.05,
+        color: 0xd9d2c4, roughness: 0.85, metalness: 0.0,
         side: THREE.DoubleSide, transparent: true, opacity: 0.46,
       });
       for (let i = 0; i < 4; i += 1) {
@@ -1087,7 +1199,7 @@ class RoomScene {
       }
       const rod = new THREE.Mesh(
         new THREE.BoxGeometry(0.075, 0.055, 1.94),
-        new THREE.MeshStandardMaterial({ color: 0x4f8ba3, metalness: 0.65, roughness: 0.3 })
+        std(0xbfc2c5, { metalness: 0.8, roughness: 0.3 })
       );
       g.add(rod);
       this._layoutCover(dev);
@@ -1095,12 +1207,12 @@ class RoomScene {
     } else if (dev.domain === 'sensor' || dev.domain === 'binary_sensor') {
       const body = new THREE.Mesh(
         new THREE.BoxGeometry(0.21, 0.27, 0.05),
-        new THREE.MeshStandardMaterial({ color: 0x0e2231, metalness: 0.6, roughness: 0.4 })
+        std(0xf4f2ee, { roughness: 0.4, metalness: 0.05 })
       );
       g.add(body);
       const led = new THREE.Mesh(
         new THREE.CircleGeometry(0.026, 14),
-        new THREE.MeshBasicMaterial({ color: 0x6ef2ff, transparent: true, opacity: 0.5 })
+        new THREE.MeshBasicMaterial({ color: 0xd6d3cd, transparent: true, opacity: 0.9 })
       );
       led.position.set(0.045, 0.055, 0.024);
       g.add(led);
@@ -1109,12 +1221,12 @@ class RoomScene {
     } else {
       const body = new THREE.Mesh(
         new THREE.BoxGeometry(0.34, 0.44, 0.07),
-        new THREE.MeshStandardMaterial({ color: 0x0d2231, metalness: 0.65, roughness: 0.35 })
+        std(0xf4f2ee, { roughness: 0.42, metalness: 0.05 })
       );
       g.add(body);
       const face = new THREE.Mesh(
         new THREE.PlaneGeometry(0.27, 0.35),
-        new THREE.MeshBasicMaterial({ color: 0x1d6f8c, transparent: true, opacity: 0.6 })
+        new THREE.MeshBasicMaterial({ color: 0xe6e3dd, transparent: true, opacity: 0.9 })
       );
       face.position.z = 0.038;
       g.add(face);
@@ -1576,7 +1688,7 @@ class RoomScene {
       this.devices.forEach((d) => d.label.classList.remove('sel', 'on'));
     } else {
       this.viewYaw = this.targetYaw = Math.PI / 4;
-      this.viewPitch = this.targetPitch = 0.6;
+      this.viewPitch = this.targetPitch = 0.9;
       this.selectRoom(null);
     }
     this.renderer.domElement.style.cursor = plan ? 'move' : '';
@@ -1611,9 +1723,16 @@ class RoomScene {
       (shell.paras || []).forEach((m) => (m.visible = !plan));
       // 俯视下实墙会压住房间内部，平面图只留地面那一圈
       (shell.walls || []).forEach((m) => (m.visible = !plan));
+      (shell.skirts || []).forEach((m) => (m.visible = !plan));
       // 天花板轮廓会把图纸搅乱，平面视图只留地面那一圈
       (shell.tops || []).forEach((l) => (l.visible = !plan));
     });
+    // 平面图是"图纸"：关掉投影，否则家具拖影会把地面弄得脏兮兮
+    if (this.keyLight) {
+      this.keyLight.castShadow = !plan;
+      this.keyLight.intensity = plan ? 1.25 : 2.4;
+    }
+    if (this.hemiLight) this.hemiLight.intensity = plan ? 0.6 : 0.42;
     // 改完位置立刻刷新矩阵，否则紧随其后的点击会用旧坐标做射线检测
     this.scene?.updateMatrixWorld(true);
   }
@@ -1649,9 +1768,10 @@ class RoomScene {
     this.roomShells.forEach((shell, id) => {
       const on = this.layoutMode && this.selRoom && this.selRoom.id === id;
       const bad = this._overlapRoom && this._overlapRoom.id === id && this._overlaps(this._overlapRoom) > 0.02;
-      shell.floor?.material.color.set(bad ? 0xff9d7a : on ? 0xd7f4ff : 0x9fd8ea);
+      // 地板有木纹/瓷砖贴图，color 只做整体染色：常态纯白=原贴图色，选中/重叠各偏一点暖
+      shell.floor?.material.color.set(bad ? 0xffd9cf : on ? 0xfff3df : 0xffffff);
       (shell.paras || []).forEach((m) => {
-        const c = bad ? 0xe8734e : on ? 0x49b6d4 : WALL_OUT_HEX;
+        const c = bad ? 0xe8a68e : on ? 0xd9c9a8 : WALL_OUT_HEX;
         const list = Array.isArray(m.material) ? m.material : [m.material];
         list.forEach((mm) => mm.color.set(c));
       });
@@ -1925,7 +2045,7 @@ class RoomScene {
         if (dev.pool) {
           dev.pool.material.opacity = dev.level * 0.8;
           dev.pool.scale.setScalar(0.84 + dev.level * 0.28);
-          dev.pool.material.color.copy(COOL).lerp(WARM, dev.level);
+          dev.pool.material.color.copy(new THREE.Color(0xffe6c8)).lerp(WARM, dev.level);
         }
         if (dev.halo) {
           dev.halo.material.opacity = 0.12 + dev.level * 0.3;
@@ -2011,25 +2131,19 @@ class RoomScene {
 // 高度压在 1.2 m 以内，不抢设备的注意力
 // 家具用中性灰蓝（白模感），把高饱和的青留给房间结构与设备，
 // 一眼能分出「房子」和「家具」
-const F_BODY = 0x33454e;
-const F_TOP = 0x536f7b;
-const F_SOFT = 0x3d5158;
-const F_METAL = 0x5a7681;
-const F_EDGE = 0xa8c8d4;
+// 家具用真实家居配色：木、布、石台面、白瓷、哑光金属
+const F_BODY = 0x9a7a58;   // 木色柜体
+const F_TOP = 0xe9e4da;    // 台面
+const F_SOFT = 0x9d8b73;   // 布艺
+const F_METAL = 0xb4b8bb;  // 金属
+const F_EDGE = 0x000000;   // 已不使用棱边线
 
 function furnBox(w, h, d, x, y, z, color, noEdge) {
   const geo = new THREE.BoxGeometry(Math.max(w, 0.04), Math.max(h, 0.03), Math.max(d, 0.04));
-  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: color ?? F_BODY }));
+  const m = new THREE.Mesh(geo, std(color ?? F_BODY, { roughness: 0.78 }));
   m.position.set(x, y + h / 2, z);
-  // 细棱边让家具在大俯视角下也有实体轮廓，不至于糊成一块地板
-  if (!noEdge) {
-    m.add(
-      new THREE.LineSegments(
-        new THREE.EdgesGeometry(geo),
-        new THREE.LineBasicMaterial({ color: F_EDGE, transparent: true, opacity: 0.32 })
-      )
-    );
-  }
+  m.castShadow = true;
+  m.receiveShadow = true;
   return m;
 }
 
@@ -2059,6 +2173,27 @@ function furnPiece(host, key, x, z, build) {
   g.userData.fkey = key;
   g.position.set(x, 0, z);
   build(g);
+
+  // 接触阴影：家具落在木地板上的那圈暗，比方向光投影更能让东西"站住"
+  const box = new THREE.Box3().setFromObject(g);
+  const sx = Math.max(0.2, box.max.x - box.min.x);
+  const sz = Math.max(0.2, box.max.z - box.min.z);
+  // setFromObject 得到的是世界坐标（g 已经被摆到位），转回本组局部坐标再挂
+  const cx = (box.min.x + box.max.x) / 2 - g.position.x;
+  const cz = (box.min.z + box.max.z) / 2 - g.position.z;
+  const shadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.5, 28),
+    new THREE.MeshBasicMaterial({
+      map: SHADOW_TEX, color: 0x3a2f24, transparent: true, opacity: 0.28,
+      depthWrite: false, blending: THREE.NormalBlending,
+    })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.set(cx, 0.012, cz);
+  shadow.scale.set(sx * 1.35, sz * 1.35, 1);
+  shadow.renderOrder = 1;
+  g.add(shadow);
+
   host.add(g);
   return g;
 }
@@ -2074,22 +2209,34 @@ function buildFurniture(room) {
     // 沙发靠左墙、沿墙摆；电视柜靠右墙对着沙发；中间一张茶几
     const L = Math.min(2.1, Math.max(1.4, d * 0.55));
     furnPiece(group, 'sofa', X0 + 0.45 + gap, 0, (g) => {
-      g.add(furnTop(0.9, 0.36, L, 0, 0, 0, F_SOFT, 0x455b64));
-      g.add(furnBox(0.15, 0.44, L, -0.37, 0.36, 0, F_SOFT)); // 靠背贴墙
-      g.add(furnBox(0.9, 0.2, 0.13, 0, 0.36, -L / 2 + 0.065, F_SOFT));
-      g.add(furnBox(0.9, 0.2, 0.13, 0, 0.36, L / 2 - 0.065, F_SOFT));
-      g.add(furnBox(0.02, 0.06, L * 0.72, 0.06, 0.36, 0, 0x27363c)); // 坐垫分缝
+      g.add(furnTop(0.9, 0.16, L, 0, 0, 0, 0x8f7c66, 0x8f7c66)); // 沙发底座
+      g.add(furnBox(0.86, 0.14, L - 0.3, 0.02, 0.16, 0, 0xb3a48c)); // 坐垫
+      g.add(furnBox(0.16, 0.44, L, -0.37, 0.16, 0, 0x9d8b73, true)); // 靠背贴墙
+      g.add(furnBox(0.86, 0.12, 0.14, 0, 0.3, -L / 2 + 0.07, 0xb3a48c)); // 扶手
+      g.add(furnBox(0.86, 0.12, 0.14, 0, 0.3, L / 2 - 0.07, 0xb3a48c));
+      g.add(furnBox(0.2, 0.06, 0.24, -0.2, 0.3, -L * 0.28, 0xc4b49c, true)); // 抱枕
+      g.add(furnBox(0.2, 0.06, 0.24, -0.2, 0.3, L * 0.22, 0xc4b49c, true));
     });
     furnPiece(group, 'tea', X0 + 1.5, 0, (g) => {
-      g.add(furnTop(0.52, 0.28, Math.min(1.05, L * 0.6), 0, 0, 0, F_BODY, F_TOP));
+      const tl = Math.min(1.05, L * 0.6);
+      g.add(furnBox(1.8, 0.012, 1.5, 0, 0, 0, 0xd9d3c7)); // 地毯
+      g.add(furnBox(1.86, 0.011, 0.06, 0, 0, -0.76, 0xc7bfb0)); // 地毯包边
+      g.add(furnBox(1.86, 0.011, 0.06, 0, 0, 0.76, 0xc7bfb0));
+      g.add(furnBox(0.5, 0.04, tl, 0, 0.26, 0, 0xa9825a)); // 桌面
+      [-0.2, 0.2].forEach((sx) => {
+        g.add(furnBox(0.04, 0.26, 0.04, sx, 0, -tl / 2 + 0.06, 0x8a6a46));
+        g.add(furnBox(0.04, 0.26, 0.04, sx, 0, tl / 2 - 0.06, 0x8a6a46));
+      });
     });
     furnPiece(group, 'tv', X1 - 0.24 - gap, 0, (g) => {
-      g.add(furnTop(0.32, 0.4, Math.min(1.8, d * 0.5), 0, 0, 0, F_METAL, 0x6a8794));
-      g.add(furnBox(0.05, 0.62, Math.min(1.3, d * 0.36), -0.15, 0.5, 0, 0x27363c));
+      g.add(furnTop(0.36, 0.42, Math.min(1.8, d * 0.5), 0, 0, 0, 0xe8e5de, 0xe8e5de));
+      g.add(furnBox(0.06, 0.72, Math.min(1.3, d * 0.36), -0.16, 0.48, 0, 0x22252a)); // 电视
+      g.add(furnBox(0.02, 0.6, Math.min(1.24, d * 0.34), -0.2, 0.54, 0, 0x2e343c, true));
     });
     furnPiece(group, 'plant', X1 - 0.34 - gap, Z1 - 0.34 - gap, (g) => {
-      g.add(furnTop(0.3, 0.32, 0.3, 0, 0, 0, 0x2c4a44, 0x3a6b5c));
-      g.add(furnBox(0.34, 0.48, 0.34, 0, 0.32, 0, 0x39684f));
+      g.add(furnBox(0.3, 0.34, 0.3, 0, 0, 0, 0xb5735a)); // 陶盆
+      g.add(furnBox(0.34, 0.44, 0.34, 0, 0.34, 0, 0x4e7a4a)); // 枝叶
+      g.add(furnBox(0.22, 0.24, 0.22, 0.02, 0.74, 0.02, 0x5a8a54));
     });
 
   } else if (type === 'master' || type === 'bedroom') {
@@ -2097,20 +2244,29 @@ function buildFurniture(room) {
     const bw = Math.min(1.62, Math.max(1.2, w * 0.55));
     const bl = Math.min(2.05, Math.max(1.6, d * 0.62));
     furnPiece(group, 'bed', 0, Z0 + bl / 2 + gap, (g) => {
-      g.add(furnTop(bw, 0.42, bl, 0, 0, 0, 0x3d5158, 0x53707c));
-      g.add(furnBox(bw, 0.56, 0.09, 0, 0.42, -bl / 2 + 0.045, 0x33454e)); // 床头板
-      g.add(furnBox(bw * 0.94, 0.1, bl * 0.58, 0, 0.42, bl * 0.34, 0x7fa9b8)); // 被子
-      g.add(furnBox(bw * 0.34, 0.12, 0.3, -bw * 0.2, 0.42, -bl * 0.3, 0xb6d2dc));
-      g.add(furnBox(bw * 0.34, 0.12, 0.3, bw * 0.2, 0.42, -bl * 0.3, 0xb6d2dc));
+      g.add(furnBox(bw, 0.3, bl, 0, 0, 0, 0xa9865e)); // 木床架
+      g.add(furnBox(bw - 0.06, 0.16, bl - 0.08, 0, 0.3, 0, 0xf2efe8)); // 床垫
+      g.add(furnBox(bw, 0.62, 0.09, 0, 0.3, -bl / 2 + 0.045, 0x8f7150)); // 床头板
+      g.add(furnBox(bw - 0.1, 0.09, bl * 0.6, 0, 0.46, bl * 0.32, 0xb9c8d4)); // 被子
+      g.add(furnBox(bw - 0.1, 0.05, 0.18, 0, 0.55, bl * 0.02, 0xe6edf2)); // 被头翻边
+      g.add(furnBox(bw * 0.32, 0.13, 0.28, -bw * 0.2, 0.46, -bl * 0.3, 0xfaf8f4));
+      g.add(furnBox(bw * 0.32, 0.13, 0.28, bw * 0.2, 0.46, -bl * 0.3, 0xfaf8f4));
     });
     furnPiece(group, 'n1', -bw / 2 - 0.3, Z0 + 0.3, (g) => {
-      g.add(furnTop(0.42, 0.4, 0.38, 0, 0, 0, F_BODY, F_TOP));
+      g.add(furnTop(0.42, 0.4, 0.38, 0, 0, 0, 0xa9865e, 0xb99668));
+      g.add(furnBox(0.14, 0.2, 0.14, 0, 0.4, 0, 0xd8cfc0)); // 台灯
     });
     furnPiece(group, 'n2', bw / 2 + 0.3, Z0 + 0.3, (g) => {
-      g.add(furnTop(0.42, 0.4, 0.38, 0, 0, 0, F_BODY, F_TOP));
+      g.add(furnTop(0.42, 0.4, 0.38, 0, 0, 0, 0xa9865e, 0xb99668));
+      g.add(furnBox(0.14, 0.2, 0.14, 0, 0.4, 0, 0xd8cfc0));
     });
     furnPiece(group, 'wardrobe', X1 - 0.28 - gap, Z1 - Math.min(1.0, d * 0.3), (g) => {
-      g.add(furnTop(0.56, 1.25, Math.min(1.7, d * 0.45), 0, 0, 0, 0x2b3a42, 0x41555e));
+      const wl = Math.min(1.7, d * 0.45);
+      g.add(furnTop(0.56, 1.28, wl, 0, 0, 0, 0xeceae4, 0xf6f4ef));
+      g.add(furnBox(0.01, 1.1, 0.012, -0.285, 0.1, -wl / 2 + wl / 2, 0xc9c5be, true)); // 门缝
+      [-0.25, 0.25].forEach((hz) => {
+        g.add(furnBox(0.02, 0.16, 0.02, -0.29, 0.6, hz, 0xa8a49c)); // 拉手
+      });
     });
 
   } else if (type === 'kitchen') {
@@ -2118,39 +2274,51 @@ function buildFurniture(room) {
     const cD = 0.58;
     const backW = Math.max(1.2, w - 0.6);
     furnPiece(group, 'counter-back', 0, Z0 + cD / 2 + gap, (g) => {
-      g.add(furnTop(backW, 0.86, cD, 0, 0, 0, F_BODY, 0x5c7d89));
+      g.add(furnTop(backW, 0.86, cD, 0, 0, 0, 0xe8e5de, 0xdedbd2));
     });
     furnPiece(group, 'counter-left', X0 + cD / 2 + gap, 0, (g) => {
-      g.add(furnTop(cD, 0.86, Math.max(0.8, d - 1.2), 0, 0, 0, F_BODY, 0x5c7d89));
+      g.add(furnTop(cD, 0.86, Math.max(0.8, d - 1.2), 0, 0, 0, 0xe8e5de, 0xdedbd2));
     });
     furnPiece(group, 'hob', -backW * 0.2, Z0 + cD / 2 + gap, (g) => {
-      g.add(furnBox(0.46, 0.03, 0.36, 0, 0.86, 0, 0x27363c));
-      g.add(furnBox(0.46, 0.02, 0.36, 0, 0.86, 0, 0x27363c));
+      g.add(furnBox(0.5, 0.015, 0.4, 0, 0.86, 0, 0x2a2c30)); // 黑晶玻璃灶面
+      g.add(furnBox(0.14, 0.01, 0.14, -0.1, 0.875, 0, 0x4a4e54, true));
+      g.add(furnBox(0.14, 0.01, 0.14, 0.1, 0.875, 0, 0x4a4e54, true));
     });
     furnPiece(group, 'cabinet', 0, Z0 + 0.22, (g) => {
-      g.add(furnBox(Math.min(1.6, w * 0.5), 0.58, 0.32, 0, 1.52, 0, 0x41555e));
+      g.add(furnBox(Math.min(1.6, w * 0.5), 0.6, 0.34, 0, 1.5, 0, 0xeceae4)); // 吊柜
     });
 
   } else if (type === 'bath' || type === 'bathroom') {
     // 马桶靠右墙、洗手台靠后墙、淋浴区占前右角
     furnPiece(group, 'wc', X1 - 0.34 - gap, Z0 + 0.6, (g) => {
-      g.add(furnTop(0.4, 0.38, 0.56, 0, 0, 0, 0x3d5158, 0x53707c));
-      g.add(furnBox(0.4, 0.32, 0.15, 0, 0.38, -0.21, 0x33454e));
+      g.add(furnTop(0.4, 0.38, 0.56, 0, 0, 0, 0xf4f2ee, 0xf4f2ee)); // 白瓷
+      g.add(furnBox(0.4, 0.34, 0.16, 0, 0.38, -0.22, 0xf4f2ee)); // 水箱
+      g.add(furnBox(0.34, 0.06, 0.4, 0, 0.38, 0.04, 0xfaf8f5, true)); // 圈
     });
     furnPiece(group, 'sink', X0 + 0.55, Z0 + 0.28 + gap, (g) => {
-      g.add(furnTop(0.86, 0.78, 0.44, 0, 0, 0, F_BODY, 0x5c7d89));
-      g.add(furnBox(0.34, 0.05, 0.28, 0, 0.78, 0.02, 0x8fb4c1));
+      g.add(furnTop(0.86, 0.78, 0.44, 0, 0, 0, 0xece9e3, 0xe4e1da));
+      g.add(furnBox(0.4, 0.06, 0.3, 0, 0.78, 0.02, 0xfaf8f5)); // 台盆
+      g.add(furnBox(0.03, 0.2, 0.06, 0, 0.84, -0.14, 0xa8a49c)); // 龙头
     });
     furnPiece(group, 'shower', X1 - 0.72, Z1 - 0.72, (g) => {
-      g.add(furnBox(1.0, 0.04, 1.0, 0, 0.02, 0, 0x27363c));
-      g.add(furnLine([[-0.5, 0, -0.5], [0.5, 0, -0.5]], 0x9fc0cc, 0.4));
-      g.add(furnLine([[-0.5, 0, -0.5], [-0.5, 0, 0.5]], 0x9fc0cc, 0.4));
+      g.add(furnBox(1.0, 0.05, 1.0, 0, 0.02, 0, 0xf0eeea)); // 淋浴盘
+      const glass = std(0xbfd8dd, { roughness: 0.12, metalness: 0.0, transparent: true, opacity: 0.36 });
+      const g1 = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.9, 0.02), glass);
+      g1.position.set(0, 0.95, -0.5);
+      g.add(g1);
+      const g2 = new THREE.Mesh(new THREE.BoxGeometry(0.02, 1.9, 1.0), glass);
+      g2.position.set(-0.5, 0.95, 0);
+      g.add(g2);
     });
 
   } else if (type === 'dining') {
     // 餐桌 + 四把椅子，椅子朝桌子摆
     furnPiece(group, 'table', 0, 0, (g) => {
-      g.add(furnTop(1.35, 0.74, 0.85, 0, 0, 0, F_BODY, 0x5c7d89));
+      g.add(furnBox(1.35, 0.05, 0.85, 0, 0.7, 0, 0xb08c62)); // 桌面
+      [-0.55, 0.55].forEach((sx) => {
+        g.add(furnBox(0.07, 0.7, 0.07, sx, 0, -0.32, 0x9a7a55));
+        g.add(furnBox(0.07, 0.7, 0.07, sx, 0, 0.32, 0x9a7a55));
+      });
     });
     [
       ['chair1', -0.42, -0.86, 0],
@@ -2160,40 +2328,53 @@ function buildFurniture(room) {
     ].forEach(([key, cx, cz, rot]) => {
       furnPiece(group, key, cx, cz, (g) => {
         if (rot) g.rotation.y = (rot * Math.PI) / 180;
-        g.add(furnTop(0.42, 0.44, 0.42, 0, 0, 0, 0x3d5158, 0x455b64));
-        g.add(furnBox(0.42, 0.36, 0.06, 0, 0.44, -0.18, 0x3d5158));
+        g.add(furnBox(0.42, 0.05, 0.42, 0, 0.42, 0, 0xb08c62)); // 坐面
+        g.add(furnBox(0.38, 0.42, 0.05, 0, 0.47, -0.19, 0xa9825a)); // 靠背
+        [-0.16, 0.16].forEach((sx) => {
+          g.add(furnBox(0.04, 0.42, 0.04, sx, 0, -0.16, 0x9a7a55));
+          g.add(furnBox(0.04, 0.42, 0.04, sx, 0, 0.16, 0x9a7a55));
+        });
       });
     });
 
   } else if (type === 'study') {
     // 书桌靠前墙、椅子面向书桌、书架靠左墙
     furnPiece(group, 'desk', 0, Z1 - 0.34 - gap, (g) => {
-      g.add(furnTop(Math.min(1.4, w * 0.65), 0.74, 0.6, 0, 0, 0, F_BODY, 0x5c7d89));
+      const dw = Math.min(1.4, w * 0.65);
+      g.add(furnBox(dw, 0.05, 0.6, 0, 0.7, 0, 0xb08c62));
+      [-1, 1].forEach((s) => {
+        g.add(furnBox(0.05, 0.7, 0.5, (s * dw) / 2 - s * 0.05, 0, 0, 0x9a7a55));
+      });
     });
     furnPiece(group, 'chair', 0, Z1 - 1.05, (g) => {
-      g.add(furnTop(0.42, 0.46, 0.42, 0, 0, 0, 0x3d5158, 0x455b64));
-      g.add(furnBox(0.42, 0.36, 0.06, 0, 0.46, 0.18, 0x3d5158));
+      g.add(furnBox(0.42, 0.05, 0.42, 0, 0.42, 0, 0x5a6670)); // 办公椅坐面
+      g.add(furnBox(0.4, 0.44, 0.05, 0, 0.47, 0.19, 0x4e5a64));
+      g.add(furnBox(0.06, 0.4, 0.06, 0, 0.02, 0, 0x3d454c));
     });
     furnPiece(group, 'shelf', X0 + 0.2 + gap, Z0 + 0.85, (g) => {
-      g.add(furnTop(0.36, 1.35, 1.1, 0, 0, 0, 0x2b3a42, 0x41555e));
+      g.add(furnTop(0.36, 1.35, 1.1, 0, 0, 0, 0xeceae4, 0xf6f4ef));
+      [0.35, 0.7, 1.05].forEach((sy) => {
+        g.add(furnBox(0.34, 0.03, 1.06, 0, sy, 0, 0xd9d5cd, true)); // 层板
+      });
     });
 
   } else if (type === 'balcony') {
     // 洗衣机 + 晾衣杆
     furnPiece(group, 'washer', X0 + 0.38 + gap, Z0 + 0.38 + gap, (g) => {
-      g.add(furnTop(0.62, 0.85, 0.62, 0, 0, 0, F_BODY, 0x5c7d89));
-      g.add(furnBox(0.3, 0.3, 0.02, 0, 0.42, 0.31, 0x8fb4c1));
+      g.add(furnTop(0.62, 0.85, 0.62, 0, 0, 0, 0xf0eeea, 0xe4e1da));
+      g.add(furnBox(0.3, 0.3, 0.03, 0, 0.42, 0.31, 0x9aa4ab)); // 舱门
+      g.add(furnBox(0.22, 0.22, 0.02, 0, 0.46, 0.33, 0x5b6a74, true));
     });
     furnPiece(group, 'rack', 0, Z1 - 0.3, (g) => {
-      g.add(furnLine([[-w / 2 + 0.3, 1.5, 0], [w / 2 - 0.3, 1.5, 0]], 0x9fc0cc, 0.35));
-      g.add(furnLine([[-w / 2 + 0.3, 1.5, 0], [-w / 2 + 0.3, 0, 0]], 0x9fc0cc, 0.16));
-      g.add(furnLine([[w / 2 - 0.3, 1.5, 0], [w / 2 - 0.3, 0, 0]], 0x9fc0cc, 0.16));
+      g.add(furnLine([[-w / 2 + 0.3, 1.5, 0], [w / 2 - 0.3, 1.5, 0]], 0xb9bec2, 0.85));
+      g.add(furnLine([[-w / 2 + 0.3, 1.5, 0], [-w / 2 + 0.3, 0, 0]], 0xb9bec2, 0.5));
+      g.add(furnLine([[w / 2 - 0.3, 1.5, 0], [w / 2 - 0.3, 0, 0]], 0xb9bec2, 0.5));
     });
 
   } else {
     // 其他房型：一条矮柜兜底，免得太空
     furnPiece(group, 'low', 0, Z1 - 0.26 - gap, (g) => {
-      g.add(furnTop(Math.min(1.2, w * 0.5), 0.86, 0.34, 0, 0, 0, F_BODY, 0x5c7d89));
+      g.add(furnTop(Math.min(1.2, w * 0.5), 0.86, 0.34, 0, 0, 0, 0xeceae4, 0xf6f4ef));
     });
   }
 
@@ -3120,7 +3301,8 @@ class HdlLinkRoomPanel extends HTMLElement {
   set narrow(_v) {}
 
   connectedCallback() {
-    this.style.background = '#03060a';
+    // 背景交还给 HA 主题：写实场景压在纯黑底上会很割裂
+    this.style.background = 'var(--primary-background-color, #eef1f3)';
   }
 
   disconnectedCallback() {
