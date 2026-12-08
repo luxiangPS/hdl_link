@@ -12,7 +12,7 @@
   ],
   "after_dependencies": [],
   "documentation": "https://github.com/luxiangPS/hdl_link",
-  "integration_type": "hub",
+  "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/luxiangPS/hdl_link/issues",
   "loggers": [
