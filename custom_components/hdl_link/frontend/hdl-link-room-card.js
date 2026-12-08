@@ -325,6 +325,7 @@ const CSS = `
   .dcard .dbtn.on { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
   .dcard .dbtn.wide { flex: 1; text-align: center; }
   .dcard .dbtn.pct { flex: 1; min-width: 0; padding: 5px 0; text-align: center; }
+  .dcard .dnote { font-size: 11px; color: var(--ui-ink-dim); margin-top: 9px; line-height: 1.5; }
 
   .dropmask {
     position: absolute; inset: 0; border: 1.5px dashed color-mix(in srgb, var(--ui-warm) 65%, transparent);
@@ -1749,8 +1750,16 @@ class RoomScene {
     el.addEventListener('click', (ev) => {
       if (swallowClick) return;
       if (this.layoutMode) {
+        // 平面里点设备一样弹详情卡；点空地才是选房间
+        const dev = this._pick(ev);
+        if (dev) {
+          this.hooks.onPick?.(dev);
+          return;
+        }
         const r = this._pickRoom(ev.clientX, ev.clientY);
         this.selectRoom(r?.room || null);
+        // 点空白：关掉详情卡；若手上还有待放的设备，就落在这
+        this.hooks.onBlank?.(ev);
         return;
       }
       const dev = this._pick(ev);
@@ -1934,8 +1943,8 @@ class RoomScene {
           plan ? 0.02 : dev.targetPos.y,
           dev.targetPos.z
         );
-        // 命中盒不跟着视觉缩小：平面图里点中率优先
-        dev.hit.scale.setScalar(1);
+        // 命中盒不跟着视觉缩小，平面里还放大一点：设备标记只有 0.55 倍，点中率优先
+        dev.hit.scale.setScalar(plan ? 1.4 : 1);
       }
       if (dev.pool) dev.pool.position.y = plan ? 0 : dev.poolY;
       // 图纸上字要短：切平面换短名，回 3D 用全名
@@ -2763,9 +2772,8 @@ class RoomView {
 
     this.scene = new RoomScene(this.el.scene, this.el.labels, {
       onPick: (dev) => {
-        // 3D 里点设备先看详情，开关都在卡片上；平面里点位太密，仍按原样直接控制
-        if (this.scene && this.scene.viewMode === 'plan') this._control(dev);
-        else this._openDev(dev);
+        // 3D 和平面都先弹详情卡：状态、指标、开关都在卡片上点
+        this._openDev(dev);
       },
       onSelect: (dev) => {
         if (dev) this._status(`${dev.name} · 拖动可改位置`, 'cool');
@@ -2902,8 +2910,8 @@ class RoomView {
     this._renderRoomList();
     this._status(
       plan
-        ? '平面布局 · 拖房间 / 拖设备 / 拖家具，松手即保存'
-        : '3D 状态 · 点设备看详情，拖空白处转视角',
+        ? '平面布局 · 点设备看详情并控制，拖设备 / 家具 / 房间即可挪位'
+        : '3D 状态 · 点设备看详情并控制，拖空白处转视角',
       plan ? 'cool' : ''
     );
   }
@@ -2933,8 +2941,8 @@ class RoomView {
 
   _syncHint() {
     this.el.hint.textContent = this._plan
-      ? '拖房间移动整间 · 拖设备/家具单独摆 · 拖空白平移图纸'
-      : '拖空白处转视角 · 点设备看详情 · 切到平面才动布局';
+      ? '点设备看详情并控制 · 拖设备/家具/房间改位置 · 拖空白平移图纸'
+      : '点设备看详情并控制 · 拖空白处转视角';
     this.el.hint.classList.add('on');
   }
 
@@ -3535,6 +3543,12 @@ class RoomView {
     } else if (dev.domain === 'fan') {
       rows.push(['状态', on ? '开' : '关']);
       if (a.percentage !== undefined) rows.push(['档位', `${a.percentage}%`]);
+    } else if (dev.domain === 'lock') {
+      const LOCK_LABEL = { locked: '已上锁', unlocked: '未上锁', jammed: '卡住了' };
+      rows.push(['状态', LOCK_LABEL[st?.state] || st?.state || '—']);
+    } else if (dev.domain === 'scene') {
+      rows.push(['类型', '场景']);
+      rows.push(['房间', dev.room?.name || '—']);
     } else {
       rows.push(['状态', `${st?.state ?? '—'}${a.unit_of_measurement ? ` ${a.unit_of_measurement}` : ''}`]);
     }
@@ -3579,6 +3593,18 @@ class RoomView {
       add('按下', () => this._devCall('button', 'press', { entity_id: eid }), true);
     } else if (dev.domain === 'switch' || dev.domain === 'fan') {
       add(on ? '关闭' : '打开', () => this._devCall('homeassistant', 'toggle', { entity_id: eid }), true);
+    } else if (dev.domain === 'scene') {
+      add('激活', () => this._devCall('scene', 'turn_on', { entity_id: eid }), true);
+    } else if (dev.domain === 'lock') {
+      const locked = st?.state === 'locked';
+      add(locked ? '开锁' : '上锁', () => this._devCall('lock', locked ? 'unlock' : 'lock', { entity_id: eid }), true);
+    }
+
+    if (!this.el.dacts.children.length) {
+      const note = document.createElement('div');
+      note.className = 'dnote';
+      note.textContent = '这类设备只能看状态，没有可下发的动作';
+      this.el.dacts.appendChild(note);
     }
   }
 
