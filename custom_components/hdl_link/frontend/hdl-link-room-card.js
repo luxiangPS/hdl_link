@@ -31,6 +31,16 @@ const DEVICE_PRIORITY = {
 };
 const ROOM_CAP = 40;
 
+// 「通道 01」「通用开关号-100」这类是网关自己编的号，不是人起的名字：
+// 只看数字结尾 + 通用词打头的就算自动编号，用来做「只显示已命名设备」的筛选
+const AUTO_NAME_RE = /^(?:通道|通用开关号|开关号|开关|按键|场景|回路|服务灯|灯光|灯|显示|按钮|传感器)\s*[-_#]?\s*\d+$/;
+const isNamedDevice = (name) => {
+  const s = String(name || '').trim();
+  if (!s) return false;
+  if (!/\d/.test(s)) return true; // 名里没有数字，基本是人自己起的
+  return !AUTO_NAME_RE.test(s);
+};
+
 // 墙体配色：朝房间那面是暖白乳胶漆，朝外那面稍暗，墙顶压一条浅色收边
 const WALL_IN_HEX = 0xe2dbcd;
 const WALL_OUT_HEX = 0xd5cfc4;
@@ -130,6 +140,12 @@ const CSS = `
   .btn:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 45%, transparent); }
   .btn.active { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
   .btn.warm.active { background: linear-gradient(180deg,#e8a86a,#cf8144); }
+  /* 筛选按钮是"状态显示"，用淡底区分，别和 3D/平面的分段开关抢眼 */
+  .btn.nameBtn.active {
+    color: var(--ui-accent); font-weight: 600;
+    background: color-mix(in srgb, var(--ui-warm) 16%, var(--ui-glass));
+    border-color: color-mix(in srgb, var(--ui-warm) 50%, transparent);
+  }
 
   /* 模式开关：查看 / 设计 */
   .seg {
@@ -2619,6 +2635,14 @@ class RoomView {
     this._template = '2b1l';
     this._floors = 1;
 
+    // 默认只看人起过名字的设备：一百多台里大半是网关自动编号的通道
+    try {
+      const saved = localStorage.getItem('hdl_link_only_named');
+      this.onlyNamed = saved === null ? true : saved === '1';
+    } catch (_e) {
+      this.onlyNamed = true;
+    }
+
     root.innerHTML = `
       <div class="wrap">
         <div class="scene"></div>
@@ -2632,6 +2656,7 @@ class RoomView {
         </div>
         <div class="tools">
           <div class="seg"><i class="segv on">3D</i><i class="segp">平面</i></div>
+          <div class="btn nameBtn">已命名</div>
           <div class="btn drawerBtn">设备</div>
           <div class="btn menuBtn">户型</div>
         </div>
@@ -2692,6 +2717,7 @@ class RoomView {
       radd: root.querySelector('.radd'),
       cnt: root.querySelector('.cnt'),
       drawerBtn: root.querySelector('.drawerBtn'),
+      nameBtn: root.querySelector('.nameBtn'),
       menuBtn: root.querySelector('.menuBtn'),
       menu: root.querySelector('.menu'),
       tmpl: root.querySelector('.tmpl'),
@@ -2807,6 +2833,7 @@ class RoomView {
 
     this.el.segv.addEventListener('click', () => this._setView('3d'));
     this.el.segp.addEventListener('click', () => this._setView('plan'));
+    this.el.nameBtn.addEventListener('click', () => this._toggleNamed());
     this.el.drawerBtn.addEventListener('click', () => this._openSide('dev'));
     this.el.sclose.addEventListener('click', () => this._openSide(null));
     this.el.stabs.forEach((st) =>
@@ -3129,7 +3156,9 @@ class RoomView {
     const inFloor = this._devices.filter((d) => roomIds.has(d.room_id));
 
     const rank = (d) => DEVICE_PRIORITY[d.domain] ?? 9;
-    const sorted = [...inFloor].sort(
+    // 「已命名」模式下先剔掉自动编号的通道：图纸上只留真看得懂的名字
+    const pool = this.onlyNamed ? inFloor.filter((d) => isNamedDevice(d.name)) : inFloor;
+    const sorted = [...pool].sort(
       (a, b) => rank(a) - rank(b) || String(a.name).localeCompare(String(b.name), 'zh')
     );
     const shown = this._showAll ? sorted : sorted.slice(0, ROOM_CAP);
@@ -3139,8 +3168,14 @@ class RoomView {
     this.scene.setStates((eid) => this.hass?.states?.[eid]);
 
     const area = rooms.reduce((sum, r) => sum + (Number(r.w) || 0) * (Number(r.d) || 0), 0);
-    this.el.meta.textContent =
-      `${rooms.length} 个房间 · ${area.toFixed(1)} ㎡ · ${shown.length}/${inFloor.length} 个设备`;
+    const devText = this.onlyNamed
+      ? `${shown.length} 个已命名 / ${inFloor.length} 个设备`
+      : `${shown.length}/${inFloor.length} 个设备`;
+    this.el.meta.textContent = `${rooms.length} 个房间 · ${area.toFixed(1)} ㎡ · ${devText}`;
+
+    // 顶部按钮就是当前筛选状态的显示器
+    this.el.nameBtn.textContent = this.onlyNamed ? '已命名' : '全部';
+    this.el.nameBtn.classList.toggle('active', this.onlyNamed);
 
     this._renderFloors();
     this._renderChips(sorted, shown, hidden);
@@ -3158,16 +3193,41 @@ class RoomView {
     this.el.net.classList.toggle('on', this._offline);
     this._syncHint();
 
+    this.el.empty.textContent = !shown.length && this.onlyNamed && inFloor.length
+      ? '这一层都是网关自动编号的通道 · 点右上「全部」看所有设备'
+      : '这一层还没有设备';
     this.el.empty.style.display = shown.length ? 'none' : 'grid';
     if (!this._plan) {
-      const rooms = this._floor?.rooms || [];
+      const rooms2 = this._floor?.rooms || [];
       this._status(
         shown.length
-          ? `${rooms.length} 间房 · ${shown.length}/${this._devices.length} 台设备已摆进房间`
-          : '这一层还没有设备 · 右侧「设备」里拖一台进来',
+          ? `${rooms2.length} 间房 · ${shown.length}/${this._devices.length} 台设备已摆进房间${
+              this.onlyNamed ? ' · 只看已命名' : ''
+            }`
+          : this.onlyNamed && inFloor.length
+            ? '已命名设备为 0 · 点右上「全部」显示所有通道'
+            : '这一层还没有设备 · 右侧「设备」里拖一台进来',
         ''
       );
     }
+  }
+
+  // 「只显示已命名设备 / 全部」：151 台里大半是网关自动编号，一次看全反而读不出重点
+  _toggleNamed() {
+    this.onlyNamed = !this.onlyNamed;
+    try {
+      localStorage.setItem('hdl_link_only_named', this.onlyNamed ? '1' : '0');
+    } catch (_e) {
+      // 隐私模式下写不进去，不影响当前会话
+    }
+    this._render();
+    const hid = (this._devices || []).filter((d) => !isNamedDevice(d.name)).length;
+    this._status(
+      this.onlyNamed
+        ? `只显示已命名设备 · 隐去 ${hid} 台自动编号的通道`
+        : `显示全部设备 · 共 ${(this._devices || []).length} 台`,
+      'cool'
+    );
   }
 
   _renderFloors() {
