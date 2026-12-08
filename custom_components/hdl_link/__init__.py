@@ -203,9 +203,12 @@ async def async_remove_config_entry_device(
     return True
 
 
-@callback
-def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """选项/数据变更后重载。
+
+    HA 2026.12 起 ConfigEntry 通知监听器时会直接把它当协程交给
+    async_create_task，同步回调（返回 None）会抛
+    ``TypeError: a coroutine was expected, got None`` —— 所以这里必须是 async。
 
     用 async_schedule_reload：在监听回调里直接 await async_reload 会被
     HA 2026.12 视为非法（嵌套重载），调度到事件循环下一轮执行。
