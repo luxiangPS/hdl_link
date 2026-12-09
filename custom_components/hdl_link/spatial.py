@@ -544,6 +544,16 @@ class SpatialStore:
                 if eid not in parked:
                     parked.append(eid)
 
+        elif action == "clear" and room_id in rooms:
+            # 一键把房间里的设备全退回设备库：房间保留，设备等用户重新摆
+            room = rooms[room_id]
+            gone = room.get("devices") or {}
+            parked = self._data.setdefault("parked", [])
+            for eid in list(gone):
+                if eid not in parked:
+                    parked.append(eid)
+            room["devices"] = {}
+
         elif action == "update" and room_id in rooms:
             room = rooms[room_id]
             if name:

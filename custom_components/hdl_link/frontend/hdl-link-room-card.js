@@ -226,6 +226,12 @@ const CSS = `
   }
   .rdel:hover { border-color: color-mix(in srgb, var(--ui-danger) 62%, transparent); }
   .rdel.armed { background: color-mix(in srgb, var(--ui-danger) 90%, transparent); border-color: transparent; color: #fff; }
+  .rclear {
+    margin-top: 4px; text-align: center; font-size: 10.5px; padding: 5px 0; border-radius: 7px;
+    color: var(--ui-ink-body); border: 1px solid var(--ui-brd3); cursor: pointer;
+  }
+  .rclear:hover { border-color: color-mix(in srgb, var(--ui-warm) 55%, transparent); color: var(--ui-accent); }
+  .rclear.armed { background: color-mix(in srgb, var(--ui-warm) 88%, transparent); border-color: transparent; color: #fff; }
   .radd {
     margin-top: 4px; text-align: center; font-size: 11px; padding: 7px 0; border-radius: 8px;
     color: var(--ui-accent); border: 1px dashed color-mix(in srgb, var(--ui-warm) 50%, transparent); cursor: pointer;
@@ -3047,6 +3053,7 @@ class RoomView {
             <label>深<input class="f-d" type="number" step="0.1" min="1.5" max="20"></label>
             <label>高<input class="f-h" type="number" step="0.1" min="2" max="6"></label>
           </div>
+          <div class="rclear">移出房间内所有设备 · 退回设备库</div>
           <div class="rdel">删除房间 · 设备退回设备库</div>
         </div>`;
 
@@ -3092,6 +3099,17 @@ class RoomView {
       del.addEventListener('click', (ev) => {
         ev.stopPropagation();
         this._roomDelete(room);
+      });
+
+      const clr = item.querySelector('.rclear');
+      const count = room.count ?? 0;
+      if (this._clearArmed === room.id) {
+        clr.classList.add('armed');
+        clr.textContent = count ? `再点一次移出 ${count} 个设备` : '这个房间没有设备';
+      }
+      clr.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this._roomClear(room);
       });
       list.appendChild(item);
     });
@@ -3163,6 +3181,41 @@ class RoomView {
       this._status(`${room.name} · 家具位置已保存`, 'cool');
     } catch (err) {
       this._status('保存家具失败：' + (err?.message || err), '');
+    }
+  }
+
+  async _roomClear(room) {
+    if (!this.hass || !room) return;
+    const count = room.count ?? 0;
+    if (!count) {
+      this._status(`「${room.name}」里没有设备`, '');
+      return;
+    }
+    if (this._clearArmed !== room.id) {
+      this._clearArmed = room.id;
+      this._renderRoomList();
+      this._status(`再点一次把「${room.name}」里的 ${count} 个设备退回设备库`, 'warm');
+      clearTimeout(this._clearTimer);
+      this._clearTimer = setTimeout(() => {
+        this._clearArmed = null;
+        this._renderRoomList();
+      }, 5000);
+      return;
+    }
+    this._clearArmed = null;
+    try {
+      const res = await this.hass.callWS({
+        type: WS_ROOM,
+        action: 'clear',
+        room_id: room.id,
+      });
+      this._apply(res);
+      const back = (this.scene.rooms || []).find((r) => r.id === room.id);
+      if (back) this.scene.selectRoom(back);
+      this._renderRoomList();
+      this._status(`${room.name} · 已移出 ${count} 个设备，可在设备库重新摆放`, 'cool');
+    } catch (err) {
+      this._status('移出失败：' + (err?.message || err), '');
     }
   }
 

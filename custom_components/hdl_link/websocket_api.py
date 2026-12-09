@@ -187,7 +187,7 @@ async def ws_floor(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_ROOM,
-        vol.Required("action"): vol.In(["add", "remove", "update", "furniture"]),
+        vol.Required("action"): vol.In(["add", "remove", "update", "clear", "furniture"]),
         vol.Optional("floor_id"): str,
         vol.Optional("room_id"): str,
         vol.Optional("name"): str,
