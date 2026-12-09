@@ -170,6 +170,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _async_prune_module_devices(hass, entry, coordinator.gw_id)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await _async_sync_areas(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     async def _heartbeat_loop() -> None:
@@ -251,6 +252,54 @@ def _async_prune_module_devices(hass: HomeAssistant, entry: ConfigEntry, gw_id: 
         removed += 1
     if removed:
         LOGGER.info("已清理 %d 个历史设备条目（功能与场景改为直接作为实体）", removed)
+
+
+async def _async_sync_areas(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """把空间视图里落位好的功能实体，按房间名归到同名 HA 区域。
+
+    集成本身不建「功能模块」设备，所以实体默认落在「未分配」：
+    概览的区域卡片、任意仪表盘的添加卡片面板、设备页都看不到它们的分组。
+    这里按 hdl_link.spatial 里房间 → 设备的关系补上区域，
+    只填空值，用户手工改过的区域不覆盖。
+    """
+    from homeassistant.helpers import area_registry as ar
+    from homeassistant.helpers import entity_registry as er
+
+    from .spatial import SpatialStore
+
+    store = SpatialStore(hass)
+    try:
+        await store.async_load()
+    except Exception as err:  # noqa: BLE001 - 读不到空间配置不影响集成主体
+        LOGGER.debug("读取空间配置失败，跳过区域同步: %s", err)
+        return
+
+    placed = store.all_devices()
+    if not placed:
+        return
+
+    room_names: dict[str, str] = {}
+    for floor in store.floors.values():
+        for rid, room in (floor.get("rooms") or {}).items():
+            name = str(room.get("name") or rid).strip()
+            if name:
+                room_names[str(rid)] = name
+
+    areas = ar.async_get(hass)
+    entities = er.async_get(hass)
+    changed = 0
+    for entity_id, (room_id, _pos) in placed.items():
+        room_name = room_names.get(str(room_id))
+        if not room_name:
+            continue
+        entry_item = entities.async_get(entity_id)
+        if entry_item is None or entry_item.area_id:
+            continue
+        area = areas.async_get_area_by_name(room_name) or areas.async_create(room_name)
+        entities.async_update_entity(entity_id, area_id=area.id)
+        changed += 1
+    if changed:
+        LOGGER.info("已按 HDL 房间把 %d 个实体归入 HA 区域", changed)
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
