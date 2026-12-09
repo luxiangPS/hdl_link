@@ -27,6 +27,7 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
@@ -37,11 +38,13 @@ from .hvac_codec import (
     AC_SPKS,
     CAC_MODES,
     FLOOR_PRESETS,
+    FLOOR_PRESET_LABELS,
     FLOOR_SPK,
     HVAC_TO_AC_MODE,
     HVAC_TO_FLOOR_WORK,
     ROOM_TEMP_RANGE,
     action_of,
+    floor_preset_raw,
     hvac_mode_of,
     plausible,
     preset_of,
@@ -96,8 +99,12 @@ class HdlClimate(HdlEntity, ClimateEntity):
         # 不声明 TURN_ON/TURN_OFF 时，climate.turn_off 会被判成"实体不支持该动作"
         self._last_on_mode = HVACMode.HEAT if self._is_floor else HVACMode.COOL
         if self._is_floor:
-            self._attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL, HVACMode.AUTO]
-            self._attr_preset_modes = list(FLOOR_PRESETS)
+            # 网关的 mode_work 只有 heat / cool / economic，写 economic 设备不回，
+            # 所以不暴露「自动」模式，避免点了没反应；时段自动走 preset「自动」
+            self._attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL]
+            self._attr_preset_modes = [
+                FLOOR_PRESET_LABELS[raw] for raw in FLOOR_PRESETS
+            ]
             features |= ClimateEntityFeature.PRESET_MODE
         elif self._is_cac:
             self._attr_hvac_modes = [
@@ -206,7 +213,10 @@ class HdlClimate(HdlEntity, ClimateEntity):
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         if self._is_floor:
-            await self.async_write(mode=str(preset_mode))
+            raw = floor_preset_raw(preset_mode)
+            if not raw:
+                raise HomeAssistantError(f"不支持的地暖预设：{preset_mode}")
+            await self.async_write(mode=raw)
             return
         if preset_mode == "sleep":
             await self.async_write(on_off="on", mode="sleep")

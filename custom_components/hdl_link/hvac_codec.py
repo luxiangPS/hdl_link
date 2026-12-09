@@ -40,11 +40,38 @@ AC_TEMP_MAX = 30.0
 FLOOR_SPK = "hvac.floorHeat"
 
 #: 地暖的工作模式（制冷 / 制热 / 节能）
-FLOOR_WORK_TO_HVAC = {"heat": "heat", "cool": "cool", "economic": "auto"}
+#: 节能（economic）设备侧等同于制热，归到 heat，避免把不在选项里的 auto 显示出来
+FLOOR_WORK_TO_HVAC = {"heat": "heat", "cool": "cool", "economic": "heat"}
 HVAC_TO_FLOOR_WORK = {"heat": "heat", "cool": "cool", "auto": "economic"}
 
 #: 地暖的时段模式，直接映射成 HA 的 preset
+#: 网关固件只认这几个原始值（mode: day|night|away|normal|timer）
 FLOOR_PRESETS = ("day", "night", "away", "normal", "timer")
+
+#: 界面上显示的中文（HA 只内置 away/sleep 等几个标准 preset 的翻译，
+#: day/night/normal/timer 会原样露出英文，所以这里直接给中文标签）
+FLOOR_PRESET_LABELS = {
+    "day": "白天",
+    "night": "晚上",
+    "away": "离家",
+    "normal": "普通",
+    "timer": "自动",
+}
+FLOOR_LABEL_TO_PRESET = {label: raw for raw, label in FLOOR_PRESET_LABELS.items()}
+
+
+def floor_preset_label(raw: str | None) -> str | None:
+    """网关原始 mode → 界面中文 preset。"""
+    key = str(raw or "").strip().lower()
+    return FLOOR_PRESET_LABELS.get(key)
+
+
+def floor_preset_raw(value: str | None) -> str | None:
+    """界面 preset（中文或原始英文）→ 网关 mode。"""
+    text = str(value or "").strip()
+    if text.lower() in FLOOR_PRESETS:
+        return text.lower()
+    return FLOOR_LABEL_TO_PRESET.get(text)
 
 FLOOR_TEMP_MIN = 16.0
 FLOOR_TEMP_MAX = 32.0
@@ -90,8 +117,7 @@ def hvac_mode_of(spk: str, values: dict[str, str]) -> str | None:
 
 def preset_of(spk: str, values: dict[str, str]) -> str | None:
     if spk == FLOOR_SPK:
-        raw = str(values.get("mode", "")).strip().lower()
-        return raw if raw in FLOOR_PRESETS else None
+        return floor_preset_label(values.get("mode"))
     raw = str(values.get("mode", "")).strip().lower()
     return "sleep" if raw == "sleep" else None
 
