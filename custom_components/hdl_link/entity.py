@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import ON_VALUES
@@ -70,7 +71,13 @@ class HdlEntity(CoordinatorEntity[HdlCoordinator]):
         status = [{"key": k, "value": str(v)} for k, v in attrs.items() if v is not None]
         if not status:
             return
-        await self.coordinator.async_write(self.sid, status)
+        ok = await self.coordinator.async_write(self.sid, status)
+        if not ok:
+            # 网关明确回了失败（最常见 505002 该Sid不在线）：
+            # 不能装作写成功，否则界面显示"已开"而实物没动。
+            raise HomeAssistantError(
+                f"HDL 网关未执行控制：{self.func_name} 可能不在线（模块或总线离线）"
+            )
 
 
 def channel_from_sid(sid: str) -> int | None:
