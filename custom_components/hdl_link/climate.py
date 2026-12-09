@@ -88,7 +88,13 @@ class HdlClimate(HdlEntity, ClimateEntity):
         self._attr_min_temp = low
         self._attr_max_temp = high
 
-        features = ClimateEntityFeature.TARGET_TEMPERATURE
+        features = (
+            ClimateEntityFeature.TARGET_TEMPERATURE
+            | ClimateEntityFeature.TURN_ON
+            | ClimateEntityFeature.TURN_OFF
+        )
+        # 不声明 TURN_ON/TURN_OFF 时，climate.turn_off 会被判成"实体不支持该动作"
+        self._last_on_mode = HVACMode.HEAT if self._is_floor else HVACMode.COOL
         if self._is_floor:
             self._attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL, HVACMode.AUTO]
             self._attr_preset_modes = list(FLOOR_PRESETS)
@@ -117,7 +123,12 @@ class HdlClimate(HdlEntity, ClimateEntity):
     @property
     def hvac_mode(self) -> HVACMode | None:
         raw = hvac_mode_of(self.spk, self.values)
-        return HVACMode(raw) if raw else None
+        if not raw:
+            return None
+        mode = HVACMode(raw)
+        if mode != HVACMode.OFF:
+            self._last_on_mode = mode
+        return mode
 
     @property
     def native_current_temperature(self) -> float | None:
@@ -158,10 +169,19 @@ class HdlClimate(HdlEntity, ClimateEntity):
         return super().available and bool(self.values)
 
     # ------------------------------------------------------------------ 动作
+    async def async_turn_off(self) -> None:
+        """climate.turn_off：等价于把模式切到 off。"""
+        await self.async_set_hvac_mode(HVACMode.OFF)
+
+    async def async_turn_on(self) -> None:
+        """climate.turn_on：回到关机前的模式（没记录过就用默认制冷/制热）。"""
+        await self.async_set_hvac_mode(self._last_on_mode)
+
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode == HVACMode.OFF:
             await self.async_write(on_off="off")
             return
+        self._last_on_mode = hvac_mode
         mode = str(hvac_mode)
         if self._is_floor:
             work = HVAC_TO_FLOOR_WORK.get(mode)
