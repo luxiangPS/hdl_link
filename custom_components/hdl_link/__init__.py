@@ -170,8 +170,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _async_prune_module_devices(hass, entry, coordinator.gw_id)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await _async_purge_spatial(hass)
     await _async_sync_areas(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+
+    # 实体页上删掉某个设备（或重新扫描后实体换名）时，空间视图立刻跟着清，
+    # 不用等下次重启才把幽灵设备收走
+    @callback
+    def _async_entity_gone(event) -> None:
+        if event.data.get("action") != "remove":
+            return
+        entry.async_create_background_task(
+            hass, _async_purge_spatial(hass), f"{DOMAIN}-spatial-purge"
+        )
+
+    entry.async_on_unload(hass.bus.async_listen("entity_registry_updated", _async_entity_gone))
 
     async def _heartbeat_loop() -> None:
         """心跳保活 + 兜底刷新（网关不主动上报时靠这里把状态拉回来）。"""
@@ -193,6 +206,54 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+async def _async_purge_spatial(hass: HomeAssistant) -> int:
+    """清掉空间视图里已经不存在的实体（删网关 / 删设备 / 重新扫描后）。
+
+    空间的落位是按 entity_id 存的，实体没了还留着会在 3D 视图和房间计数里
+    变成幽灵设备。这里以实体注册表为准做一次对账：
+    - 只清 HDL LINK 自己的实体，别的集成不碰
+    - 所有配置条目都没了，就把整套楼层房间一起收掉
+    """
+    from homeassistant.helpers import entity_registry as er
+
+    from .spatial import SpatialStore
+
+    entries = hass.config_entries.async_entries(DOMAIN)
+    store = SpatialStore(hass)
+    try:
+        await store.async_load()
+    except Exception as err:  # noqa: BLE001 - 存储读不出来不影响集成主体
+        LOGGER.debug("读取空间配置失败，跳过清理: %s", err)
+        return 0
+
+    if not entries:
+        if store.floors:
+            await store.async_reset()
+            LOGGER.info("HDL LINK 配置条目已全部移除，空间布局一并清空")
+        return 0
+
+    registry = er.async_get(hass)
+    alive = {
+        item.entity_id
+        for entry in entries
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+    known = set(store.all_devices()) | set(store._data.get("parked") or [])
+    gone = [eid for eid in known if eid not in alive]
+    if not gone:
+        return 0
+
+    removed = await store.async_purge(gone)
+    if removed:
+        LOGGER.info("空间视图清理了 %d 个已移除的设备", removed)
+    return removed
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """配置条目（网关）被删除：把它的设备从空间视图里一起清掉。"""
+    await _async_purge_spatial(hass)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """卸载：停平台、停反向控制、关连接。"""
     exporter = hass.data.get(DOMAIN, {}).pop(f"{entry.entry_id}_vad", None)
@@ -210,6 +271,7 @@ async def async_remove_config_entry_device(
 ) -> bool:
     """允许在设备页直接删掉网关里已不存在的残留设备（历史会话/换网关留下的影子设备）。"""
     LOGGER.info("移除 HDL LINK 残留设备: %s", device_entry.name)
+    await _async_purge_spatial(hass)
     return True
 
 

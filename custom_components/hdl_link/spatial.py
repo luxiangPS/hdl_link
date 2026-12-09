@@ -634,6 +634,39 @@ class SpatialStore:
         for rid, rows in grouped.items():
             await self.async_place(rid, rows)
 
+    # ---- 清理 ----
+
+    async def async_purge(self, entity_ids) -> int:
+        """把指定实体从所有房间和设备库中彻底移除，返回移除数量。"""
+        await self.async_load()
+        drop = {str(e) for e in (entity_ids or []) if e}
+        if not drop:
+            return 0
+
+        removed = 0
+        for floor in self.floors.values():
+            for room in (floor.get("rooms") or {}).values():
+                devices = room.get("devices") or {}
+                for eid in [e for e in devices if e in drop]:
+                    devices.pop(eid, None)
+                    removed += 1
+
+        parked = self._data.get("parked")
+        if parked:
+            left = [e for e in parked if e not in drop]
+            if len(left) != len(parked):
+                self._data["parked"] = left
+
+        if removed:
+            await self.async_save()
+        return removed
+
+    async def async_reset(self) -> None:
+        """配置条目被删光时清空整个空间布局（房间也一起收掉）。"""
+        self._data = {"floors": {}, "order": [], "active": None, "parked": []}
+        self._loaded = True
+        await self.async_save()
+
     # ---- 视图 ----
 
     def floor_payload(self, floor_id: str | None = None) -> dict:
