@@ -341,13 +341,28 @@ const CSS = `
 `;
 
 /* ---------------- 程序化贴图 ---------------- */
+// rgba(...) 换一个 alpha：光晕贴图边缘必须收到 0，否则画布四角会留一圈半透明，
+// Sprite 就会渲染成一块方块（空调风、灯光外晕以前就是这么出方块的）
+function withAlpha(rgba, alpha) {
+  const m = String(rgba).match(/rgba?\(([^)]+)\)/i);
+  if (!m) return `rgba(255,255,255,${alpha})`;
+  const p = m[1].split(',').map((s) => parseFloat(s));
+  return `rgba(${p[0]},${p[1]},${p[2]},${alpha})`;
+}
+
+function alphaOf(rgba, fallback) {
+  const m = String(rgba).match(/rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)/i);
+  return m ? parseFloat(m[1]) : fallback;
+}
+
 function radialTex(inner, outer) {
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const g = c.getContext('2d');
   const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
   grad.addColorStop(0, inner);
-  grad.addColorStop(1, outer);
+  grad.addColorStop(0.45, withAlpha(outer, alphaOf(outer, 0.3)));
+  grad.addColorStop(1, withAlpha(outer, 0));
   g.fillStyle = grad;
   g.fillRect(0, 0, 128, 128);
   const t = new THREE.CanvasTexture(c);
@@ -491,6 +506,8 @@ function std(color, opt) {
 const WARM = new THREE.Color(0xffb066);
 const COOL = new THREE.Color(0x6ef2ff);
 const OFFLINE = new THREE.Color(0xece9e3);
+// 光池底色：每帧 new Color 会一直制造垃圾对象，这里固定一份循环复用
+const POOL_BASE = new THREE.Color(0xffe6c8);
 
 /* ---------------- 跟着现实时间走的光线 ----------------
    按当地钟点插值：深夜只剩室内灯，天亮后日光从侧面进来，傍晚偏暖偏斜。
@@ -567,7 +584,7 @@ function skyAt(hour) {
 
 /* ---------------- 光锥 ---------------- */
 function makeCone(radius, height, color, strength) {
-  const geo = new THREE.ConeGeometry(radius, height, 36, 1, true);
+  const geo = new THREE.ConeGeometry(radius, height, 64, 1, true);
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -580,15 +597,26 @@ function makeCone(radius, height, color, strength) {
     },
     vertexShader: `
       varying float vH;
+      varying vec3 vN;
+      varying vec3 vV;
       void main(){
         vH = (position.y + ${(height / 2).toFixed(3)}) / ${height.toFixed(3)};
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: `
       uniform vec3 uColor; uniform float uOpacity; uniform float uStrength;
       varying float vH;
+      varying vec3 vN;
+      varying vec3 vV;
       void main(){
         float a = 0.16 + 0.84 * pow(clamp(vH, 0.0, 1.0), 1.45);
+        // 掠射角收边：锥体侧影处的法线几乎垂直于视线，让它淡到 0，
+        // 光柱边缘才是软的，不会出现一圈硬边和分层色块
+        float ndv = abs(dot(normalize(vN), normalize(vV)));
+        a *= 0.18 + 0.82 * pow(ndv, 0.8);
         gl_FragColor = vec4(uColor, a * uStrength * uOpacity);
       }`,
   });
@@ -614,14 +642,18 @@ class RoomScene {
     this._raf = 0;
     this._visible = true;
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    // 2 倍像素比在平板/高分屏上等于四倍像素量，1.75 已经看不出差别，帧率却稳得多
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.95;
     // 写实风格靠的是光：没有阴影，再准的配色也像塑料模型
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // 房子是静止的：阴影只在户型/设备/灯光骨架变化时重算，不再每帧重画 2048 阴影图
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -702,6 +734,12 @@ class RoomScene {
       this.fillLight.color.setHex(sky.night > 0.5 ? 0xb9cbe6 : 0xdde9f4);
     }
     if (this.hooks.onSky) this.hooks.onSky(sky);
+    this._dirtyShadow();
+  }
+
+  /* ---- 阴影只在几何/光照骨架变化时重算 ---- */
+  _dirtyShadow() {
+    if (this.renderer && this.renderer.shadowMap) this.renderer.shadowMap.needsUpdate = true;
   }
 
   /* ---- 尺寸自适应 ---- */
@@ -874,6 +912,7 @@ class RoomScene {
   _buildShell() {
     this._clearShell();
     this.rooms.forEach((room) => this._buildRoom(room));
+    this._dirtyShadow();
   }
 
   _buildRoom(room) {
@@ -1069,6 +1108,7 @@ class RoomScene {
     });
     this.devices = next;
     this._applyViewVisuals();
+    this._dirtyShadow();
   }
 
   _createDevice(item, room) {
@@ -1345,27 +1385,13 @@ class RoomScene {
       g.add(vent);
       dev.vent = vent;
 
-      const windCone = makeCone(0.52, 1.7, 0x9fdcff, 0.7);
+      const windCone = makeCone(0.52, 1.7, 0x9fdcff, 0.42);
       windCone.rotation.x = -Math.PI / 2 + 0.25;
       windCone.position.set(0, -0.33, 0.94);
       g.add(windCone);
       dev.windCone = windCone;
 
-      dev.windLines = [];
-      for (let k = 0; k < 3; k += 1) {
-        const pts = [];
-        for (let i = 0; i < 9; i += 1) pts.push(new THREE.Vector3(0, 0, 0));
-        const line = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(pts),
-          new THREE.LineBasicMaterial({
-            color: 0xcdefff, transparent: true, opacity: 0, depthWrite: false,
-            blending: THREE.AdditiveBlending,
-          })
-        );
-        g.add(line);
-        dev.windLines.push({ line, phase: k * 0.8 });
-      }
-
+      // 原来这里还有 3 条 1px 的 Line 当"风流线"，投影后像划痕划过床面，已去掉
       dev.wind = [];
       for (let i = 0; i < 7; i += 1) {
         const sp = new THREE.Sprite(
@@ -2259,13 +2285,34 @@ class RoomScene {
 
   /* ---- 渲染循环 ---- */
   _loop() {
+    if (this._running) return;
+    this._running = true;
     const clock = new THREE.Clock();
     const tick = () => {
+      // 切到别的页签/页签隐藏时直接停掉 rAF，不要后台空转烧 CPU
+      if (!this._visible) {
+        this._running = false;
+        this._raf = 0;
+        return;
+      }
       this._raf = requestAnimationFrame(tick);
-      if (!this._visible) return;
 
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
+      const now = performance.now();
+      // 有没有东西在动：相机、设备亮度过渡、风感粒子、点击涟漪
+      const animating =
+        Math.abs(this.targetYaw - this.viewYaw) > 1e-4 ||
+        Math.abs(this.targetPitch - this.viewPitch) > 1e-4 ||
+        this.shocks.length > 0 ||
+        this.devices.some(
+          (d) => Math.abs(d.target - d.level) > 0.004 || d.flash > 0 || (d.wind && d.level > 0.02)
+        );
+      // 全静止时就退到 2.5 帧/秒（天色、标签这类慢变量足够用），不再空转 60 帧
+      if (!animating && now - (this._lastPaint || 0) < 400) {
+        clock.getDelta();
+        return;
+      }
       // 天越黑，室内的灯光越该抢眼：光池和墙面光弧跟着时间放大一点
       const glow = 1 + (this.sky ? this.sky.night : 0) * 0.45;
 
@@ -2311,7 +2358,7 @@ class RoomScene {
         if (dev.pool) {
           dev.pool.material.opacity = Math.min(1, dev.level * 0.8 * glow);
           dev.pool.scale.setScalar(0.84 + dev.level * 0.28);
-          dev.pool.material.color.copy(new THREE.Color(0xffe6c8)).lerp(WARM, dev.level);
+          dev.pool.material.color.copy(POOL_BASE).lerp(WARM, dev.level);
         }
         if (dev.halo) {
           dev.halo.material.opacity = 0.12 + dev.level * 0.3;
@@ -2320,21 +2367,7 @@ class RoomScene {
         if (dev.light) dev.light.intensity = dev.level * 9;
         if (dev.vent) dev.vent.material.opacity = 0.12 + dev.level * 0.6;
         if (dev.wind) {
-          if (dev.windCone) dev.windCone.material.uniforms.uOpacity.value = dev.level * 0.7;
-          if (dev.windLines) {
-            dev.windLines.forEach((w) => {
-              const arr = w.line.geometry.attributes.position.array;
-              for (let i = 0; i < 9; i += 1) {
-                const u = i / 8;
-                arr[i * 3] = Math.sin(u * 4.2 + t * 2.4 + w.phase) * 0.3 * u;
-                arr[i * 3 + 1] =
-                  -0.12 - u * 0.88 + Math.sin(u * 2.6 + t * 1.8 + w.phase) * 0.1;
-                arr[i * 3 + 2] = 0.12 + u * 1.3 + Math.sin(u * 3 + t * 1.2) * 0.08;
-              }
-              w.line.geometry.attributes.position.needsUpdate = true;
-              w.line.material.opacity = dev.level * 0.34;
-            });
-          }
+          if (dev.windCone) dev.windCone.material.uniforms.uOpacity.value = dev.level * 0.55;
           dev.wind.forEach((sp) => {
             const ph = (t * 0.38 + sp.userData.phase) % 1;
             sp.position.set(
@@ -2342,8 +2375,8 @@ class RoomScene {
               -0.16 - ph * 0.95,
               0.16 + ph * 1.8
             );
-            sp.scale.setScalar(0.26 + ph * 0.5);
-            sp.material.opacity = dev.level * Math.sin(ph * Math.PI) * 0.85;
+            sp.scale.setScalar(0.15 + ph * 0.3);
+            sp.material.opacity = dev.level * Math.sin(ph * Math.PI) * 0.5;
           });
         }
         if (dev.panels) {
@@ -2371,20 +2404,34 @@ class RoomScene {
           s.base * Math.max(0, Math.min(1, (k - 0.05) * 9)) * (1 - k) * (1 - k);
       }
 
-      this._updateLabels();
+      // 标签是 DOM，60 帧重排 70 多个名字是主要卡顿源：15 帧/秒已看不出迟滞
+      if (now - (this._labelsAt || 0) > 66) {
+        this._labelsAt = now;
+        this._updateLabels();
+      }
       // 15 秒对一次表：天色是慢慢变的，不需要每帧重算
       this._skyAcc += dt;
       if (this._skyAcc > 15) {
         this._skyAcc = 0;
         this._applySky();
       }
+      this._lastPaint = now;
       this.renderer.render(this.scene, this.camera);
     };
     tick();
   }
 
   setVisible(visible) {
+    if (visible === this._visible) return;
     this._visible = visible;
+    if (visible) {
+      this._lastPaint = 0;
+      this._loop();
+    } else if (this._raf) {
+      cancelAnimationFrame(this._raf);
+      this._raf = 0;
+      this._running = false;
+    }
   }
 
   dispose() {
@@ -3799,8 +3846,14 @@ class HdlLinkRoomPanel extends HTMLElement {
   }
 }
 
-customElements.define('hdl-link-room-card', HdlLinkRoomCard);
-customElements.define('hdl-link-room-panel', HdlLinkRoomPanel);
+// 同一页面里模块可能被加载两次（extra_js_url + 面板 module_url，或开着旧页签时热更新），
+// 重复 define 会抛 "already been used with this registry"，这里做成幂等。
+if (!customElements.get('hdl-link-room-card')) {
+  customElements.define('hdl-link-room-card', HdlLinkRoomCard);
+}
+if (!customElements.get('hdl-link-room-panel')) {
+  customElements.define('hdl-link-room-panel', HdlLinkRoomPanel);
+}
 
 window.customCards = window.customCards || [];
 window.customCards.push({

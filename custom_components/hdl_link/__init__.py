@@ -85,6 +85,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigEntry) -> bool:
     return True
 
 
+def _js_url(front_dir: Path) -> str:
+    """带文件时间戳的模块地址：改了 JS 浏览器必定重新拉，不用让人手动清缓存。"""
+    try:
+        ver = int((front_dir / FRONTEND_JS).stat().st_mtime)
+    except OSError:
+        ver = 0
+    return f"{FRONTEND_URL}/{FRONTEND_JS}?v={ver}"
+
+
 async def _async_register_frontend(hass: HomeAssistant) -> None:
     """挂静态资源、加载卡片脚本、注册 WebSocket 接口。
 
@@ -106,7 +115,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     except Exception as err:  # noqa: BLE001 - 已注册或宿主不支持时降级
         LOGGER.warning("HDL LINK 静态目录注册失败（%s），空间视图将不可用", err)
 
-    add_extra_js_url(hass, f"{FRONTEND_URL}/{FRONTEND_JS}")
+    add_extra_js_url(hass, _js_url(front_dir))
     hdl_ws.async_register(hass)
 
 
@@ -125,7 +134,7 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
             webcomponent_name=PANEL_ELEMENT,
             sidebar_title="HDL 空间",
             sidebar_icon="mdi:home-floor-0",
-            module_url=f"{FRONTEND_URL}/{FRONTEND_JS}",
+            module_url=_js_url(Path(__file__).parent / "frontend"),
             embed_iframe=False,
             require_admin=False,
         )
