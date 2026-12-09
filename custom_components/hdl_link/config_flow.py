@@ -96,9 +96,11 @@ QUICK_OPTIONS = (
     QUICK_CLEAR_ALL,
 )
 # 动作 → (要全选的字段, 要清空的字段)
+# 「全选功能」= 只留功能：场景一定跟着清空，避免点了全选功能却发现场景也全勾上；
+# 「全选场景」同理。要两边都留就用「全选功能与场景」。
 QUICK_PLAN: dict[str, tuple[set[str], set[str]]] = {
-    QUICK_ALL_ENTITIES: ({"entities"}, set()),
-    QUICK_ALL_SCENES: ({"scenes"}, set()),
+    QUICK_ALL_ENTITIES: ({"entities"}, {"scenes"}),
+    QUICK_ALL_SCENES: ({"scenes"}, {"entities"}),
     QUICK_ALL_BOTH: ({"entities", "scenes"}, set()),
     QUICK_CLEAR_ENTITIES: (set(), {"entities"}),
     QUICK_CLEAR_SCENES: (set(), {"scenes"}),
@@ -556,7 +558,11 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         assert self._info is not None
         hint = ""
         n_e, n_s = self._counts(supported, scene_options)
-        if self._clearing:
+        if self._bulk and self._clearing:
+            kept = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._bulk)
+            gone = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
+            hint = f"已按「{self._action}」更新：{kept}全选、{gone}已清空，现为 {n_e} 个功能、{n_s} 个场景。"
+        elif self._clearing:
             names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
             hint = f"已清除「{names}」：现为 {n_e} 个功能、{n_s} 个场景。"
         elif self._bulk:
@@ -1089,7 +1095,14 @@ class HdlLinkOptionsFlow(OptionsFlow):
     ) -> dict[str, str]:
         hint = ""
         n_e, n_s = self._counts(supported, scene_options)
-        if self._clearing:
+        if self._bulk and self._clearing:
+            kept = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._bulk)
+            gone = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
+            hint = (
+                f"已按「{self._action}」更新：{kept}全选、{gone}已清空，"
+                f"保存后为 {n_e} 个功能、{n_s} 个场景。"
+            )
+        elif self._clearing:
             names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
             hint = f"已清除「{names}」：保存后剩 {n_e} 个功能、{n_s} 个场景。"
         elif self._bulk:

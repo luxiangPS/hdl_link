@@ -114,8 +114,8 @@
         "title": "Sync new functions and scenes",
         "description": "Re-read the list from gateway {host}: {existing} function(s) currently added, {total} available, {scenes} scene(s), {new} new item(s).\nWhat you leave checked is kept, unchecked items are removed. The integration reloads after saving.\n{hint}",
         "menu_options": {
-          "bulk_all_entities": "Select all functions",
-          "bulk_all_scenes": "Select all scenes",
+          "bulk_all_entities": "Select all functions (clear scenes)",
+          "bulk_all_scenes": "Select all scenes (clear functions)",
           "bulk_all_both": "Select all functions and scenes",
           "bulk_clear_entities": "Clear selected functions",
           "bulk_clear_scenes": "Clear selected scenes",
