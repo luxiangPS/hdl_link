@@ -708,6 +708,21 @@ class RoomScene {
     this._bindPointer();
     this._observe();
     this._applySky();
+    // 页签被切到后台时彻底停帧：长期挂机时 rAF 即使被浏览器降频也仍在烧 GPU
+    this._onVisibility = () => this.setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', this._onVisibility);
+    // 排查长期运行用：控制台执行 __hdlLink3D() 可看到几何体/纹理/程序数、堆占用
+    window.__hdlLink3D = () => ({
+      geometries: this.renderer?.info?.memory?.geometries ?? null,
+      textures: this.renderer?.info?.memory?.textures ?? null,
+      programs: this.renderer?.info?.programs?.length ?? null,
+      frames: this.renderer?.info?.render?.frame ?? null,
+      devices: this.devices.length,
+      rooms: this.rooms.length,
+      heapMB: performance.memory
+        ? Math.round(performance.memory.usedJSHeapSize / 1048576)
+        : null,
+    });
     this._loop();
   }
 
@@ -756,6 +771,7 @@ class RoomScene {
   }
 
   _resize() {
+    if (!this.renderer) return;
     const w = this.container.clientWidth || 600;
     const h = this.container.clientHeight || 400;
     if (w === this.width && h === this.height) return;
@@ -900,7 +916,9 @@ class RoomScene {
         if (o.material) {
           const mats = Array.isArray(o.material) ? o.material : [o.material];
           mats.forEach((m) => {
-            m.map?.dispose?.();
+            // 注意：这里不能 dispose 材质上的 map。地板/墙/光晕这些纹理是模块级
+            // 单例，全场景共用；一 dispose 就会被 three 反复重新上传到 GPU，
+            // 开关楼层、改房间次数多了之后画面明显变卡
             m.dispose?.();
           });
         }
@@ -2295,6 +2313,8 @@ class RoomScene {
     this._running = true;
     const clock = new THREE.Clock();
     const tick = () => {
+      // dispose 之后可能还有一帧在队列里，这里兜住，别对着已释放的 renderer 画
+      if (!this.renderer) return;
       // 切到别的页签/页签隐藏时直接停掉 rAF，不要后台空转烧 CPU
       if (!this._visible) {
         this._running = false;
@@ -2314,8 +2334,8 @@ class RoomScene {
         this.devices.some(
           (d) => Math.abs(d.target - d.level) > 0.004 || d.flash > 0 || (d.wind && d.level > 0.02)
         );
-      // 全静止时就退到 2.5 帧/秒（天色、标签这类慢变量足够用），不再空转 60 帧
-      if (!animating && now - (this._lastPaint || 0) < 400) {
+      // 全静止时就退到 1.25 帧/秒（天色、标签这类慢变量足够用），不再空转 60 帧
+      if (!animating && now - (this._lastPaint || 0) < 800) {
         clock.getDelta();
         return;
       }
@@ -2442,12 +2462,29 @@ class RoomScene {
 
   dispose() {
     cancelAnimationFrame(this._raf);
+    this._raf = 0;
+    this._running = false;
+    // 页签可见性监听是个全局钩子，不摘掉会把整个场景跟着页面留在内存里
+    if (this._onVisibility) {
+      document.removeEventListener('visibilitychange', this._onVisibility);
+      this._onVisibility = null;
+    }
     this.ro?.disconnect();
+    this.ro = null;
     this.devices.forEach((d) => this._removeDevice(d));
     this.devices = [];
     this._clearShell();
+    // 关键：主动丢 WebGL 上下文。只调 renderer.dispose() 时上下文要等 GC，
+    // 反复进出这个页面会攒到浏览器上限（十几个），之后画面骤慢甚至黑屏
+    try {
+      this.renderer.forceContextLoss();
+    } catch (_e) {
+      // 某些内核不支持，忽略
+    }
     this.renderer.dispose();
     this.renderer.domElement.remove();
+    this.renderer = null;
+    window.__hdlLink3D = null;
   }
 }
 
@@ -3254,12 +3291,22 @@ class RoomView {
   setHass(hass) {
     const first = !this.hass;
     this.hass = hass;
-    if (first) this._load();
-    else if (this.scene.devices.length) {
-      this.scene.setStates((eid) => hass.states[eid]);
-      if (this._devOpen) this._renderDevCard();
+    if (first) {
+      this._load();
+      return;
     }
-    this.observer.observe(this.el.wrap);
+    if (!this.scene.devices.length) return;
+    // hass 每秒会来好几次（自身 44 个实体轮询 + 其它集成），状态同步按 300ms 节流，
+    // 设备详情卡按 800ms 重建，避免长期挂机时空算
+    const now = performance.now();
+    if (!this._stateAt || now - this._stateAt > 300) {
+      this._stateAt = now;
+      this.scene.setStates((eid) => hass.states[eid]);
+    }
+    if (this._devOpen && (!this._cardAt || now - this._cardAt > 800)) {
+      this._cardAt = now;
+      this._renderDevCard();
+    }
   }
 
   async _load() {

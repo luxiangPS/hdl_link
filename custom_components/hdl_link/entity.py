@@ -37,6 +37,28 @@ class HdlEntity(CoordinatorEntity[HdlCoordinator]):
                 self.func_name = f"通道 {channel:02d}" if channel is not None else self.sid
         self._attr_unique_id = f"{coordinator.gw_id}-{self.sid}-{key}"
         self._attr_name = self.func_name
+        self._last_signature: tuple | None = None
+
+    def _handle_coordinator_update(self) -> None:
+        """状态没变就不写 state。
+
+        协调器每 5 秒轮询一次，网关绝大多数时间回报的是同一份值。如果每次都
+        无条件 async_write_ha_state，状态机、recorder 数据库和前端都会白忙：
+        44 个实体 × 每 5 秒 ≈ 每天 76 万次无意义写入，挂机几天后 HA 和浏览器
+        都会越跑越慢。这里按「状态 + 属性」做一次指纹比对，真变了才推。
+        """
+        try:
+            attrs = self.extra_state_attributes or {}
+            signature = (
+                self.state,
+                tuple(sorted((str(k), str(v)) for k, v in attrs.items())),
+            )
+        except Exception:  # noqa: BLE001 - 取属性出错就按「变了」处理，别卡住更新
+            signature = None
+        if signature is not None and signature == self._last_signature:
+            return
+        self._last_signature = signature
+        super()._handle_coordinator_update()
 
     # ------------------------------------------------------------------ 设备
     # 不创建「功能模块」设备：HA 里只保留功能实体与场景按钮，区域直接分配给功能
