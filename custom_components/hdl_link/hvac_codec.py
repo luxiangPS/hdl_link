@@ -48,16 +48,17 @@ HVAC_TO_FLOOR_WORK = {"heat": "heat", "cool": "cool", "auto": "economic"}
 #: 网关固件只认这几个原始值（mode: day|night|away|normal|timer）
 FLOOR_PRESETS = ("day", "night", "away", "normal", "timer")
 
-#: 界面上显示的中文（HA 只内置 away/sleep 等几个标准 preset 的翻译，
-#: day/night/normal/timer 会原样露出英文，所以这里直接给中文标签）
+#: 界面上显示的中文，直接对齐 HDL 调试软件里的叫法（模式：白天/晚上/离开/普通/定时）
 FLOOR_PRESET_LABELS = {
     "day": "白天",
     "night": "晚上",
-    "away": "离家",
+    "away": "离开",
     "normal": "普通",
-    "timer": "自动",
+    "timer": "定时",
 }
 FLOOR_LABEL_TO_PRESET = {label: raw for raw, label in FLOOR_PRESET_LABELS.items()}
+#: 早前版本用过的叫法，继续认，避免旧自动化/脚本失效
+FLOOR_LABEL_ALIASES = {"离家": "away", "自动": "timer"}
 
 
 def floor_preset_label(raw: str | None) -> str | None:
@@ -71,10 +72,11 @@ def floor_preset_raw(value: str | None) -> str | None:
     text = str(value or "").strip()
     if text.lower() in FLOOR_PRESETS:
         return text.lower()
-    return FLOOR_LABEL_TO_PRESET.get(text)
+    return FLOOR_LABEL_TO_PRESET.get(text) or FLOOR_LABEL_ALIASES.get(text)
 
+#: 地暖温度范围（℃）：对齐设备属性 set_temp min 16 / max 35
 FLOOR_TEMP_MIN = 16.0
-FLOOR_TEMP_MAX = 32.0
+FLOOR_TEMP_MAX = 35.0
 
 # ---------------------------------------------------------------- 风机 / 新风
 FAN_SPEED_SPKS = ("hvac.fan", "hvac.fan.tuya_ef101")
