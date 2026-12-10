@@ -179,7 +179,13 @@
       "cloud_no_secret": "该住宅没有可用密钥，可改用手动填写",
       "cloud_error": "HDL 云端返回错误，请稍后重试",
       "cloud_rate_limited": "HDL 云端限流了，请等一会儿再试",
-      "cloud_not_configured": "缺少云端签名凭据：请把凭据放在配置目录的 hdl_link_cloud.json"
+      "cloud_not_configured": "缺少云端签名凭据：请把凭据放在配置目录的 hdl_link_cloud.json",
+      "no_selection": "至少要勾选一个功能或场景，或者用「全部清除已选」明确清空。"
+    },
+    "abort": {
+      "resync_done": "功能与场景已同步，集成正在重新加载。",
+      "no_functions": "网关里没有读到任何功能或场景。",
+      "cannot_connect": "连不上网关，请检查地址和网络后重试。"
     }
   }
 }

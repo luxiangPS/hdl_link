@@ -179,7 +179,13 @@
       "cloud_no_secret": "This home has no usable key, fill it in manually instead",
       "cloud_error": "HDL Cloud returned an error, try again later",
       "cloud_rate_limited": "HDL Cloud is rate limiting; please retry in a moment",
-      "cloud_not_configured": "Cloud signing credentials missing: put them in hdl_link_cloud.json in the config folder"
+      "cloud_not_configured": "Cloud signing credentials missing: put them in hdl_link_cloud.json in the config folder",
+      "no_selection": "Select at least one function or scene, or use \"clear all\" to empty the list on purpose."
+    },
+    "abort": {
+      "resync_done": "Functions and scenes synced. The integration is reloading.",
+      "no_functions": "No functions or scenes were found on the gateway.",
+      "cannot_connect": "Cannot reach the gateway. Check the address and network, then retry."
     }
   }
 }
