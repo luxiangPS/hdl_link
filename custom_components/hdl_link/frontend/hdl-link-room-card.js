@@ -737,7 +737,10 @@ class RoomScene {
     this._raf = 0;
     this._visible = true;
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    // MSAA 关掉：4 倍多重采样的颜色/深度缓冲是渲染进程里最大的一块显存，
+// 2.6M 像素 × 4 倍采样就是上百 MB；改由像素比抗锯齿，肉眼差别很小。
+// alpha 也关掉：场景永远铺满整屏并自己画背景，不需要额外的透明合成缓冲
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
     // 2 倍像素比在平板/高分屏上等于四倍像素量，1.75 已经看不出差别，帧率却稳得多
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -766,7 +769,7 @@ class RoomScene {
     const key = new THREE.DirectionalLight(0xfff6e8, 2.4);
     key.position.set(7.5, 13, 9);
     key.castShadow = true;
-    key.shadow.mapSize.set(1536, 1536);
+    key.shadow.mapSize.set(1024, 1024);
     key.shadow.camera.left = -16;
     key.shadow.camera.right = 16;
     key.shadow.camera.top = 16;
@@ -982,10 +985,10 @@ class RoomScene {
     if (!force && w === this.width && h === this.height && this._ratio) return;
     this.width = w;
     this.height = h;
-    // 像素比按「总像素预算」封顶：1.75 倍在 4K/55 吋上等于 3 倍像素量，
-    // GPU 直接跪。这里把绘制缓冲压在 260 万像素上下，肉眼几乎无损，帧率稳得多
+    // 像素比按「总像素预算」封顶：绘制缓冲本身就是显存，深度缓冲也按同尺寸走。
+    // 压到 150 万像素（1080 宽的窗口约 1.2 倍），肉眼几乎无损，显存和 GPU 压力都减半
     const dprCap = Math.min(window.devicePixelRatio || 1, 1.75);
-    const budget = 2.6e6;
+    const budget = 1.5e6;
     const base = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
     // 拖动期间再降一档：转动时每帧都要重填整屏，像素数是第一成本
     const ratio = base * (this._interacting ? 0.7 : 1);
