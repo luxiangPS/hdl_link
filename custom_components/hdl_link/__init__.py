@@ -26,7 +26,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 
 from . import websocket_api as hdl_ws
-from .const import CONF_GW_ID, DOMAIN, MANUFACTURER
+from .const import CONF_ENTITIES, CONF_GW_ID, CONF_SCENES, DOMAIN, MANUFACTURER
 from .coordinator import HdlCoordinator
 from .protocol import LinkError
 from .vad_export import VadExporter
@@ -170,6 +170,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _async_prune_module_devices(hass, entry, coordinator.gw_id)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _async_prune_orphan_entities(hass, entry)
     await _async_purge_spatial(hass)
     await _async_sync_areas(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
@@ -206,11 +207,49 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+def _mapped_sids(entry: ConfigEntry) -> set[str]:
+    """配置条目里还映射着的 sid（功能 + 场景）。"""
+    sids = {str(i.get("sid")) for i in entry.data.get(CONF_ENTITIES, []) if i.get("sid")}
+    sids |= {str(s.get("sid")) for s in entry.data.get(CONF_SCENES, []) if s.get("sid")}
+    return sids
+
+
+def _sid_of(registry_item) -> str:
+    """唯一的唯一标识格式是 <gw_id>-<sid>-<key>，从中间取 sid。"""
+    parts = str(getattr(registry_item, "unique_id", "") or "").split("-")
+    return parts[1] if len(parts) >= 3 else ""
+
+
+@callback
+def _async_prune_orphan_entities(hass: HomeAssistant, entry: ConfigEntry) -> int:
+    """删掉配置条目里已经没有映射、但注册表里还留着的实体。
+
+    重新扫描时取消勾选只是不再创建实体，HA 不会替我们把注册表条目删掉，
+    这些条目会一直占着 entity_id，并且在空间视图里被当成"还活着"的设备。
+    """
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    keep = _mapped_sids(entry)
+    if not keep:
+        return 0
+    removed = 0
+    for item in list(er.async_entries_for_config_entry(registry, entry.entry_id)):
+        if _sid_of(item) in keep:
+            continue
+        registry.async_remove(item.entity_id)
+        removed += 1
+    if removed:
+        LOGGER.info("清理了 %d 个已不在映射里的残留实体", removed)
+    return removed
+
+
 async def _async_purge_spatial(hass: HomeAssistant) -> int:
     """清掉空间视图里已经不存在的实体（删网关 / 删设备 / 重新扫描后）。
 
     空间的落位是按 entity_id 存的，实体没了还留着会在 3D 视图和房间计数里
-    变成幽灵设备。这里以实体注册表为准做一次对账：
+    变成幽灵设备。判活基准必须是「配置条目里还有映射」，不能只看实体注册表：
+    取消勾选后注册表条目不会自动删，只看注册表就会把幽灵当成活的留着。
     - 只清 HDL LINK 自己的实体，别的集成不碰
     - 所有配置条目都没了，就把整套楼层房间一起收掉
     """
@@ -233,11 +272,12 @@ async def _async_purge_spatial(hass: HomeAssistant) -> int:
         return 0
 
     registry = er.async_get(hass)
-    alive = {
-        item.entity_id
-        for entry in entries
-        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
-    }
+    alive: set[str] = set()
+    for entry in entries:
+        keep = _mapped_sids(entry)
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if _sid_of(item) in keep:
+                alive.add(item.entity_id)
     known = set(store.all_devices()) | set(store._data.get("parked") or [])
     gone = [eid for eid in known if eid not in alive]
     if not gone:

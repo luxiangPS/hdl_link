@@ -177,6 +177,47 @@ async def async_load_gateway(host: str, oid: str = "") -> tuple[GatewayInfo, lis
     return info, functions, scenes
 
 
+async def async_load_device_oids(host: str, oid: str = "") -> set[str]:
+    """读网关的物理模块清单，只取 oid 集合。
+
+    功能点可能指向已经不存在的模块（换模块、重导工程后都会留下这种幽灵），
+    拿这个集合做对账就能把它们排除掉。读不到就返回空集，调用方据此不做过滤。
+    """
+    gateway = HdlGateway(host, oid or None, DEFAULT_PORT)
+    oids: set[str] = set()
+    try:
+        await gateway.async_connect()
+        # 一次可能返回不全（模块多的工程尤其明显），重复取并取并集，
+        # 读漏一个模块就会把它的功能点误判成幽灵，代价太大
+        for _ in range(5):
+            try:
+                devices = await gateway.async_devices()
+            except (LinkError, OSError) as err:
+                LOGGER.debug("读取物理模块清单失败，跳过幽灵功能点过滤: %s", err)
+                return set()
+            batch = {str(d.get("oid", "")).strip().upper() for d in devices if d.get("oid")}
+            if batch <= oids:
+                break
+            oids |= batch
+    except (LinkError, OSError) as err:
+        LOGGER.debug("读取物理模块清单失败，跳过幽灵功能点过滤: %s", err)
+        return set()
+    finally:
+        await gateway.async_close()
+    return oids
+
+
+def ghost_sids(functions: list[FunctionInfo], device_oids: set[str]) -> set[str]:
+    """指向已不存在物理模块的功能点 sid。"""
+    if not device_oids:
+        return set()
+    return {
+        f.sid
+        for f in functions
+        if platform_of_function(f) and str(f.oid or "").strip().upper() not in device_oids
+    }
+
+
 def build_entities(functions: list[FunctionInfo], sids: list[str]) -> list[dict[str, Any]]:
     """勾选的功能 sid → 配置条目里的功能实体清单（去重、丢弃已消失的 sid）。"""
     by_sid = {f.sid: f for f in functions}
@@ -884,6 +925,8 @@ class HdlLinkOptionsFlow(OptionsFlow):
         self._last_entities: list[str] = []
         self._last_scenes: list[str] = []
         self._initialized = False
+        # 指向已不存在物理模块的功能点 sid：同步时默认不接入，避免又造一批幽灵实体
+        self._ghosts: set[str] = set()
         self._cloud_account = ""
         self._cloud_password = ""
         self._cloud_client: HdlCloud | None = None
@@ -919,8 +962,25 @@ class HdlLinkOptionsFlow(OptionsFlow):
             self._scenes = scenes
             self._loaded = True
             self._info = info
+            # 对账一次物理模块：功能点指向已不存在的模块时，说明是残留的幽灵，
+            # 默认不接入（否则又会造一套重复实体 + 重复落位）
+            device_oids = await async_load_device_oids(
+                str(data.get(CONF_HOST, "")), str(data.get(CONF_GW_ID, ""))
+            )
+            self._ghosts = ghost_sids(self._functions, device_oids)
+            if self._ghosts:
+                LOGGER.warning(
+                    "HDL 网关里有 %d 个功能点指向已不存在的物理模块，已默认不接入", len(self._ghosts)
+                )
 
-        supported = [f for f in self._functions if platform_of_function(f)]
+        supported_all = [f for f in self._functions if platform_of_function(f)]
+        # 全掉的情况多半是模块清单没读全，别把用户的功能点清空
+        if self._ghosts and len(self._ghosts) >= len(supported_all):
+            LOGGER.warning("物理模块清单可能不完整，本次不做幽灵过滤")
+            self._ghosts = set()
+        # supported 只用于计数与默认勾选；表单选项仍用 supported_all，
+        # 幽灵项以「幽灵」标记留在列表里，用户真想保留可以自己勾回来
+        supported = [f for f in supported_all if f.sid not in self._ghosts]
         scene_options = self._scene_options()
         existing = {str(i.get("sid")) for i in entry.data.get(CONF_ENTITIES, []) if i.get("sid")}
         existing_scenes = {str(s.get("sid")) for s in entry.data.get(CONF_SCENES, []) if s.get("sid")}
@@ -928,7 +988,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
             [s for s in scene_options if s["value"] not in existing_scenes]
         )
         if not self._initialized:
-            self._last_entities = sorted(existing)
+            self._last_entities = sorted(existing - self._ghosts)
             self._last_scenes = sorted(existing_scenes)
             self._initialized = True
 
@@ -939,7 +999,9 @@ class HdlLinkOptionsFlow(OptionsFlow):
             if not picked and not scenes and not self._clearing:
                 return self.async_show_form(
                     step_id="rescan",
-                    data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
+                    data_schema=self._rescan_schema(
+                        supported_all, scene_options, existing, existing_scenes
+                    ),
                     errors={"base": "no_selection"},
                     description_placeholders=placeholders,
                 )
@@ -1015,7 +1077,10 @@ class HdlLinkOptionsFlow(OptionsFlow):
         if "entities" in self._clearing:
             self._last_entities = []
         elif "entities" in self._bulk:
-            self._last_entities = [f.sid for f in self._functions if platform_of_function(f)]
+            # 全选也不带上幽灵功能点
+            self._last_entities = [
+                f.sid for f in self._functions if platform_of_function(f) and f.sid not in self._ghosts
+            ]
         if "scenes" in self._clearing:
             self._last_scenes = []
         elif "scenes" in self._bulk:
@@ -1050,7 +1115,8 @@ class HdlLinkOptionsFlow(OptionsFlow):
     async def _async_show_rescan_form(self) -> ConfigFlowResult:
         entry = self.config_entry
         data = self._merged()
-        supported = [f for f in self._functions if platform_of_function(f)]
+        supported_all = [f for f in self._functions if platform_of_function(f)]
+        supported = [f for f in supported_all if f.sid not in self._ghosts]
         scene_options = self._scene_options()
         existing = {str(i.get("sid")) for i in entry.data.get(CONF_ENTITIES, []) if i.get("sid")}
         existing_scenes = {str(s.get("sid")) for s in entry.data.get(CONF_SCENES, []) if s.get("sid")}
@@ -1059,7 +1125,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         )
         return self.async_show_form(
             step_id="rescan",
-            data_schema=self._rescan_schema(supported, scene_options, existing, existing_scenes),
+            data_schema=self._rescan_schema(supported_all, scene_options, existing, existing_scenes),
             description_placeholders=self._placeholders(
                 data, supported, scene_options, existing, new_count
             ),
@@ -1109,6 +1175,13 @@ class HdlLinkOptionsFlow(OptionsFlow):
             hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景。"
         else:
             hint = f"当前已选 {n_e} 个功能、{n_s} 个场景。"
+        if self._ghosts:
+            names = [f.name for f in self._functions if f.sid in self._ghosts]
+            shown = "、".join(names[:4]) + ("…" if len(names) > 4 else "")
+            hint += (
+                f" 另有 {len(names)} 个功能点指向网关里已不存在的物理模块（{shown}），"
+                "已自动排除；确实还要保留就重新勾上。"
+            )
         return {
             "host": str(data.get(CONF_HOST, "")),
             "total": str(len(supported)),
@@ -1139,11 +1212,16 @@ class HdlLinkOptionsFlow(OptionsFlow):
         existing: set[str],
         existing_scenes: set[str],
     ) -> vol.Schema:
-        """默认带上现有勾选，label 上标出「已接入 / 新增」方便核对。"""
+        """默认带上现有勾选，label 上标出「已接入 / 新增 / 幽灵」方便核对。"""
         options = []
         for func in sorted(supported, key=lambda f: (platform_of_function(f), f.name)):
             plat = platform_of_function(func)
-            tag = "已接入" if func.sid in existing else "新增"
+            if func.sid in self._ghosts:
+                tag = "幽灵"
+            elif func.sid in existing:
+                tag = "已接入"
+            else:
+                tag = "新增"
             options.append(
                 selector.SelectOptionDict(
                     value=func.sid,

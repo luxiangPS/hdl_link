@@ -671,13 +671,16 @@ class SpatialStore:
                     devices.pop(eid, None)
                     removed += 1
 
+        # 设备库里（parked）的也要落盘，否则只挂在待落位里的幽灵下次启动又回来了
         parked = self._data.get("parked")
+        parked_changed = False
         if parked:
             left = [e for e in parked if e not in drop]
             if len(left) != len(parked):
                 self._data["parked"] = left
+                parked_changed = True
 
-        if removed:
+        if removed or parked_changed:
             await self.async_save()
         return removed
 
