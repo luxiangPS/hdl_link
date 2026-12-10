@@ -16,6 +16,8 @@ const WS_SET = 'hdl_link/spatial/set';
 const WS_TEMPLATE = 'hdl_link/spatial/template';
 const WS_FLOOR = 'hdl_link/spatial/floor';
 const WS_ROOM = 'hdl_link/spatial/room';
+const WS_LAYOUT_EXPORT = 'hdl_link/spatial/layout/export';
+const WS_LAYOUT_IMPORT = 'hdl_link/spatial/layout/import';
 
 // 进房间的优先顺序：先空间里真有实体的设备，通道按键这类排最后
 const DEVICE_PRIORITY = {
@@ -725,17 +727,40 @@ class RoomScene {
     document.addEventListener('visibilitychange', this._onVisibility);
     // 排查长期运行用：控制台执行 __hdlLink3D() 可看到几何体/纹理/程序数、堆占用
     window.__hdlLink3D = () => ({
-      geometries: this.renderer?.info?.memory?.geometries ?? null,
-      textures: this.renderer?.info?.memory?.textures ?? null,
-      programs: this.renderer?.info?.programs?.length ?? null,
-      frames: this.renderer?.info?.render?.frame ?? null,
+      ...this._perf(),
       devices: this.devices.length,
       rooms: this.rooms.length,
+    });
+    this._loop();
+  }
+
+  /* ---- 资源快照：看显存/几何/着色器会不会随反复重建往上爬 ---- */
+  _perf() {
+    const info = this.renderer?.info;
+    const gl = this.renderer?.getContext?.();
+    let meshes = 0;
+    let lights = 0;
+    this.scene?.traverse((obj) => {
+      if (obj.isMesh || obj.isSprite) meshes += 1;
+      if (obj.isLight) lights += 1;
+    });
+    const dom = this.renderer?.domElement;
+    return {
+      geometries: info?.memory?.geometries ?? null,
+      textures: info?.memory?.textures ?? null,
+      programs: info?.programs?.length ?? null,
+      calls: info?.render?.calls ?? null,
+      triangles: info?.render?.triangles ?? null,
+      frames: info?.render?.frame ?? null,
+      meshes,
+      lights,
+      dpr: this._ratio ?? null,
+      buffer: dom ? [dom.width, dom.height] : null,
+      contextLost: this.renderer ? this.renderer.getContext?.().isContextLost?.() ?? false : null,
       heapMB: performance.memory
         ? Math.round(performance.memory.usedJSHeapSize / 1048576)
         : null,
-    });
-    this._loop();
+    };
   }
 
   /* ---- 按当前钟点换光：日出后光线从侧面进来，入夜就只剩室内灯 ---- */
@@ -2495,6 +2520,16 @@ class RoomScene {
       }
       this._lastPaint = now;
       this.renderer.render(this.scene, this.camera);
+      // 资源快照每 3 秒镜像到容器属性上：不开 devtools 也能读到
+      // 几何/纹理/着色器数量，挂机久了想确认有没有泄漏就看这里
+      if (now - (this._perfAt || 0) > 3000 && this.container) {
+        this._perfAt = now;
+        try {
+          this.container.dataset.hdlPerf = JSON.stringify(this._perf());
+        } catch (err) {
+          this._perfAt = now;
+        }
+      }
     };
     tick();
   }
@@ -2846,6 +2881,10 @@ class RoomView {
           <div class="sep"></div>
           <div class="h">层数</div>
           <div class="row lvls"></div>
+          <div class="sep"></div>
+          <div class="h">户型文件 · 不含设备</div>
+          <div class="row layrow"></div>
+          <input class="layfile" type="file" accept=".json,application/json" hidden>
         </div>
         <div class="side">
           <div class="stabs">
@@ -2902,6 +2941,8 @@ class RoomView {
       menu: root.querySelector('.menu'),
       tmpl: root.querySelector('.tmpl'),
       lvls: root.querySelector('.lvls'),
+      layrow: root.querySelector('.layrow'),
+      layfile: root.querySelector('.layfile'),
       dlist: root.querySelector('.dlist'),
       search: root.querySelector('.dsearch input'),
       status: root.querySelector('.status'),
@@ -2981,6 +3022,76 @@ class RoomView {
       this.el.tmpl.appendChild(opt);
     });
     this._renderLevels();
+    this._renderLayoutTools();
+  }
+
+  // 户型文件：导出给别的软件读，或者把别处画好的房间搬进来
+  _renderLayoutTools() {
+    if (!this.el.layrow) return;
+    this.el.layrow.innerHTML = '';
+    const mk = (label, hint, fn) => {
+      const btn = document.createElement('div');
+      btn.className = 'opt';
+      btn.textContent = label;
+      btn.title = hint;
+      btn.addEventListener('click', fn);
+      this.el.layrow.appendChild(btn);
+    };
+    mk('导出 JSON', '只含房间几何与家具，不含设备', () => this._exportLayout());
+    mk('导入 JSON', '替换当前户型，设备按房间名接回', () => {
+      if (this.el.layfile) this.el.layfile.click();
+    });
+    if (this.el.layfile) this.el.layfile.onchange = () => this._importLayout();
+  }
+
+  async _exportLayout() {
+    if (!this.hass) return;
+    try {
+      const res = await this.hass.callWS({ type: WS_LAYOUT_EXPORT });
+      const layout = res?.layout;
+      if (!layout) throw new Error('没有取到户型');
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+      const blob = new Blob([JSON.stringify(layout, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `hdl-layout-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+      const rooms = layout.summary?.rooms ?? 0;
+      this._status(`已导出 ${rooms} 个房间（不含设备信息）`, 'cool');
+    } catch (err) {
+      this._status('导出失败：' + (err?.message || err), '');
+    }
+  }
+
+  async _importLayout() {
+    const file = this.el.layfile?.files?.[0];
+    if (this.el.layfile) this.el.layfile.value = '';
+    if (!file || !this.hass) return;
+    try {
+      const text = await file.text();
+      let layout;
+      try {
+        layout = JSON.parse(text);
+      } catch (err) {
+        throw new Error('文件不是合法 JSON');
+      }
+      const res = await this.hass.callWS({
+        type: WS_LAYOUT_IMPORT,
+        layout,
+        move_devices: true,
+      });
+      this._apply(res);
+      this.el.menu.classList.remove('on');
+      this._status('户型已导入 · 设备已按房间名重新分房', 'cool');
+    } catch (err) {
+      this._status('导入失败：' + (err?.message || err), '');
+    }
   }
 
   _renderLevels() {

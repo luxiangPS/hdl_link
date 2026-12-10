@@ -26,6 +26,8 @@ COMMAND_SET = f"{DOMAIN}/spatial/set"
 COMMAND_TEMPLATE = f"{DOMAIN}/spatial/template"
 COMMAND_FLOOR = f"{DOMAIN}/spatial/floor"
 COMMAND_ROOM = f"{DOMAIN}/spatial/room"
+COMMAND_LAYOUT_EXPORT = f"{DOMAIN}/spatial/layout/export"
+COMMAND_LAYOUT_IMPORT = f"{DOMAIN}/spatial/layout/import"
 
 
 @callback
@@ -37,7 +39,15 @@ def async_register(hass: HomeAssistant) -> SpatialStore:
 
     if not hass.data.get(f"{DOMAIN}_spatial_ws_ready"):
         hass.data[f"{DOMAIN}_spatial_ws_ready"] = True
-        for handler in (ws_get, ws_set, ws_template, ws_floor, ws_room):
+        for handler in (
+            ws_get,
+            ws_set,
+            ws_template,
+            ws_floor,
+            ws_room,
+            ws_layout_export,
+            ws_layout_import,
+        ):
             websocket_api.async_register_command(hass, handler)
 
     return store
@@ -223,4 +233,38 @@ async def ws_room(hass: HomeAssistant, connection, msg) -> None:
         furn_z=msg.get("furn_z"),
         furn_rot=msg.get("furn_rot"),
     )
+    connection.send_result(msg["id"], _payload(hass, store))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): COMMAND_LAYOUT_EXPORT,
+    }
+)
+@websocket_api.async_response
+async def ws_layout_export(hass: HomeAssistant, connection, msg) -> None:
+    """导出可移植户型：纯空间几何 + 家具摆位，不含任何设备信息。"""
+    store: SpatialStore = hass.data[DATA_SPATIAL]
+    await store.async_load()
+    connection.send_result(msg["id"], {"layout": store.export_layout()})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): COMMAND_LAYOUT_IMPORT,
+        vol.Required("layout"): dict,
+        vol.Optional("move_devices", default=True): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_layout_import(hass: HomeAssistant, connection, msg) -> None:
+    """导入可移植户型：替换楼层结构，设备按同名房间接回。"""
+    store: SpatialStore = hass.data[DATA_SPATIAL]
+    try:
+        await store.async_import_layout(
+            msg["layout"], _entry_entity_ids(hass), bool(msg.get("move_devices", True))
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
     connection.send_result(msg["id"], _payload(hass, store))

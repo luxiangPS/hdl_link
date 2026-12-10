@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -43,6 +44,14 @@ SURFACE_BY_DOMAIN: dict[str, str] = {
 }
 
 SURFACES = ("ceiling", "wall", "left", "right", "floor")
+
+# 可移植户型文件：只描述房间几何与家具摆位，不含任何实体/设备信息，
+# 这样别的软件（建模、渲染、图纸工具）拿到 JSON 就能直接读。
+LAYOUT_FORMAT = "hdl.room-layout"
+LAYOUT_VERSION = 1
+LAYOUT_MAX_FLOORS = 8
+LAYOUT_MAX_ROOMS = 60
+LAYOUT_MAX_FURNITURE = 24
 
 # 房间类型 → 名字里出现这些词就归到该房间
 ROOM_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -98,6 +107,17 @@ TEMPLATES: dict[str, dict[str, Any]] = {
 def _r(value: float) -> float:
     """坐标保留两位，避免存储里出现一长串浮点尾巴。"""
     return round(float(value), 2)
+
+
+def _clamp(value: Any, low: float, high: float, fallback: float) -> float:
+    """导入户型时的兜底：坏数据不该让整份布局进不来。"""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if num != num:  # NaN
+        return fallback
+    return min(high, max(low, num))
 
 
 def auto_layout(entity_ids: list[str], width: float, depth: float, height: float) -> dict[str, dict]:
@@ -666,6 +686,181 @@ class SpatialStore:
         self._data = {"floors": {}, "order": [], "active": None, "parked": []}
         self._loaded = True
         await self.async_save()
+
+    # ---- 户型文件（可移植导入导出） ----
+
+    def export_layout(self) -> dict:
+        """导出户型：只有房间几何与家具摆位，不含任何实体/设备信息。
+
+        单位统一为米，坐标约定写在文件里，别的软件不用问也能读懂。
+        """
+        floors: list[dict] = []
+        total_rooms = 0
+        total_area = 0.0
+
+        for index, fid in enumerate(self.floor_order):
+            floor = self.floors.get(fid) or {}
+            rooms: list[dict] = []
+            for room in (floor.get("rooms") or {}).values():
+                width = _clamp(room.get("w"), 1.5, 30.0, 3.4)
+                depth = _clamp(room.get("d"), 1.5, 30.0, 3.2)
+                height = _clamp(room.get("h"), 2.0, 6.0, DEFAULT_ROOM_HEIGHT)
+                total_rooms += 1
+                total_area += width * depth
+                rooms.append(
+                    {
+                        "name": room.get("name") or room.get("id"),
+                        "type": room.get("type") or "bedroom",
+                        "w": _r(width),
+                        "d": _r(depth),
+                        "h": _r(height),
+                        "x": _r(_clamp(room.get("x"), -500.0, 500.0, 0.0)),
+                        "z": _r(_clamp(room.get("z"), -500.0, 500.0, 0.0)),
+                        "furniture": [
+                            {
+                                "key": key,
+                                "x": _r(item.get("x", 0)),
+                                "z": _r(item.get("z", 0)),
+                                "rot": int(item.get("rot") or 0) % 360,
+                            }
+                            for key, item in (room.get("furn") or {}).items()
+                            if isinstance(item, dict)
+                        ],
+                    }
+                )
+            floors.append(
+                {
+                    "name": floor.get("name") or f"{index + 1} 层",
+                    "level": index + 1,
+                    "rooms": rooms,
+                }
+            )
+
+        return {
+            "format": LAYOUT_FORMAT,
+            "version": LAYOUT_VERSION,
+            "unit": "m",
+            "generator": "hdl_link (Home Assistant)",
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "coordinate_system": {
+                "room": "x/z 为房间中心在楼层里的绝对坐标（米），w/d/h 为房间宽/深/层高",
+                "device": "设备局部坐标以房间中心为原点，x 向右、z 向内、y 自地面向上",
+                "note": "本文件只描述空间，不包含设备与实体",
+            },
+            "summary": {
+                "floors": len(floors),
+                "rooms": total_rooms,
+                "area_sqm": round(total_area, 2),
+            },
+            "floors": floors,
+        }
+
+    async def async_import_layout(
+        self, layout: Any, entity_ids: list[str], move_devices: bool = True
+    ) -> dict:
+        """用可移植户型替换当前楼层结构。
+
+        设备不会丢：导出文件里没有设备信息，所以导入后按「同名房间」把原设备搬回去，
+        剩下的交给 _distribute 按名字/轮询重新分房。
+        """
+        if not isinstance(layout, dict):
+            raise ValueError("户型文件不是 JSON 对象")
+
+        await self.async_load()
+
+        fmt = layout.get("format")
+        if fmt and str(fmt) != LAYOUT_FORMAT:
+            raise ValueError(f"不是 HDL 房间布局文件（format={fmt}）")
+
+        try:
+            version = int(layout.get("version") or 1)
+        except (TypeError, ValueError):
+            version = 1
+        if version > LAYOUT_VERSION:
+            raise ValueError(f"户型文件版本 {version} 高于当前支持的 v{LAYOUT_VERSION}")
+
+        raw_floors = layout.get("floors")
+        if not isinstance(raw_floors, list) or not raw_floors:
+            raise ValueError("户型文件里没有 floors 数组")
+
+        # 先把旧设备按房间名记下来，重建后同名的房间原样接回
+        keep: dict[str, list[str]] = {}
+        if move_devices:
+            for floor in self.floors.values():
+                for room in (floor.get("rooms") or {}).values():
+                    name = str(room.get("name") or "").strip()
+                    if not name:
+                        continue
+                    keep.setdefault(name, []).extend(str(e) for e in (room.get("devices") or {}))
+
+        new_floors: dict[str, dict] = {}
+        order: list[str] = []
+
+        for fi, raw_floor in enumerate(raw_floors[:LAYOUT_MAX_FLOORS]):
+            if not isinstance(raw_floor, dict):
+                continue
+            fid = f"f{fi + 1}"
+            rooms: dict[str, dict] = {}
+            for ri, raw in enumerate((raw_floor.get("rooms") or [])[:LAYOUT_MAX_ROOMS]):
+                if not isinstance(raw, dict):
+                    continue
+                rid = f"{fid}-r{ri + 1}"
+                width = _clamp(raw.get("w"), 1.5, 30.0, 3.4)
+                depth = _clamp(raw.get("d"), 1.5, 30.0, 3.2)
+                height = _clamp(raw.get("h"), 2.0, 6.0, DEFAULT_ROOM_HEIGHT)
+                furn: dict[str, dict] = {}
+                for item in (raw.get("furniture") or [])[:LAYOUT_MAX_FURNITURE]:
+                    if not isinstance(item, dict):
+                        continue
+                    key = str(item.get("key") or "").strip()
+                    if not key:
+                        continue
+                    furn[key] = {
+                        "x": _r(_clamp(item.get("x"), -30.0, 30.0, 0.0)),
+                        "z": _r(_clamp(item.get("z"), -30.0, 30.0, 0.0)),
+                        "rot": int(_clamp(item.get("rot"), 0, 359, 0)),
+                    }
+                rooms[rid] = {
+                    "id": rid,
+                    "name": str(raw.get("name") or f"房间 {ri + 1}").strip()[:24],
+                    "type": str(raw.get("type") or "bedroom").strip()[:16] or "bedroom",
+                    "w": _r(width),
+                    "d": _r(depth),
+                    "h": _r(height),
+                    "x": _r(_clamp(raw.get("x"), -500.0, 500.0, 0.0)),
+                    "z": _r(_clamp(raw.get("z"), -500.0, 500.0, 0.0)),
+                    "devices": {},
+                    "furn": furn,
+                }
+            if not rooms:
+                continue
+            new_floors[fid] = {
+                "id": fid,
+                "name": str(raw_floor.get("name") or f"{len(order) + 1} 层").strip()[:24],
+                "rooms": rooms,
+            }
+            order.append(fid)
+
+        if not new_floors:
+            raise ValueError("户型文件里没有可用的房间")
+
+        self._data = {"floors": new_floors, "order": order, "active": order[0], "parked": []}
+
+        # 同名房间先接回设备（重新按房间尺寸均分，避免沿用旧房间的坐标跑出墙外）
+        if keep:
+            used: set[str] = set()
+            for floor in self.floors.values():
+                for room in (floor.get("rooms") or {}).values():
+                    moved = [e for e in keep.get(str(room.get("name") or "").strip(), []) if e not in used]
+                    if not moved:
+                        continue
+                    used.update(moved)
+                    room["devices"].update(auto_layout(moved, room["w"], room["d"], room["h"]))
+
+        await self._distribute(entity_ids)
+        await self._drop_stale(entity_ids)
+        await self.async_save()
+        return self._data
 
     # ---- 视图 ----
 
