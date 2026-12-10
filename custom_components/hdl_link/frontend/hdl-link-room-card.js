@@ -725,6 +725,17 @@ class RoomScene {
     // 页签被切到后台时彻底停帧：长期挂机时 rAF 即使被浏览器降频也仍在烧 GPU
     this._onVisibility = () => this.setVisible(document.visibilityState !== 'hidden');
     document.addEventListener('visibilitychange', this._onVisibility);
+    // 硬刷新/关页面时浏览器不会等 GC：主动丢上下文，否则同一个标签页反复刷新
+    // 会一直占着旧的 WebGL 上下文，攒到浏览器上限（约 16 个）后新画布直接白屏
+    this._onPageHide = () => {
+      try {
+        this.renderer?.forceContextLoss?.();
+        this.renderer?.dispose?.();
+      } catch (err) {
+        /* 页面已经在卸载，这里失败无所谓 */
+      }
+    };
+    window.addEventListener('pagehide', this._onPageHide);
     // 排查长期运行用：控制台执行 __hdlLink3D() 可看到几何体/纹理/程序数、堆占用
     window.__hdlLink3D = () => ({
       ...this._perf(),
@@ -754,6 +765,11 @@ class RoomScene {
       frames: info?.render?.frame ?? null,
       meshes,
       lights,
+      shell: this.shell?.children?.length ?? null,
+      devices: this.devices?.length ?? null,
+      roomCount: this.rooms?.length ?? null,
+      visible: this._visible ?? null,
+      lastError: this._lastError || null,
       dpr: this._ratio ?? null,
       buffer: dom ? [dom.width, dom.height] : null,
       contextLost: this.renderer ? this.renderer.getContext?.().isContextLost?.() ?? false : null,
@@ -2377,6 +2393,7 @@ class RoomScene {
       }
       this._raf = requestAnimationFrame(tick);
 
+      try {
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
       const now = performance.now();
@@ -2530,6 +2547,15 @@ class RoomScene {
           this._perfAt = now;
         }
       }
+      } catch (err) {
+        // rAF 里的异常会被吞掉，画面就静悄悄白掉；这里落一条记录，排查时有据可查
+        this._lastError = String((err && err.stack) || err).slice(0, 300);
+        try {
+          if (this.container) this.container.dataset.hdlErr = this._lastError;
+        } catch (inner) {
+          /* ignore */
+        }
+      }
     };
     tick();
   }
@@ -2558,6 +2584,10 @@ class RoomScene {
     }
     this.ro?.disconnect();
     this.ro = null;
+    if (this._onPageHide) {
+      window.removeEventListener('pagehide', this._onPageHide);
+      this._onPageHide = null;
+    }
     this.devices.forEach((d) => this._removeDevice(d));
     this.devices = [];
     this._clearShell();
