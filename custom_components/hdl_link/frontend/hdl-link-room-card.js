@@ -837,6 +837,8 @@ class RoomScene {
       if (!el || !el.isConnected) return;
       const box = el.getBoundingClientRect();
       if (box.width < 4 || box.height < 4) return;
+      // 静止停机是有意的，_idleTimer 会自己按秒轻唤醒，别在这里抢着重画
+      if (this._idleStopped && this._idleTimer) return;
       if (performance.now() - (this._aliveAt || 0) < 3000) return;
       this.wake(true);
     }, 2000);
@@ -844,6 +846,19 @@ class RoomScene {
   }
 
   /* ---- 资源快照：看显存/几何/着色器会不会随反复重建往上爬 ---- */
+  // 3 秒一次镜像到容器属性：不开 devtools 就能读到几何/纹理/着色器数量。
+  // 静止停机时循环不跑，所以 wake() 里也要补一次，否则属性会一直停在旧值
+  _pushPerf(now) {
+    if (!this.container) return;
+    if (now - (this._perfAt || 0) < 3000) return;
+    this._perfAt = now;
+    try {
+      this.container.dataset.hdlPerf = JSON.stringify(this._perf());
+    } catch (err) {
+      /* ignore */
+    }
+  }
+
   _perf() {
     const info = this.renderer?.info;
     const gl = this.renderer?.getContext?.();
@@ -853,7 +868,33 @@ class RoomScene {
       if (obj.isMesh || obj.isSprite) meshes += 1;
       if (obj.isLight) lights += 1;
     });
+    // 画了多少次调用，得知道这些调用是谁发的：外壳/家具/设备/特效各占多少
+    const count = (root) => {
+      let n = 0;
+      root?.traverse?.((o) => {
+        if ((o.isMesh || o.isSprite) && o.visible) n += 1;
+      });
+      return n;
+    };
+    let shellMeshes = 0;
+    let furnMeshes = 0;
+    this.roomShells?.forEach((sh) => {
+      shellMeshes += count(sh.group) - count(sh.furn);
+      furnMeshes += count(sh.furn);
+    });
+    let devMeshes = 0;
+    this.devices?.forEach((d) => {
+      devMeshes += count(d.group);
+    });
     const dom = this.renderer?.domElement;
+    // 帧率用"两次快照之间画了多少帧"算，不额外挂计数器
+    const fr = info?.render?.frame ?? null;
+    const at = performance.now();
+    if (this._frameMark && fr != null) {
+      const secs = (at - this._frameMark.at) / 1000;
+      if (secs > 0.05) this._fpsVal = (fr - this._frameMark.frames) / secs;
+    }
+    if (fr != null) this._frameMark = { frames: fr, at };
     return {
       geometries: info?.memory?.geometries ?? null,
       textures: info?.memory?.textures ?? null,
@@ -863,6 +904,9 @@ class RoomScene {
       frames: info?.render?.frame ?? null,
       meshes,
       lights,
+      shellMeshes,
+      furnMeshes,
+      devMeshes,
       shell: this.shell?.children?.length ?? null,
       devices: this.devices?.length ?? null,
       roomCount: this.rooms?.length ?? null,
@@ -874,6 +918,12 @@ class RoomScene {
       heapMB: performance.memory
         ? Math.round(performance.memory.usedJSHeapSize / 1048576)
         : null,
+      // 一帧真正画了多久（毫秒，指数平滑）：静止停机的调优依据
+      drawMs: this._drawMs ? Math.round(this._drawMs * 10) / 10 : null,
+      // 每秒实际绘制的帧数：静止时应该掉到 1 左右
+      fps: this._fpsVal ? Math.round(this._fpsVal * 10) / 10 : null,
+      idle: !!this._idleStopped,
+      anim: this._animWhy || null,
     };
   }
 
@@ -976,6 +1026,7 @@ class RoomScene {
     // 名字是 DOM，拖的时候每 66ms 重排几十个标签最费 CPU；淡出更跟手
     if (this.labelHost) this.labelHost.classList.add('dragging');
     this._resize(true);
+    this._kick();
   }
 
   _endInteract() {
@@ -986,7 +1037,9 @@ class RoomScene {
     if (this.labelHost) this.labelHost.classList.remove('dragging');
     this._resize(true);
     this._updateLabels();
+    // 松手这一帧必须是满画质、灯光全回来的那一帧，直接画掉，不等下一帧节流
     this._lastPaint = 0;
+    this.wake(true);
   }
 
   _bounds() {
@@ -1209,59 +1262,118 @@ class RoomScene {
     // 这样既有"房间被围起来"的实体感，又不会把屋里挡住；壁灯、开关也有墙可挂
     // 墙分内外两面：朝房间那面压暗，朝外那面提亮，斜面看过去才有体积感
     const nearH = Math.min(0.58, h * 0.21);
-    const WALL_IN = WALL_IN_HEX;
-    const WALL_OUT = WALL_OUT_HEX;
-    const WALL_SIDE = WALL_SIDE_HEX;
-    const WALL_TOP = WALL_TOP_HEX;
 
+    // 一面墙原来是 6 个材质组（内/外/侧/顶各一份），四面墙 = 24 次 draw call，
+    // 7 个房间光墙就吃掉 160 多次调用。改成"每面颜色烘进顶点色 + 单一材质"：
+    // 观感不变，墙的调用数从 24 降到 2
+    const IN_C = new THREE.Color(WALL_IN_HEX);
+    const OUT_C = new THREE.Color(WALL_OUT_HEX);
+    const SIDE_C = new THREE.Color(WALL_SIDE_HEX);
+    const TOP_C = new THREE.Color(WALL_TOP_HEX);
     // BoxGeometry 面序：+x, -x, +y, -y, +z, -z
-    const wallMats = (dir) => {
-      const mk = (c, r) => std(c, { roughness: r ?? 0.92, map: WALL_TEX });
-      const inM = mk(WALL_IN, 0.95);
-      const outM = mk(WALL_OUT, 0.92);
-      const sideM = mk(WALL_SIDE, 0.9);
-      const topM = mk(WALL_TOP, 0.85);
-      if (dir === 'back') return [sideM, sideM, topM, sideM, inM, outM];
-      if (dir === 'left') return [inM, sideM, topM, sideM, sideM, sideM];
-      if (dir === 'front') return [sideM, sideM, topM, sideM, outM, inM];
-      return [sideM, inM, topM, sideM, sideM, sideM];
+    const faceColors = (dir) => {
+      if (dir === 'back') return [SIDE_C, SIDE_C, TOP_C, SIDE_C, IN_C, OUT_C];
+      if (dir === 'left') return [IN_C, SIDE_C, TOP_C, SIDE_C, SIDE_C, SIDE_C];
+      if (dir === 'front') return [SIDE_C, SIDE_C, TOP_C, SIDE_C, OUT_C, IN_C];
+      return [SIDE_C, IN_C, TOP_C, SIDE_C, SIDE_C, SIDE_C];
+    };
+    const catF = (arrs) => {
+      const total = arrs.reduce((n, a) => n + a.length, 0);
+      const out = new Float32Array(total);
+      let off = 0;
+      arrs.forEach((a) => {
+        out.set(a, off);
+        off += a.length;
+      });
+      return out;
     };
 
-    const walls = [];
-    const addWall = (bw, bh, bd, px, py, pz, dir) => {
-      const geo = new THREE.BoxGeometry(bw, bh, bd);
-      const m = new THREE.Mesh(geo, wallMats(dir));
-      m.position.set(px, py, pz);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      g.add(m);
-      walls.push(m);
-      return m;
+    // 把若干长方体烘成一块带顶点色的几何
+    const buildWall = (defs) => {
+      const P = [];
+      const N = [];
+      const U = [];
+      const C = [];
+      defs.forEach((d) => {
+        const box = new THREE.BoxGeometry(d.w, d.h, d.d).toNonIndexed();
+        box.translate(d.x, d.y, d.z);
+        P.push(box.attributes.position.array);
+        N.push(box.attributes.normal.array);
+        U.push(box.attributes.uv.array);
+        const count = box.attributes.position.count;
+        const col = new Float32Array(count * 3);
+        const cols = faceColors(d.dir);
+        for (let f = 0; f < 6; f += 1) {
+          const c = cols[f];
+          for (let vi = f * 6; vi < Math.min(f * 6 + 6, count); vi += 1) {
+            col[vi * 3] = c.r;
+            col[vi * 3 + 1] = c.g;
+            col[vi * 3 + 2] = c.b;
+          }
+        }
+        C.push(col);
+        box.dispose();
+      });
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(catF(P), 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(catF(N), 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(catF(U), 2));
+      geo.setAttribute('color', new THREE.BufferAttribute(catF(C), 3));
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          map: WALL_TEX,
+          roughness: 0.93,
+          metalness: 0.03,
+        })
+      );
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      g.add(mesh);
+      return mesh;
     };
-    addWall(w + 0.2, h, 0.1, 0, h / 2, Z0 - 0.05, 'back'); // 后墙
-    addWall(0.1, h, d + 0.1, X0 - 0.05, h / 2, 0, 'left'); // 左墙
 
+    // 远侧两面到顶的墙
+    const walls = [
+      buildWall([
+        { w: w + 0.2, h, d: 0.1, x: 0, y: h / 2, z: Z0 - 0.05, dir: 'back' },
+        { w: 0.1, h, d: d + 0.1, x: X0 - 0.05, y: h / 2, z: 0, dir: 'left' },
+      ]),
+    ];
     // 近侧两面矮墙：参与选中/重叠高亮，所以单独留引用
-    const paras = [];
-    paras.push(addWall(w + 0.2, nearH, 0.1, 0, nearH / 2, Z1 + 0.05, 'front'));
-    paras.push(addWall(0.1, nearH, d + 0.1, X1 + 0.05, nearH / 2, 0, 'right'));
+    const paras = [
+      buildWall([
+        { w: w + 0.2, h: nearH, d: 0.1, x: 0, y: nearH / 2, z: Z1 + 0.05, dir: 'front' },
+        { w: 0.1, h: nearH, d: d + 0.1, x: X1 + 0.05, y: nearH / 2, z: 0, dir: 'right' },
+      ]),
+    ];
 
-    // 踢脚线：墙脚一圈 9 cm 白条，这是"这是间真房间"最便宜的视觉线索
+    // 踢脚线：墙脚一圈 9 cm 白条，这是"这是间真房间"最便宜的视觉线索。四条合成一块
     const skirtMat = std(0xf5f2ec, { roughness: 0.6 });
-    const skirts = [];
+    const skirtBoxes = [];
     const skirt = (sw, sh, sd, sx, sy, sz) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), skirtMat);
-      m.position.set(sx, sy, sz);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      g.add(m);
-      skirts.push(m);
+      const box = new THREE.BoxGeometry(sw, sh, sd).toNonIndexed();
+      box.translate(sx, sy, sz);
+      skirtBoxes.push(box);
     };
     const skH = 0.09;
     skirt(w, skH, 0.016, 0, skH / 2, Z0 + 0.008);
     skirt(0.016, skH, d, X0 + 0.008, skH / 2, 0);
     skirt(w, skH, 0.016, 0, skH / 2, Z1 - 0.008);
     skirt(0.016, skH, d, X1 - 0.008, skH / 2, 0);
+    const skirtGeo = new THREE.BufferGeometry();
+    skirtGeo.setAttribute('position', new THREE.BufferAttribute(catF(skirtBoxes.map((b) => b.attributes.position.array)), 3));
+    skirtGeo.setAttribute('normal', new THREE.BufferAttribute(catF(skirtBoxes.map((b) => b.attributes.normal.array)), 3));
+    skirtGeo.setAttribute('uv', new THREE.BufferAttribute(catF(skirtBoxes.map((b) => b.attributes.uv.array)), 2));
+    skirtGeo.computeBoundingSphere();
+    skirtBoxes.forEach((b) => b.dispose());
+    const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
+    skirtMesh.castShadow = true;
+    skirtMesh.receiveShadow = true;
+    g.add(skirtMesh);
+    const skirts = [skirtMesh];
 
     // 墙顶那一圈亮面已经由 Box 的顶面给出，这里只留地面描边
     const topLines = [];
@@ -1413,6 +1525,15 @@ class RoomScene {
     dev.hit = hit;
 
     this._buildFixture(dev);
+    // 设备壳体的静态小块（底座、边条、灯臂、罩身）同材质烘成一块；
+    // 灯面/罩口/光锥/光池/光晕/命中盒这些每帧要动的都留在 skip 里
+    const keep = new Set();
+    Object.keys(dev).forEach((k) => {
+      const v = dev[k];
+      if (v && v.isObject3D) keep.add(v);
+      else if (Array.isArray(v)) v.forEach((x) => x && x.isObject3D && keep.add(x));
+    });
+    mergeStaticMeshes(dev.group, keep);
     return dev;
   }
 
@@ -1838,6 +1959,8 @@ class RoomScene {
       dev.target = level;
     });
     this._ready = true;
+    // 循环可能已经因为长期静止停掉了，数据一变立刻叫醒
+    this._kick();
   }
 
   _spawnShock(pos, color, radius) {
@@ -1884,6 +2007,8 @@ class RoomScene {
     el.addEventListener('pointermove', (ev) => {
       setPointer(ev);
       if (this._interacting) this._interactAt = performance.now();
+      // 画面静止时渲染循环是停着的，手一动立刻接管
+      this._kick();
 
       if (furnDrag) {
         const dist = Math.hypot(ev.clientX - furnDrag.x, ev.clientY - furnDrag.y);
@@ -1981,6 +2106,7 @@ class RoomScene {
       if (ev.button !== 0) return;
       setPointer(ev);
       moved = false;
+      this._kick();
 
       // 平面视图才可以摆东西：设备 → 家具 → 房间，都没打到就平移图纸
       if (this.layoutMode) {
@@ -2342,7 +2468,11 @@ class RoomScene {
       (shell.paras || []).forEach((m) => {
         const c = bad ? 0xe8a68e : on ? 0xd9c9a8 : WALL_OUT_HEX;
         const list = Array.isArray(m.material) ? m.material : [m.material];
-        list.forEach((mm) => mm.color.set(c));
+        list.forEach((mm) => {
+          // 墙的颜色已经烘进顶点色，材质色只当整体染色用，常态必须是纯白，否则会二次压暗
+          if (mm.vertexColors) mm.color.set(bad ? 0xffd9cf : on ? 0xfff3df : 0xffffff);
+          else mm.color.set(c);
+        });
       });
       shell.label?.classList.toggle('sel', !!on);
       if (shell.dim) shell.dim.classList.toggle('on', !!on);
@@ -2624,11 +2754,35 @@ class RoomScene {
         this.devices.some(
           (d) => Math.abs(d.target - d.level) > 0.004 || d.flash > 0 || (d.wind && d.level > 0.02)
         );
-      // 全静止时就退到 1.25 帧/秒（天色、标签这类慢变量足够用），不再空转 60 帧
-      if (!animating && now - (this._lastPaint || 0) < 800) {
-        clock.getDelta();
-        return;
+      // 谁在动：静止停不下来时，一眼看出是相机、涟漪还是风感粒子
+      if (animating) {
+        const cam = Math.abs(this.targetYaw - this.viewYaw) > 1e-4 || Math.abs(this.targetPitch - this.viewPitch) > 1e-4;
+        const wind = this.devices.filter((d) => d.wind && d.level > 0.02).length;
+        const fade = this.devices.filter((d) => Math.abs(d.target - d.level) > 0.004 || d.flash > 0).length;
+        this._animWhy = { cam, wind, fade, shocks: this.shocks.length };
       }
+      // 全静止时不再空转：先降到 1 帧/秒，再彻底停掉 rAF。
+      // 静态页面挂着半小时也不该吃掉半个核，重画交给 _kick()/wake() 按需触发
+      if (!animating && !this._interacting) {
+        const idleFor = now - (this._lastPaint || 0);
+        if (idleFor > 1200) {
+          this._stopLoop();
+          return;
+        }
+        if (idleFor < 800) {
+          clock.getDelta();
+          return;
+        }
+      }
+      // 手没在动的时候 30 帧就够：亮度过渡、风感这类动画看不出差别，CPU 直接减半。
+      // 空调一直开着时风感粒子会无限地动，单独压到 12 帧，别为一缕小气流养满帧循环
+      if (!this._interacting) {
+        const why = this._animWhy;
+        const windOnly = !!why && why.wind > 0 && !why.cam && why.fade === 0 && why.shocks === 0;
+        this._stepAcc = (this._stepAcc || 0) + dt;
+        if (this._stepAcc < (windOnly ? 1 / 12 : 1 / 31)) return;
+      }
+      this._stepAcc = 0;
       // 天越黑，室内的灯光越该抢眼：光池和墙面光弧跟着时间放大一点
       const glow = 1 + (this.sky ? this.sky.night : 0) * 0.45;
 
@@ -2764,18 +2918,22 @@ class RoomScene {
         this._skyAcc = 0;
         this._applySky();
       }
-      this._lastPaint = now;
-      this.renderer.render(this.scene, this.camera);
-      // 资源快照每 3 秒镜像到容器属性上：不开 devtools 也能读到
-      // 几何/纹理/着色器数量，挂机久了想确认有没有泄漏就看这里
-      if (now - (this._perfAt || 0) > 3000 && this.container) {
-        this._perfAt = now;
-        try {
-          this.container.dataset.hdlPerf = JSON.stringify(this._perf());
-        } catch (err) {
-          this._perfAt = now;
-        }
+      // ResizeObserver 偶尔漏报（窗口拉伸、侧栏开合、跨屏拖动），
+      // 一秒对一次容器尺寸，免得画布比容器宽一截、整幅图被放大
+      if (now - (this._sizeAt || 0) > 900) {
+        this._sizeAt = now;
+        const cw = this.container ? this.container.clientWidth : 0;
+        const ch = this.container ? this.container.clientHeight : 0;
+        if (cw > 0 && ch > 0 && (cw !== this.width || ch !== this.height)) this._resize(true);
       }
+      this._lastPaint = now;
+      const drawStart = performance.now();
+      this.renderer.render(this.scene, this.camera);
+      // 单帧绘制耗时的指数平滑值：判断是"帧太多"还是"每帧太贵"就看它
+      const drawMs = performance.now() - drawStart;
+      this._drawMs = this._drawMs ? this._drawMs * 0.85 + drawMs * 0.15 : drawMs;
+      this._idleStopped = false;
+      this._pushPerf(now);
       // 灯光遥测（1 秒一次）：点亮到什么程度、发什么颜色。
       // 调色/调亮度对不上画面时，读这个属性就能判断是实体没传到还是渲染没跟，
       // 不用打开 devtools 去摸场景对象。
@@ -2825,6 +2983,10 @@ class RoomScene {
         this.wake();
       }, 900);
     }
+    if (!visible && this._idleTimer) {
+      clearTimeout(this._idleTimer);
+      this._idleTimer = null;
+    }
   }
 
   // 数据到位就立刻画一帧：不依赖 rAF 是否在跑，容器有尺寸就允许画
@@ -2857,13 +3019,45 @@ class RoomScene {
       this._running = false;
       this._loop();
     }
+    this._pushPerf(performance.now());
     this._aliveAt = performance.now();
+  }
+
+  // 静止停机：rAF 停掉，只留 1 秒一次的轻唤醒（天色、标签这类慢变量还得跟）。
+  // 用户一有输入就走 _kick() 立刻接管，不用等这一秒
+  _stopLoop() {
+    if (this._raf) cancelAnimationFrame(this._raf);
+    this._raf = 0;
+    this._running = false;
+    this._idleStopped = true;
+    this._lastPaint = performance.now();
+    if (this._idleTimer) clearTimeout(this._idleTimer);
+    this._idleTimer = setTimeout(() => {
+      this._idleTimer = null;
+      if (this._visible) this.wake(true);
+    }, 1000);
+  }
+
+  // 按需唤醒：循环在跑就什么都不做（不额外多画一帧），停着才重启
+  _kick() {
+    if (!this.renderer || !this._visible) return;
+    if (this._idleTimer) {
+      clearTimeout(this._idleTimer);
+      this._idleTimer = null;
+    }
+    if (this._running && this._raf) return;
+    this._idleStopped = false;
+    this.wake(true);
   }
 
   dispose() {
     cancelAnimationFrame(this._raf);
     this._raf = 0;
     this._running = false;
+    if (this._idleTimer) {
+      clearTimeout(this._idleTimer);
+      this._idleTimer = null;
+    }
     // 看门狗/复检定时器要一起收掉，否则场景销毁后还会被拉起来画
     if (this._watchdog) {
       clearInterval(this._watchdog);
@@ -2943,11 +3137,89 @@ function furnLine(pts, color = 0x59b8d0, opacity = 0.4) {
 
 // 一件家具 = 一个可拖的 Group，原点就是这件家具的中心；
 // 里面的块用相对坐标，这样拖它、转它只要改 Group 的 transform
+// 同材质的小块烘成一块几何：一张床十几个 6 面小盒，一个盒一次 draw call，
+// 二十几件家具就是上百次调用。烘完照样能整体拖动，调用数掉到几分之一。
+// skip 里的对象（灯罩、光锥、命中盒这类每帧要改的）原样保留。
+function mergeStaticMeshes(group, skip) {
+  // 关键：每块都 new 了独立的 std() 材质，按材质 uuid 分桶等于一块一桶，合不动。
+  // 这里按"材质参数签名"分桶，同一组里长一样的块就能烘进同一块几何
+  const sig = (m) => {
+    const c = m.color ? m.color.getHexString() : '';
+    return [
+      c, m.roughness ?? '', m.metalness ?? '', m.map ? m.map.uuid : '',
+      m.side ?? '', m.transparent ? 1 : 0, m.opacity ?? '', m.depthWrite === false ? 0 : 1,
+      m.blending ?? '', m.vertexColors ? 1 : 0,
+    ].join('|');
+  };
+  const buckets = new Map();
+  group.children.forEach((o) => {
+    if (!o.isMesh || Array.isArray(o.material)) return;
+    if (skip && skip.has(o)) return;
+    const key = sig(o.material);
+    let b = buckets.get(key);
+    if (!b) {
+      b = { mat: o.material, list: [] };
+      buckets.set(key, b);
+    }
+    b.list.push(o);
+  });
+
+  const ATTRS = [['position', 3], ['normal', 3], ['uv', 2]];
+  buckets.forEach((b) => {
+    if (b.list.length < 2) return;
+    const chunks = ATTRS.map(() => []);
+    let ok = true;
+    b.list.forEach((m) => {
+      m.updateMatrix();
+      let geo = m.geometry.clone();
+      if (geo.index) {
+        const flat = geo.toNonIndexed();
+        geo.dispose();
+        geo = flat;
+      }
+      geo.applyMatrix4(m.matrix);
+      ATTRS.forEach(([name], i) => {
+        const a = geo.attributes[name];
+        if (!a) {
+          ok = false;
+          return;
+        }
+        chunks[i].push(a.array);
+      });
+      geo.dispose();
+    });
+    if (!ok) return;
+
+    const merged = new THREE.BufferGeometry();
+    ATTRS.forEach(([name, size], i) => {
+      const total = chunks[i].reduce((n, arr) => n + arr.length, 0);
+      const out = new Float32Array(total);
+      let off = 0;
+      chunks[i].forEach((arr) => {
+        out.set(arr, off);
+        off += arr.length;
+      });
+      merged.setAttribute(name, new THREE.BufferAttribute(out, size));
+    });
+    merged.computeBoundingSphere();
+
+    const mesh = new THREE.Mesh(merged, b.mat);
+    mesh.castShadow = b.list.some((m) => m.castShadow);
+    mesh.receiveShadow = b.list.some((m) => m.receiveShadow);
+    b.list.forEach((m) => {
+      group.remove(m);
+      m.geometry.dispose?.();
+    });
+    group.add(mesh);
+  });
+}
+
 function furnPiece(host, key, x, z, build) {
   const g = new THREE.Group();
   g.userData.fkey = key;
   g.position.set(x, 0, z);
   build(g);
+  mergeStaticMeshes(g);
 
   // 接触阴影：家具落在木地板上的那圈暗，比方向光投影更能让东西"站住"
   const box = new THREE.Box3().setFromObject(g);
