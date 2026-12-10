@@ -862,6 +862,64 @@ class RoomScene {
     }
   }
 
+  // 场景自身的显存/内存估算：几何属性、贴图像素、绘制缓冲、阴影图各算多少。
+  // 只在几何/纹理数量变化时重算（平时缓存），免得每帧又遍历一遍
+  _memEstimate() {
+    const info = this.renderer?.info;
+    const gcnt = info?.memory?.geometries ?? null;
+    const tcnt = info?.memory?.textures ?? null;
+    if (this._memCache && this._memCache.g === gcnt && this._memCache.t === tcnt) {
+      return this._memCache;
+    }
+    const geos = new Set();
+    const texs = new Set();
+    let geoBytes = 0;
+    let texBytes = 0;
+    const TEX_SLOTS = [
+      'map', 'alphaMap', 'emissiveMap', 'normalMap', 'bumpMap',
+      'roughnessMap', 'metalnessMap', 'aoMap', 'envMap',
+    ];
+    this.scene?.traverse((obj) => {
+      const g = obj.geometry;
+      if (g && !geos.has(g)) {
+        geos.add(g);
+        const attrs = g.attributes || {};
+        Object.keys(attrs).forEach((k) => {
+          geoBytes += attrs[k]?.array?.byteLength || 0;
+        });
+        if (g.index?.array) geoBytes += g.index.array.byteLength;
+      }
+      const m = obj.material;
+      const list = Array.isArray(m) ? m : m ? [m] : [];
+      list.forEach((mt) => {
+        TEX_SLOTS.forEach((slot) => {
+          const t = mt?.[slot];
+          if (!t || texs.has(t) || !t.image) return;
+          texs.add(t);
+          const im = t.image;
+          // mipmap 链再多约 1/3
+          texBytes += (im.width || 0) * (im.height || 0) * 4 * 1.34;
+        });
+      });
+    });
+    const dom = this.renderer?.domElement;
+    // 绘制缓冲按 RGBA8 + 深度各一份算
+    const fbBytes = dom ? dom.width * dom.height * 4 * 2 : 0;
+    const shadowBytes = 1024 * 1024 * 4;
+    const toMB = (b) => Math.round((b / 1048576) * 10) / 10;
+    this._memCache = {
+      g: gcnt,
+      t: tcnt,
+      geoMB: toMB(geoBytes),
+      texMB: toMB(texBytes),
+      fbMB: toMB(fbBytes),
+      shadowMB: toMB(shadowBytes),
+      totalMB: toMB(geoBytes + texBytes + fbBytes + shadowBytes),
+      shrunk: !!this._shrunk,
+    };
+    return this._memCache;
+  }
+
   _perf() {
     const info = this.renderer?.info;
     const gl = this.renderer?.getContext?.();
@@ -927,6 +985,8 @@ class RoomScene {
       fps: this._fpsVal ? Math.round(this._fpsVal * 10) / 10 : null,
       idle: !!this._idleStopped,
       anim: this._animWhy || null,
+      // 3D 这一块自己占多少：几何 / 贴图 / 绘制缓冲 / 阴影图（MB）
+      mem: this._memEstimate(),
     };
   }
 
@@ -982,6 +1042,14 @@ class RoomScene {
     if (!this.renderer) return;
     const w = this.container.clientWidth || 600;
     const h = this.container.clientHeight || 400;
+    // 页面在后台待久了绘制缓冲已经缩成 64×64：后台期间任何唤醒（状态刷新、
+    // 定时器）都不许把它放大回去，否则等于白缩，必须先回到前台再还原
+    if (this._shrunk && document.visibilityState === 'hidden') {
+      this.width = w;
+      this.height = h;
+      this.renderer.setSize(64, 64, false);
+      return;
+    }
     if (!force && w === this.width && h === this.height && this._ratio) return;
     this.width = w;
     this.height = h;
@@ -1248,13 +1316,19 @@ class RoomScene {
     // 地板：木地板为主，厨房卫生间铺瓷砖
     const type0 = String(room.type || '').toLowerCase();
     const useTile = type0 === 'kitchen' || type0 === 'bath';
-    const tex = (useTile ? TILE_TEX : FLOOR_TEX).clone();
-    tex.needsUpdate = true;
+    // 以前每个房间 texture.clone() 一份来设 repeat：clone 出来的是各自独立的显存贴图，
+    // 7 个房间等于把 512² 的木纹在地上传了 7 遍（约 10MB）。现在共用同一张贴图，
+    // 把重复次数烘进这块地板的 UV——画面完全一样，显存只留一份
     const texScale = useTile ? 1.2 : 2.4;
-    tex.repeat.set(Math.max(1, w / texScale), Math.max(1, d / texScale));
+    const rx = Math.max(1, w / texScale);
+    const ry = Math.max(1, d / texScale);
+    const floorGeo = new THREE.PlaneGeometry(w - 0.02, d - 0.02);
+    const uv = floorGeo.attributes.uv;
+    for (let i = 0; i < uv.count; i += 1) uv.setXY(i, uv.getX(i) * rx, uv.getY(i) * ry);
+    uv.needsUpdate = true;
     const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(w - 0.02, d - 0.02),
-      std(0xffffff, { map: tex, roughness: 0.6 })
+      floorGeo,
+      std(0xffffff, { map: useTile ? TILE_TEX : FLOOR_TEX, roughness: 0.6 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = 0.003;
@@ -2971,12 +3045,35 @@ class RoomScene {
     if (visible === this._visible) return;
     this._visible = visible;
     if (visible) {
+      // 后台收缩过绘制缓冲：回前台先还原成满尺寸，否则整幅图是糊的
+      if (this._shrunk) {
+        this._shrunk = false;
+        this._resize(true);
+      }
       this._lastPaint = 0;
       this._loop();
     } else if (this._raf) {
       cancelAnimationFrame(this._raf);
       this._raf = 0;
       this._running = false;
+    }
+    // 切到别的标签页之后这一屏没人看：45 秒后把绘制缓冲缩到 64×64，
+    // 颜色 + 深度 + 合成层那几十 MB 才算真还回去；回前台再拉满
+    if (!visible) {
+      if (this._shrinkTimer) clearTimeout(this._shrinkTimer);
+      this._shrinkTimer = setTimeout(() => {
+        this._shrinkTimer = null;
+        if (this._visible || !this.renderer) return;
+        try {
+          this.renderer.setSize(64, 64, false);
+          this._shrunk = true;
+        } catch (_e) {
+          /* 上下文已丢，忽略 */
+        }
+      }, 45000);
+    } else if (this._shrinkTimer) {
+      clearTimeout(this._shrinkTimer);
+      this._shrinkTimer = null;
     }
     // IntersectionObserver 在首屏有时只报一次 false（容器还没量出高度），
     // 之后再也不回调，画面就一直空着。这里挂个一次性的复检兜底
@@ -3069,6 +3166,10 @@ class RoomScene {
     if (this._recheckTimer) {
       clearTimeout(this._recheckTimer);
       this._recheckTimer = null;
+    }
+    if (this._shrinkTimer) {
+      clearTimeout(this._shrinkTimer);
+      this._shrinkTimer = null;
     }
     // 页签可见性监听是个全局钩子，不摘掉会把整个场景跟着页面留在内存里
     if (this._onVisibility) {
