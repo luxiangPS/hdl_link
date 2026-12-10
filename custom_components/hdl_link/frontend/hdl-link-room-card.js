@@ -519,6 +519,87 @@ const OFFLINE = new THREE.Color(0xece9e3);
 // 光池底色：每帧 new Color 会一直制造垃圾对象，这里固定一份循环复用
 const POOL_BASE = new THREE.Color(0xffe6c8);
 
+/* ---------------- 灯的实际颜色 ----------------
+   3D 里的灯以前一律发暖白光，调色只改了网关、画面不动，看不出灯是什么颜色。
+   这里把 HA 实体属性里的颜色（RGB / HSV / XY / 色温）还原成发光色，
+   色温灯按黑体辐射曲线偏暖偏冷，彩色灯直接用实体颜色。 */
+const _colorScratch = new THREE.Color();
+
+function _kelvinHex(kelvin) {
+  const t = Math.min(40000, Math.max(1000, kelvin)) / 100;
+  let r;
+  let g;
+  let b;
+  if (t <= 66) {
+    r = 255;
+    g = 99.4708025861 * Math.log(t) - 161.1195681661;
+    b = t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+  } else {
+    r = 329.698727446 * Math.pow(t - 60, -0.1332047592);
+    g = 288.1221695283 * Math.pow(t - 60, -0.0755148492);
+    b = 255;
+  }
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return (c(r) << 16) | (c(g) << 8) | c(b);
+}
+
+// HSV（HA 的 hs_color，H 0-360 / S 0-100）→ sRGB hex，饱和度和明度保持 1，
+// 亮度交给 dev.level 控制，不然深色灯会被压成黑色看不出是在发光
+function _hsHex(h, s) {
+  const hh = ((h % 360) + 360) % 360 / 60;
+  const ss = Math.min(1, Math.max(0, s / 100));
+  const x = 1 - Math.abs((hh % 2) - 1);
+  const seg = [[1, x, 0], [x, 1, 0], [0, 1, x], [0, x, 1], [x, 0, 1], [1, 0, x]][Math.floor(hh) % 6];
+  const mixv = (v) => 1 - ss + ss * v;
+  const c = (v) => Math.max(0, Math.min(255, Math.round(mixv(v) * 255)));
+  return (c(seg[0]) << 16) | (c(seg[1]) << 8) | c(seg[2]);
+}
+
+// XY（CIE 1931）→ sRGB hex，和 light_codec.py 的 xy_to_rgb 同一套矩阵
+function _xyHex(x, y) {
+  if (!(y > 0.001) || !Number.isFinite(x)) return null;
+  const X = x / y;
+  const Y = 1;
+  const Z = (1 - x - y) / y;
+  let r = X * 3.2406 + Y * -1.5372 + Z * -0.4986;
+  let g = X * -0.9689 + Y * 1.8758 + Z * 0.0415;
+  let b = X * 0.0557 + Y * -0.204 + Z * 1.057;
+  const enc = (v) => {
+    const s = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(Math.max(v, 0), 1 / 2.4) - 0.055;
+    return Math.max(0, Math.min(255, Math.round(s * 255)));
+  };
+  return (enc(r) << 16) | (enc(g) << 8) | enc(b);
+}
+
+function lightColorHex(attrs) {
+  if (!attrs) return null;
+  const fromArray = (arr) => {
+    if (!Array.isArray(arr) || arr.length < 3) return null;
+    const [r, g, b] = arr.slice(0, 3).map(Number);
+    if (![r, g, b].every(Number.isFinite)) return null;
+    // 全 0 说明设备没回读或者是关灯态，别把灯画成黑色
+    if (r + g + b < 3) return null;
+    const c = (v) => Math.max(0, Math.min(255, Math.round(v)));
+    return (c(r) << 16) | (c(g) << 8) | c(b);
+  };
+  const byRgb = fromArray(attrs.rgb_color);
+  if (byRgb != null) return byRgb;
+  // RGBW / RGBWW：只有白通道时用色温，否则取前三通道当 RGB
+  const byW = fromArray(attrs.rgbw_color) ?? fromArray(attrs.rgbww_color);
+  if (byW != null) return byW;
+  if (Array.isArray(attrs.hs_color) && attrs.hs_color.length >= 2) {
+    const [h, s] = attrs.hs_color.map(Number);
+    if (Number.isFinite(h) && Number.isFinite(s) && s > 1) return _hsHex(h, s);
+  }
+  if (Array.isArray(attrs.xy_color) && attrs.xy_color.length >= 2) {
+    const hex = _xyHex(Number(attrs.xy_color[0]), Number(attrs.xy_color[1]));
+    if (hex != null) return hex;
+  }
+  const k = attrs.color_temp_kelvin;
+  if (typeof k === 'number' && k > 0) return _kelvinHex(k);
+  return null;
+}
+
 /* ---------------- 跟着现实时间走的光线 ----------------
    按当地钟点插值：深夜只剩室内灯，天亮后日光从侧面进来，傍晚偏暖偏斜。
    关键帧之间线性过渡，界面配色也读同一份 night 值，光和界面不会各走各的。 */
@@ -1238,6 +1319,9 @@ class RoomScene {
       target: 0,
       flash: 0,
       on: false,
+      // 发光色：color 是当前渲染用色，colorTarget 由状态同步写入
+      color: new THREE.Color(0xffb066),
+      colorTarget: new THREE.Color(0xffb066),
     };
 
     const hit = new THREE.Mesh(
@@ -1605,7 +1689,10 @@ class RoomScene {
         if (domain === 'light') {
           on = state.state === 'on';
           const bri = state.attributes.brightness;
-          level = on ? (typeof bri === 'number' ? Math.max(0.12, bri / 255) : 1) : 0;
+          level = on ? (typeof bri === 'number' ? Math.max(0.06, bri / 255) : 1) : 0;
+          // 灯的真实颜色：调色/调色温后 3D 里的灯要跟着变，不再一律暖白
+          const hex = lightColorHex(state.attributes);
+          dev.colorTarget.setHex(hex == null ? 0xffb066 : hex);
         } else if (domain === 'climate') {
           on = state.state !== 'off' && state.state !== 'unavailable';
           level = on ? 0.75 : 0;
@@ -1624,7 +1711,7 @@ class RoomScene {
 
       if (on !== dev.on && this._ready) {
         dev.flash = 1;
-        if (on && dev.domain !== 'climate') this._spawnShock(dev.targetPos, 0xffb066, 1.1);
+        if (on && dev.domain !== 'climate') this._spawnShock(dev.targetPos, dev.colorTarget.getHex(), 1.1);
       }
       dev.on = on;
       dev.target = level;
@@ -2428,38 +2515,49 @@ class RoomScene {
       this.devices.forEach((dev) => {
         dev.level += (dev.target - dev.level) * Math.min(1, dt * 5.2);
         dev.flash = Math.max(0, dev.flash - dt * 1.5);
+        // 颜色也跟着慢半拍过去，调色时不会硬切
+        if (dev.color) dev.color.lerp(dev.colorTarget, Math.min(1, dt * 6));
+        const tint = dev.domain === 'climate' ? COOL : dev.color;
         const L = Math.min(1, dev.level + dev.flash * 0.35);
 
         if (dev.face) {
           if (dev.domain === 'light') {
-            dev.face.material.color.copy(OFFLINE).lerp(WARM, dev.level * (dev.shadeMix ?? 1));
+            // 先按亮度混出灯色，再整体压暗：亮度低时是"暗一点的颜色"，
+            // 而不是越暗越白（那样调光看着像越调越亮）
+            dev.face.material.color.copy(OFFLINE).lerp(tint, Math.min(1, dev.level * 1.05));
+            dev.face.material.color.multiplyScalar(0.45 + 0.55 * dev.level);
           } else {
             dev.face.material.opacity = 0.16 + L * 0.76;
           }
         }
         // 壁灯罩口比罩身更亮一档，关灯时只剩一圈暗边
         if (dev.mouth) {
-          dev.mouth.material.color.copy(OFFLINE).lerp(WARM, Math.min(1, dev.level * 1.25));
+          dev.mouth.material.color.copy(OFFLINE).lerp(tint, Math.min(1, dev.level * 1.25));
+          dev.mouth.material.color.multiplyScalar(0.5 + 0.5 * dev.level);
           dev.mouth.material.opacity = 0.4 + dev.level * 0.55;
         }
         if (dev.wallGlow) {
           dev.wallGlow.material.opacity = Math.min(1, dev.level * 0.62 * glow);
-          dev.wallGlow.material.color.copy(WARM);
+          dev.wallGlow.material.color.copy(tint);
         }
         if (dev.cone) {
           dev.cone.material.uniforms.uOpacity.value = L * (0.9 + Math.sin(t * 2.1) * 0.04);
+          if (dev.domain === 'light') dev.cone.material.uniforms.uColor.value.copy(tint);
         }
         if (dev.outer) {
           dev.outer.material.uniforms.uOpacity.value = L * (0.24 + Math.sin(t * 1.7) * 0.03);
+          if (dev.domain === 'light') dev.outer.material.uniforms.uColor.value.copy(tint);
         }
         if (dev.pool) {
           dev.pool.material.opacity = Math.min(1, dev.level * 0.8 * glow);
           dev.pool.scale.setScalar(0.84 + dev.level * 0.28);
-          dev.pool.material.color.copy(POOL_BASE).lerp(WARM, dev.level);
+          dev.pool.material.color.copy(POOL_BASE).lerp(tint, dev.level);
         }
         if (dev.halo) {
-          dev.halo.material.opacity = 0.12 + dev.level * 0.3;
-          dev.halo.material.color.copy(dev.domain === 'climate' ? COOL : WARM);
+          // 灯的晕圈必须跟着亮度走：关灯后还留一圈彩色，会看成灯还亮着
+          dev.halo.material.opacity =
+            dev.domain === 'climate' ? 0.12 + dev.level * 0.3 : dev.level * 0.42;
+          dev.halo.material.color.copy(tint);
         }
         if (dev.glowLight) dev.glowLight.intensity = dev.level * 9;
         if (dev.vent) dev.vent.material.opacity = 0.12 + dev.level * 0.6;
@@ -2505,6 +2603,7 @@ class RoomScene {
           dev.group.add(pl);
         }
         pl.intensity = dev.level * 9;
+        pl.color.copy(dev.color);
       });
 
       for (let i = this.shocks.length - 1; i >= 0; i -= 1) {
@@ -2545,6 +2644,23 @@ class RoomScene {
           this.container.dataset.hdlPerf = JSON.stringify(this._perf());
         } catch (err) {
           this._perfAt = now;
+        }
+      }
+      // 灯光遥测（1 秒一次）：点亮到什么程度、发什么颜色。
+      // 调色/调亮度对不上画面时，读这个属性就能判断是实体没传到还是渲染没跟，
+      // 不用打开 devtools 去摸场景对象。
+      if (now - (this._lightAt || 0) > 1000 && this.container) {
+        this._lightAt = now;
+        try {
+          const arr = [];
+          this.devices.forEach((d) => {
+            if (d.domain === 'light' && d.level > 0.02) {
+              arr.push([d.entity_id, Math.round(d.level * 100) / 100, '#' + d.color.getHexString()]);
+            }
+          });
+          this.container.dataset.hdlLights = JSON.stringify(arr);
+        } catch (err) {
+          /* ignore */
         }
       }
       } catch (err) {
