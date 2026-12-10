@@ -224,7 +224,11 @@ class HdlCoordinator(DataUpdateCoordinator[dict[str, dict[str, str]]]):
             raise UpdateFailed(str(err)) from err
         # 合并最近一次已知值，避免网关偶发漏报导致实体变空
         merged = dict(self.data or {})
-        merged.update(values)
+        for sid, values in values.items():
+            # 网关对部分通道（RCU 调光偶发）会回一个空 status，空值不能覆盖
+            # 上一次的已知值，否则实体直接变成 unknown
+            if values:
+                merged[sid] = {**merged.get(sid, {}), **values}
         return {sid: merged.get(sid, {}) for sid in sids}
 
     async def async_poll_now(self) -> None:
@@ -234,12 +238,22 @@ class HdlCoordinator(DataUpdateCoordinator[dict[str, dict[str, str]]]):
     async def async_write(self, sid: str, status: list[dict[str, str]]) -> bool:
         """下发属性并立即回读该功能，保证 UI 状态跟手。"""
         ok = await self.gateway.async_set_property(sid, status)
+        fresh: dict[str, str] = {}
         try:
-            fresh = await self.gateway.async_read_properties([sid])
-            if fresh.get(sid):
-                data = dict(self.data or {})
-                data[sid] = fresh[sid]
-                self.async_set_updated_data(data)
+            fresh = (await self.gateway.async_read_properties([sid])).get(sid) or {}
         except LinkError:
             pass
+        patch = dict(fresh)
+        if ok:
+            # 有些通道（实测 RCU 调光）property/read 永远回空，只能拿写下去的值
+            # 先顶上，否则实体一直停在 unknown，用户分不清"到底是开还是关"
+            for item in status:
+                key = str(item.get("key") or "")
+                if key and key not in patch:
+                    patch[key] = str(item.get("value"))
+        if patch:
+            data = dict(self.data or {})
+            # 只覆盖带回来的键，别把颜色 / 色温等没回报的键清空
+            data[sid] = {**data.get(sid, {}), **patch}
+            self.async_set_updated_data(data)
         return ok

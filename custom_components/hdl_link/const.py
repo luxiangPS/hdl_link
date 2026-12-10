@@ -167,11 +167,13 @@ LIGHT_COLOR_MODES: Final[dict[str, tuple[str, ...]]] = {
     "light.dimming": ("brightness",),
     "light.cct": ("color_temp",),
     "light.rgb": ("rgb",),
-    "light.rgbw": ("rgbw",),
+    # 真机 rgbw / rgbcw 的属性表里都带 cct(2700-6500)，色温是独立可写键，
+    # 不暴露出去的话 HA 只能调颜色、调不了色温
+    "light.rgbw": ("rgbw", "color_temp"),
     "light.rgbw.jinmao": ("rgbw",),
     "light.rgbwaf": ("rgbw",),
     "light.rgbwy": ("rgbw",),
-    "light.rgbcw": ("rgbww",),
+    "light.rgbcw": ("rgbww", "color_temp"),
     "light.xy": ("xy",),
 }
 

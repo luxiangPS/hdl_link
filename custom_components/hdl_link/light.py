@@ -18,9 +18,11 @@ from homeassistant.components.light import (
     ATTR_RGB_COLOR,
     ATTR_RGBW_COLOR,
     ATTR_RGBWW_COLOR,
+    ATTR_TRANSITION,
     ATTR_XY_COLOR,
     ColorMode,
     LightEntity,
+    LightEntityFeature,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -32,6 +34,7 @@ from .const import (
     KEY_CCT,
     KEY_COLORFUL,
     KEY_CURRENT,
+    KEY_FADE_TIME,
     KEY_ON_OFF,
     KEY_RGB,
     KEY_RGBCW,
@@ -47,6 +50,7 @@ from .light_codec import (
     DEFAULT_RGB_FORMAT,
     DEFAULT_XY_FORMAT,
     ChannelFormat,
+    clamp01,
     hs_to_rgb,
     kelvin_to_white_mix,
     parse_color,
@@ -98,7 +102,8 @@ class HdlLight(HdlEntity, LightEntity):
             if name in _MODE_MAP
         )
         self._attr_supported_color_modes = set(modes or (ColorMode.ONOFF,))
-        self._attr_color_mode = (modes or (ColorMode.ONOFF,))[0]
+        self._mode = (modes or (ColorMode.ONOFF,))[0]
+        self._attr_color_mode = self._mode
         self._attr_min_color_temp_kelvin = CCT_MIN_KELVIN
         self._attr_max_color_temp_kelvin = CCT_MAX_KELVIN
         self._dimmable = self.spk in LIGHT_BRIGHTNESS_SPKS
@@ -106,8 +111,21 @@ class HdlLight(HdlEntity, LightEntity):
         self._fmt: ChannelFormat | None = None
         # 设备把彩色通道报成 0,0,0（白光模式或关灯时会这样）时，用上次写入的颜色显示
         self._last_color: list[float] | None = None
+        # 不声明 TRANSITION 的话 HA 会把 transition 参数丢掉，根本传不到实体里
+        features = LightEntityFeature(0)
+        if KEY_FADE_TIME in (coordinator.attr_keys.get(self.sid) or set()):
+            features |= LightEntityFeature.TRANSITION
+        self._attr_supported_features = features
 
     # ------------------------------------------------------------------ 状态
+    @property
+    def color_mode(self) -> ColorMode | None:
+        """同时支持色温和颜色的灯，按「最近一次下发的维度」决定当前模式。
+
+        设备会同时回报 cct 和 rgbw，光看读值分不出用户是在调色温还是调颜色，
+        所以这里记住用户最后一次是往哪个方向调的，HA 的前端据此显示对应控件。
+        """
+        return self._mode
     @property
     def is_on(self) -> bool | None:
         return self.on_state(KEY_ON_OFF)
@@ -136,7 +154,7 @@ class HdlLight(HdlEntity, LightEntity):
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:
-        if self._attr_color_mode is not ColorMode.RGB:
+        if self.color_mode is not ColorMode.RGB:
             return None
         unit = self._color_unit()
         if not unit or len(unit) < 3:
@@ -146,6 +164,8 @@ class HdlLight(HdlEntity, LightEntity):
     @property
     def rgbw_color(self) -> tuple[int, int, int, int] | None:
         if ColorMode.RGBW not in self._attr_supported_color_modes:
+            return None
+        if self.color_mode is ColorMode.COLOR_TEMP:
             return None
         unit = self._color_unit()
         if not unit:
@@ -162,6 +182,8 @@ class HdlLight(HdlEntity, LightEntity):
     def rgbww_color(self) -> tuple[int, int, int, int, int] | None:
         if ColorMode.RGBWW not in self._attr_supported_color_modes:
             return None
+        if self.color_mode is ColorMode.COLOR_TEMP:
+            return None
         unit = self._color_unit()
         if not unit:
             return None
@@ -177,7 +199,7 @@ class HdlLight(HdlEntity, LightEntity):
 
     @property
     def xy_color(self) -> tuple[float, float] | None:
-        if self._attr_color_mode is not ColorMode.XY:
+        if self.color_mode is not ColorMode.XY:
             return None
         unit = self._color_unit()
         if not unit or len(unit) < 2:
@@ -197,6 +219,14 @@ class HdlLight(HdlEntity, LightEntity):
         设备在「白光 / 关灯」状态会把 rgb 报成 ``0,0,0``，全 0 没有信息量，
         这时用最近一次写入的颜色，避免界面显示成纯黑、看着像"没反应"。
         """
+        if self.spk == "light.rgbwaf":
+            # 这类固件没有 rgbw 复合属性，颜色拆在 R/G/B/W/A/F 六个独立键里
+            channels = [numeric(self.value(key)) for key in ("R", "G", "B", "W", "A", "F")]
+            if all(value is not None for value in channels):
+                unit = [clamp01(float(value) / 255) for value in channels]
+                if any(value > 0 for value in unit):
+                    return unit
+            return self._last_color
         key = COLOR_KEYS.get(self.spk, (None, 0))[0]
         if not key:
             return None
@@ -220,10 +250,16 @@ class HdlLight(HdlEntity, LightEntity):
             return self._fmt
         return DEFAULT_XY_FORMAT if self.spk == "light.xy" else DEFAULT_RGB_FORMAT
 
-    def _has_attr(self, key: str) -> bool:
-        """网关属性定义里是否有这个键（没有就别发，发错整个 status 会被拒）。"""
+    def _has_attr(self, key: str, assumed: tuple[str, ...] = ()) -> bool:
+        """网关属性定义里是否有这个键（没有就别发，发错整个 status 会被拒）。
+
+        ``assumed`` 是「属性表没读到时的兜底判断」，用在本类设备必定具备的键上，
+        避免网关偶发读不到属性表就直接把功能丢掉。
+        """
         keys = self.coordinator.attr_keys.get(self.sid)
-        return bool(keys and key in keys)
+        if keys:
+            return key in keys
+        return self.spk in assumed
 
     # ------------------------------------------------------------------ 控制
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -242,11 +278,33 @@ class HdlLight(HdlEntity, LightEntity):
                 # 亮度本来就是 0（刚接进来 / 刚关过灯）时只发 on_off 会"开了不亮"
                 attrs[KEY_BRIGHTNESS] = "100"
 
+        fade = self._fade_attr(kwargs)
+        if fade is not None:
+            attrs[KEY_FADE_TIME] = fade
+
         attrs.update(self._color_attrs(kwargs))
         await self.async_write(**attrs)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.async_write(**{KEY_ON_OFF: "off"})
+        attrs: dict[str, str] = {KEY_ON_OFF: "off"}
+        fade = self._fade_attr(kwargs)
+        if fade is not None:
+            attrs[KEY_FADE_TIME] = fade
+        await self.async_write(**attrs)
+
+    def _fade_attr(self, kwargs: dict[str, Any]) -> str | None:
+        """HA 的 transition（秒）→ 网关 fade_time（0-100 秒）。
+
+        属性表里没有 fade_time 的功能就不发，免得整包被拒。
+        """
+        transition = kwargs.get(ATTR_TRANSITION)
+        if transition is None or not self._has_attr(KEY_FADE_TIME):
+            return None
+        try:
+            seconds = int(round(float(transition)))
+        except (TypeError, ValueError):
+            return None
+        return str(max(0, min(100, seconds)))
 
     def _color_attrs(self, kwargs: dict[str, Any]) -> dict[str, str]:
         """把 HA 的颜色参数翻译成 HDL 属性。"""
@@ -255,8 +313,17 @@ class HdlLight(HdlEntity, LightEntity):
         modes = self._attr_supported_color_modes
 
         if ColorMode.COLOR_TEMP in modes and ATTR_COLOR_TEMP_KELVIN in kwargs:
-            kelvin = int(kwargs[ATTR_COLOR_TEMP_KELVIN])
-            attrs[KEY_CCT] = str(max(CCT_MIN_KELVIN, min(CCT_MAX_KELVIN, kelvin)))
+            kelvin = max(CCT_MIN_KELVIN, min(CCT_MAX_KELVIN, int(kwargs[ATTR_COLOR_TEMP_KELVIN])))
+            self._mode = ColorMode.COLOR_TEMP
+            # rgbw / rgbcw 这类灯有独立的 cct 键，直接写它最准；
+            # 只有属性表里没有 cct 的固件才回退到冷暖白混合
+            if self._has_attr(KEY_CCT, assumed=("light.cct", "light.rgbw", "light.rgbcw")):
+                attrs[KEY_CCT] = str(kelvin)
+            elif ColorMode.RGBWW in modes:
+                cold, warm = kelvin_to_white_mix(kelvin, CCT_MIN_KELVIN, CCT_MAX_KELVIN)
+                channels = [0.0, 0.0, 0.0, cold, warm]
+                self._remember(channels, fmt)
+                attrs[KEY_RGBCW] = format_color(channels, fmt)
             return attrs
 
         if ColorMode.RGBWW in modes:
@@ -266,15 +333,28 @@ class HdlLight(HdlEntity, LightEntity):
                 channels = [value / 255 for value in kwargs[ATTR_RGB_COLOR][:3]] + [0.0, 0.0]
             elif ATTR_HS_COLOR in kwargs:
                 channels = list(hs_to_rgb(*kwargs[ATTR_HS_COLOR])) + [0.0, 0.0]
-            elif ATTR_COLOR_TEMP_KELVIN in kwargs:
-                cold, warm = kelvin_to_white_mix(
-                    kwargs[ATTR_COLOR_TEMP_KELVIN], CCT_MIN_KELVIN, CCT_MAX_KELVIN
-                )
-                channels = [0.0, 0.0, 0.0, cold, warm]
             else:
                 return attrs
             self._remember(channels, fmt)
+            self._mode = ColorMode.RGBWW
             attrs[KEY_RGBCW] = format_color(channels, fmt)
+            return attrs
+
+        if self.spk == "light.rgbwaf":
+            # 这种固件把颜色拆成 R/G/B/W/A/F 六个整数键，没有 rgbw 复合键
+            # （实测发 rgbw 会被拒：code 500001 status内容错误）
+            if ATTR_RGBW_COLOR in kwargs:
+                channels = [value / 255 for value in kwargs[ATTR_RGBW_COLOR][:4]]
+            elif ATTR_RGB_COLOR in kwargs:
+                channels = [value / 255 for value in kwargs[ATTR_RGB_COLOR][:3]] + [0.0]
+            elif ATTR_HS_COLOR in kwargs:
+                channels = list(hs_to_rgb(*kwargs[ATTR_HS_COLOR])) + [0.0]
+            else:
+                return attrs
+            self._remember(channels, None)
+            self._mode = ColorMode.RGBW
+            for key, value in zip(("R", "G", "B", "W"), channels):
+                attrs[key] = str(int(round(clamp01(value) * 255)))
             return attrs
 
         if ColorMode.RGBW in modes:
@@ -287,6 +367,7 @@ class HdlLight(HdlEntity, LightEntity):
             else:
                 return attrs
             self._remember(channels, fmt)
+            self._mode = ColorMode.RGBW
             attrs[KEY_RGBW] = format_color(channels, fmt)
             return attrs
 
@@ -301,6 +382,7 @@ class HdlLight(HdlEntity, LightEntity):
             else:
                 return attrs
             self._remember([x, y], fmt or DEFAULT_XY_FORMAT)
+            self._mode = ColorMode.XY
             attrs[KEY_XY] = format_color([x, y], fmt or DEFAULT_XY_FORMAT)
             return attrs
 
@@ -312,6 +394,7 @@ class HdlLight(HdlEntity, LightEntity):
             else:
                 return attrs
             self._remember(channels, fmt)
+            self._mode = ColorMode.RGB
             # 只有固件确实定义了 colorful 才发：本工程实测 light.rgb 的属性表里没有
             # 这个键，单独发会被网关整包拒掉（code 500001 status内容错误）
             if self._has_attr(KEY_COLORFUL):
