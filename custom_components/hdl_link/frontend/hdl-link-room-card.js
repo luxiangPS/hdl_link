@@ -85,6 +85,8 @@ const CSS = `
   .scene { position: absolute; inset: 0; }
   .scene canvas { display: block; width: 100% !important; height: 100% !important; }
   .labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  /* 拖动视角时名字先淡出：跟着 60 帧重排几十个标签比渲染本身还贵 */
+  .labels.dragging .lbl { opacity: 0 !important; transition: opacity .08s; }
 
   .lbl {
     position: absolute; left: 0; top: 0; padding: 3px 9px; border-radius: 999px;
@@ -923,19 +925,21 @@ class RoomScene {
     this._resize();
   }
 
-  _resize() {
+  _resize(force) {
     if (!this.renderer) return;
     const w = this.container.clientWidth || 600;
     const h = this.container.clientHeight || 400;
-    if (w === this.width && h === this.height && this._ratio) return;
+    if (!force && w === this.width && h === this.height && this._ratio) return;
     this.width = w;
     this.height = h;
     // 像素比按「总像素预算」封顶：1.75 倍在 4K/55 吋上等于 3 倍像素量，
     // GPU 直接跪。这里把绘制缓冲压在 260 万像素上下，肉眼几乎无损，帧率稳得多
     const dprCap = Math.min(window.devicePixelRatio || 1, 1.75);
     const budget = 2.6e6;
-    const ratio = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
-    if (!this._ratio || Math.abs(ratio - this._ratio) > 0.02) {
+    const base = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
+    // 拖动期间再降一档：转动时每帧都要重填整屏，像素数是第一成本
+    const ratio = base * (this._interacting ? 0.7 : 1);
+    if (!this._ratio || Math.abs(ratio - this._ratio) > 0.02 || force) {
       this._ratio = ratio;
       this.renderer.setPixelRatio(ratio);
     }
@@ -943,7 +947,52 @@ class RoomScene {
     this._fitCamera();
   }
 
+  /* ---- 拖动档位：转动视角时按"能动就行"渲染，松手立刻回满画质 ---- */
+  _beginInteract() {
+    if (this._interacting) {
+      this._interactAt = performance.now();
+      return;
+    }
+    this._interacting = true;
+    this._interactAt = performance.now();
+    // 光锥/光池/光晕/墙光弧都是大面积叠加混合，一层层盖下来几乎把填充率吃光；
+    // 画面在动的时候没人看得见它们，先关掉
+    const hidden = [];
+    this.devices.forEach((d) => {
+      [d.cone, d.outer, d.pool, d.halo, d.wallGlow, d.windCone].forEach((m) => {
+        if (m && m.visible) {
+          m.visible = false;
+          hidden.push(m);
+        }
+      });
+      (d.wind || []).forEach((s) => {
+        if (s.visible) {
+          s.visible = false;
+          hidden.push(s);
+        }
+      });
+    });
+    this._hiddenForDrag = hidden;
+    // 名字是 DOM，拖的时候每 66ms 重排几十个标签最费 CPU；淡出更跟手
+    if (this.labelHost) this.labelHost.classList.add('dragging');
+    this._resize(true);
+  }
+
+  _endInteract() {
+    if (!this._interacting) return;
+    this._interacting = false;
+    (this._hiddenForDrag || []).forEach((m) => (m.visible = true));
+    this._hiddenForDrag = null;
+    if (this.labelHost) this.labelHost.classList.remove('dragging');
+    this._resize(true);
+    this._updateLabels();
+    this._lastPaint = 0;
+  }
+
   _bounds() {
+    // 户型是静态的：转动视角时每帧都重算一遍纯属浪费（还制造 GC），
+    // 房间集合/尺寸变了才清缓存
+    if (this._bCache && this._bCache.ver === this._roomVer) return this._bCache.b;
     if (!this.rooms.length) {
       return { x0: -3, x1: 3, z0: -3, z1: 3, h: 2.8 };
     }
@@ -955,7 +1004,9 @@ class RoomScene {
       z1 = Math.max(z1, r.z + r.d / 2);
       h = Math.max(h, r.h);
     });
-    return { x0, x1, z0, z1, h };
+    const b = { x0, x1, z0, z1, h };
+    this._bCache = { ver: this._roomVer, b };
+    return b;
   }
 
   _fitCamera() {
@@ -968,18 +1019,27 @@ class RoomScene {
     // 取景框要连墙顶一起算：视角压低时墙会顶出画面，只按半层高拟合会被裁掉一角。
     // 平面视图是俯视图纸，只看地面那一层就够了
     const topY = this.viewMode === 'plan' ? 0.02 : b.h * 0.92;
-    const corners = [];
-    for (const x of [b.x0, b.x1]) for (const y of [0, topY]) for (const z of [b.z0, b.z1]) {
-      corners.push(new THREE.Vector3(x, y, z));
+    // 角点只跟户型走，转动视角时每帧重建 8 个 Vector3 纯属给 GC 添乱
+    const ckey = `${b.x0}|${b.x1}|${b.z0}|${b.z1}|${b.h}|${topY}`;
+    if (this._cornerKey !== ckey) {
+      this._cornerKey = ckey;
+      const cs = [];
+      for (const x of [b.x0, b.x1]) for (const y of [0, topY]) for (const z of [b.z0, b.z1]) {
+        cs.push(new THREE.Vector3(x, y, z));
+      }
+      this._corners = cs;
     }
+    const corners = this._corners;
 
     const cp = Math.cos(this.viewPitch);
-    const dir = new THREE.Vector3(
+    const dir = this._fitDir || (this._fitDir = new THREE.Vector3());
+    dir.set(
       Math.sin(this.viewYaw) * cp,
       Math.sin(this.viewPitch),
       Math.cos(this.viewYaw) * cp
     );
-    const center = new THREE.Vector3((b.x0 + b.x1) / 2, b.h * 0.42, (b.z0 + b.z1) / 2);
+    const center = this._fitCenter || (this._fitCenter = new THREE.Vector3());
+    center.set((b.x0 + b.x1) / 2, b.h * 0.42, (b.z0 + b.z1) / 2);
 
     cam.position.copy(center).addScaledVector(dir, 40);
     cam.lookAt(center);
@@ -1009,15 +1069,17 @@ class RoomScene {
       cam.updateProjectionMatrix();
       cam.updateMatrixWorld();
     };
-    const ndc = (p) => p.clone().applyMatrix4(cam.matrixWorldInverse).applyMatrix4(cam.projectionMatrix);
+    // 复用一个临时向量做投影，别每帧 new 出十几个
+    const v = this._fitV || (this._fitV = new THREE.Vector3());
+    const ndcInto = (p) => v.copy(p).applyMatrix4(cam.matrixWorldInverse).applyMatrix4(cam.projectionMatrix);
 
     apply();
     for (let pass = 0; pass < 2; pass += 1) {
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       corners.forEach((c) => {
-        const v = ndc(c);
-        x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x);
-        y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y);
+        const p = ndcInto(c);
+        x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x);
+        y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
       });
       const kx = regionW / Math.max(x1 - x0, 1e-3);
       const ky = regionH / Math.max(y1 - y0, 1e-3);
@@ -1029,16 +1091,18 @@ class RoomScene {
 
       let x0b = Infinity, x1b = -Infinity, y0b = Infinity, y1b = -Infinity;
       corners.forEach((c) => {
-        const v = ndc(c);
-        x0b = Math.min(x0b, v.x); x1b = Math.max(x1b, v.x);
-        y0b = Math.min(y0b, v.y); y1b = Math.max(y1b, v.y);
+        const p = ndcInto(c);
+        x0b = Math.min(x0b, p.x); x1b = Math.max(x1b, p.x);
+        y0b = Math.min(y0b, p.y); y1b = Math.max(y1b, p.y);
       });
       const shiftX = ((x0b + x1b) / 2 - (regionLeft + regionRight) / 2) * (viewW / 2);
       const shiftY = ((y0b + y1b) / 2 - (regionTop + regionBottom) / 2) * (viewH / 2);
 
       const e = cam.matrixWorld.elements;
-      const right = new THREE.Vector3(e[0], e[1], e[2]);
-      const upv = new THREE.Vector3(e[4], e[5], e[6]);
+      const right = this._fitRight || (this._fitRight = new THREE.Vector3());
+      const upv = this._fitUp || (this._fitUp = new THREE.Vector3());
+      right.set(e[0], e[1], e[2]);
+      upv.set(e[4], e[5], e[6]);
       cam.position.addScaledVector(right, shiftX).addScaledVector(upv, shiftY);
       cam.updateMatrixWorld();
     }
@@ -1063,6 +1127,7 @@ class RoomScene {
     if (key === this._floorKey) return;
     this._floorKey = key;
     this.rooms = rooms;
+    this._roomVer = (this._roomVer || 0) + 1;
     if (this._selRoomId) this.selRoom = rooms.find((r) => r.id === this._selRoomId) || null;
     this._buildShell();
     this._applyViewVisuals();
@@ -1818,6 +1883,7 @@ class RoomScene {
 
     el.addEventListener('pointermove', (ev) => {
       setPointer(ev);
+      if (this._interacting) this._interactAt = performance.now();
 
       if (furnDrag) {
         const dist = Math.hypot(ev.clientX - furnDrag.x, ev.clientY - furnDrag.y);
@@ -1825,6 +1891,7 @@ class RoomScene {
         moved = true;
         swallowClick = true;
         el.style.cursor = 'grabbing';
+        this._beginInteract();
         this.ray.setFromCamera(this.pointer, this.camera);
         const hit = new THREE.Vector3();
         if (this.ray.ray.intersectPlane(furnDrag.plane, hit)) {
@@ -1840,6 +1907,7 @@ class RoomScene {
         moved = true;
         swallowClick = true;
         el.style.cursor = 'grabbing';
+        this._beginInteract();
         this.ray.setFromCamera(this.pointer, this.camera);
         const hit = new THREE.Vector3();
         if (this.ray.ray.intersectPlane(roomDrag.plane, hit)) {
@@ -1855,6 +1923,7 @@ class RoomScene {
         moved = true;
         swallowClick = true;
         el.style.cursor = 'grabbing';
+        this._beginInteract();
         const p = this._projectDevice(drag.dev, this.pointer);
         if (p) {
           drag.dev.targetPos.copy(p);
@@ -1874,6 +1943,8 @@ class RoomScene {
         moved = true;
         swallowClick = true;
         el.style.cursor = 'grabbing';
+        // 真正开始拖动才降档：点一下设备控制灯的复选框不该让光锥闪一下
+        this._beginInteract();
         if (orbit.pan) {
           // 平面视图：拖空白 = 平移图纸，不转角度
           const m = this.camera.matrixWorld.elements;
@@ -1971,6 +2042,8 @@ class RoomScene {
     el.addEventListener('pointerup', (ev) => {
       el.style.cursor = this.layoutMode ? 'move' : '';
       el.releasePointerCapture?.(ev.pointerId);
+      // 松手立刻回到满画质，别让用户看到低分辨率的画面停在原地
+      this._endInteract();
       if (furnDrag) {
         if (moved) {
           const p = furnDrag.piece;
@@ -2012,6 +2085,7 @@ class RoomScene {
       roomDrag = null;
       furnDrag = null;
       el.style.cursor = this.layoutMode ? 'move' : '';
+      this._endInteract();
     });
 
     el.addEventListener('click', (ev) => {
@@ -2334,6 +2408,7 @@ class RoomScene {
     const spot = this._snapRoom(room, x, z);
     room.x = spot.x;
     room.z = spot.z;
+    this._roomVer = (this._roomVer || 0) + 1; // 户型包围盒变了，_bounds 缓存作废
     const shell = this.roomShells.get(room.id);
     if (shell) {
       shell.group.position.set(room.x, 0, room.z);
@@ -2424,7 +2499,7 @@ class RoomScene {
       else this._tmp.set(room.x, 0.02, room.z + room.d / 2 - 0.25).project(this.camera);
       const x = (this._tmp.x * 0.5 + 0.5) * this.width;
       const y = (-this._tmp.y * 0.5 + 0.5) * this.height;
-      shell.label.style.transform = `translate(-50%,-50%) translate3d(${x}px,${y}px)`;
+      shell.label.style.transform = `translate(-50%,-50%) translate3d(${x}px,${y}px,0)`;
       shell.label.style.opacity = x > -80 && x < this.width + 80 ? '0.9' : '0';
       // 平面图里设备名很多，房名先占住位置，不让设备签压上来
       if (this.viewMode === 'plan') placed.push({ x, y });
@@ -2437,7 +2512,7 @@ class RoomScene {
         this._tmp.set(room.x, 0.02, dimZ).project(this.camera);
         const dx = (this._tmp.x * 0.5 + 0.5) * this.width;
         const dy = (-this._tmp.y * 0.5 + 0.5) * this.height;
-        shell.dim.style.transform = `translate(-50%,-50%) translate3d(${dx}px,${dy}px)`;
+        shell.dim.style.transform = `translate(-50%,-50%) translate3d(${dx}px,${dy}px,0)`;
       }
     });
 
@@ -2514,7 +2589,7 @@ class RoomScene {
         if (!found) y = y0;
       }
       placed.push({ x, y });
-      dev.label.style.transform = `translate(-50%,-50%) translate3d(${x}px,${y}px)`;
+      dev.label.style.transform = `translate(-50%,-50%) translate3d(${x}px,${y}px,0)`;
       dev.label.style.opacity = x > -60 && x < this.width + 60 ? '1' : '0';
       dev.label.classList.toggle('on', dev.on && dev.domain !== 'sensor');
     });
@@ -2557,7 +2632,8 @@ class RoomScene {
       // 天越黑，室内的灯光越该抢眼：光池和墙面光弧跟着时间放大一点
       const glow = 1 + (this.sky ? this.sky.night : 0) * 0.45;
 
-      const ease = Math.min(1, dt * 13);
+      // 拖动时把跟随系数提上去：手在动就要求 1:1 跟手，13 的时间常数会明显"拖影"
+      const ease = Math.min(1, dt * (this._interacting ? 26 : 13));
       let refit = false;
       if (Math.abs(this.targetYaw - this.viewYaw) > 1e-4) {
         this.viewYaw += (this.targetYaw - this.viewYaw) * ease;
@@ -2674,11 +2750,14 @@ class RoomScene {
           s.base * Math.max(0, Math.min(1, (k - 0.05) * 9)) * (1 - k) * (1 - k);
       }
 
-      // 标签是 DOM，60 帧重排 70 多个名字是主要卡顿源：15 帧/秒已看不出迟滞
-      if (now - (this._labelsAt || 0) > 66) {
+      // 标签是 DOM，60 帧重排 70 多个名字是主要卡顿源：15 帧/秒已看不出迟滞。
+      // 拖动时整层已经淡出，干脆一次都不更新
+      if (!this._interacting && now - (this._labelsAt || 0) > 66) {
         this._labelsAt = now;
         this._updateLabels();
       }
+      // pointerup 偶尔收不到（指针被别处捕获、手势被打断）：拖完没人管就自己收档
+      if (this._interacting && now - (this._interactAt || 0) > 420) this._endInteract();
       // 15 秒对一次表：天色是慢慢变的，不需要每帧重算
       this._skyAcc += dt;
       if (this._skyAcc > 15) {
