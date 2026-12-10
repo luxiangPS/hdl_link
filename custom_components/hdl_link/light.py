@@ -27,6 +27,7 @@ from homeassistant.components.light import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
     DOMAIN,
@@ -88,7 +89,7 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class HdlLight(HdlEntity, LightEntity):
+class HdlLight(HdlEntity, LightEntity, RestoreEntity):
     """HDL 照明：按 spk 暴露对应的色彩模式。"""
 
     _attr_has_entity_name = True
@@ -118,6 +119,31 @@ class HdlLight(HdlEntity, LightEntity):
         self._attr_supported_features = features
 
     # ------------------------------------------------------------------ 状态
+    async def async_added_to_hass(self) -> None:
+        """XY 这类固件不回读颜色，重启后用上次状态把颜色接回来。
+
+        设备要么压根没有颜色回读（light.xy 只报 on_off / brightness），要么在白光
+        模式下报 0,0,0，重启后界面与 3D 会退回暖白，看着像"调好的颜色丢了"。
+        这里从 HA 的上次状态里恢复最近一次的颜色。
+        """
+        await super().async_added_to_hass()
+        if self._last_color is not None:
+            return
+        last = await self.async_get_last_state()
+        attrs = getattr(last, "attributes", None) or {}
+        restore: list[float] | None = None
+        if self.spk == "light.xy":
+            if attrs.get("xy_color"):
+                restore = [round(float(v), 4) for v in attrs["xy_color"]]
+        elif self.spk == "light.rgbwaf":
+            # 分通道键（R/G/B/W/A/F）本来就能读，不需要兜底
+            return
+        elif attrs.get("rgbw_color"):
+            restore = [round(float(v) / 255, 4) for v in attrs["rgbw_color"]]
+        elif attrs.get("rgb_color"):
+            restore = [round(float(v) / 255, 4) for v in attrs["rgb_color"]]
+        if restore:
+            self._last_color = restore
     @property
     def color_mode(self) -> ColorMode | None:
         """同时支持色温和颜色的灯，按「最近一次下发的维度」决定当前模式。
