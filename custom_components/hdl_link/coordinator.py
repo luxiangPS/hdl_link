@@ -66,6 +66,8 @@ class HdlCoordinator(DataUpdateCoordinator[dict[str, dict[str, str]]]):
         self.devices: dict[str, dict[str, Any]] = {}
         # 网关里真实存在的功能点 sid（用来判断"这个 sid 是否还在网关里"）
         self.function_sids: set[str] = set()
+        # sid -> 网关属性定义里的键集合（写属性前先看设备支持什么，避免整包被拒）
+        self.attr_keys: dict[str, set[str]] = {}
 
     @staticmethod
     def _channel_of(sid: str) -> int | None:
@@ -111,6 +113,31 @@ class HdlCoordinator(DataUpdateCoordinator[dict[str, dict[str, str]]]):
                     self.devices[oid] = item
         except LinkError as err:
             LOGGER.debug("读取物理模块列表失败（不影响实体）: %s", err)
+        await self.async_refresh_attr_keys()
+
+    async def async_refresh_attr_keys(self) -> None:
+        """读一次灯类功能的属性定义，记下每个功能到底有哪些可写键。
+
+        设备属性表因固件/工程而异（本工程 light.rgb 就没有 colorful），
+        写一个不存在的键会被网关整包拒掉，所以控制前先对表。
+        """
+        targets = [sid for sid, cfg in self.entities.items() if str(cfg.get("spk", "")).startswith("light.")]
+        if not targets:
+            return
+        try:
+            objects = await self.gateway.async_function_attributes(targets)
+        except LinkError as err:
+            LOGGER.debug("读取功能属性定义失败（沿用上次结果）: %s", err)
+            return
+        for obj in objects:
+            sid = str(obj.get("sid") or "")
+            keys = {
+                str(attr.get("key"))
+                for attr in obj.get("attributes") or []
+                if isinstance(attr, dict) and attr.get("key") is not None
+            }
+            if sid and keys:
+                self.attr_keys[sid] = keys
 
     async def async_refresh_function_sids(self) -> set[str]:
         """读网关现有的功能点 sid 集合（判断映射里的 sid 是否还在网关里）。"""

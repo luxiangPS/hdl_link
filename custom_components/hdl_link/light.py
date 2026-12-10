@@ -46,6 +46,7 @@ from .light_codec import (
     COLOR_KEYS,
     DEFAULT_RGB_FORMAT,
     DEFAULT_XY_FORMAT,
+    ChannelFormat,
     hs_to_rgb,
     kelvin_to_white_mix,
     parse_color,
@@ -101,6 +102,10 @@ class HdlLight(HdlEntity, LightEntity):
         self._attr_min_color_temp_kelvin = CCT_MIN_KELVIN
         self._attr_max_color_temp_kelvin = CCT_MAX_KELVIN
         self._dimmable = self.spk in LIGHT_BRIGHTNESS_SPKS
+        # 写过一次就记住通道刻度（0-255 / 0-1000 / 0-1），别再靠读值猜
+        self._fmt: ChannelFormat | None = None
+        # 设备把彩色通道报成 0,0,0（白光模式或关灯时会这样）时，用上次写入的颜色显示
+        self._last_color: list[float] | None = None
 
     # ------------------------------------------------------------------ 状态
     @property
@@ -187,22 +192,38 @@ class HdlLight(HdlEntity, LightEntity):
         return rgb_to_hs(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255)
 
     def _color_unit(self) -> list[float] | None:
-        """当前颜色属性的 0-1 归一通道值。"""
-        key = COLOR_KEYS.get(self.spk, (None, 0))[0]
-        if not key:
-            return None
-        parsed = parse_color(self.value(key))
-        return parsed[0] if parsed else None
+        """当前颜色属性的 0-1 归一通道值。
 
-    def _color_format(self):
-        """按上一次读到的原始值决定写入刻度；没读过就用默认。"""
+        设备在「白光 / 关灯」状态会把 rgb 报成 ``0,0,0``，全 0 没有信息量，
+        这时用最近一次写入的颜色，避免界面显示成纯黑、看着像"没反应"。
+        """
         key = COLOR_KEYS.get(self.spk, (None, 0))[0]
         if not key:
             return None
         parsed = parse_color(self.value(key))
-        if parsed:
+        if parsed and any(value > 0 for value in parsed[0]):
+            return parsed[0]
+        return self._last_color
+
+    def _color_format(self) -> ChannelFormat | None:
+        """写入刻度：优先用真实读到的非零值，其次用上次写入记下的刻度。"""
+        key = COLOR_KEYS.get(self.spk, (None, 0))[0]
+        if not key:
+            return None
+        parsed = parse_color(self.value(key))
+        # 全 0 的值在 0-1 和 0-255 里都合法，拿它推刻度会把 255 写成 1.0，
+        # 网关收到后直接忽略（实测 code=0 但颜色不变）——所以只信非零值
+        if parsed and any(value > 0 for value in parsed[0]):
+            self._fmt = parsed[1]
             return parsed[1]
+        if self._fmt is not None:
+            return self._fmt
         return DEFAULT_XY_FORMAT if self.spk == "light.xy" else DEFAULT_RGB_FORMAT
+
+    def _has_attr(self, key: str) -> bool:
+        """网关属性定义里是否有这个键（没有就别发，发错整个 status 会被拒）。"""
+        keys = self.coordinator.attr_keys.get(self.sid)
+        return bool(keys and key in keys)
 
     # ------------------------------------------------------------------ 控制
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -212,11 +233,14 @@ class HdlLight(HdlEntity, LightEntity):
         if self._dimmable and brightness is not None:
             percent = max(0, min(100, round(int(brightness) * 100 / 255)))
             attrs[KEY_BRIGHTNESS] = str(percent)
-        elif self._dimmable and ATTR_BRIGHTNESS not in kwargs:
+        elif self._dimmable:
             # 关灯状态下调色，也要把亮度带回去，否则部分固件会停在上次的 0%
             current = self.brightness
-            if current is not None and current > 0:
+            if current:
                 attrs[KEY_BRIGHTNESS] = str(max(1, min(100, round(current * 100 / 255))))
+            else:
+                # 亮度本来就是 0（刚接进来 / 刚关过灯）时只发 on_off 会"开了不亮"
+                attrs[KEY_BRIGHTNESS] = "100"
 
         attrs.update(self._color_attrs(kwargs))
         await self.async_write(**attrs)
@@ -249,6 +273,7 @@ class HdlLight(HdlEntity, LightEntity):
                 channels = [0.0, 0.0, 0.0, cold, warm]
             else:
                 return attrs
+            self._remember(channels, fmt)
             attrs[KEY_RGBCW] = format_color(channels, fmt)
             return attrs
 
@@ -261,6 +286,7 @@ class HdlLight(HdlEntity, LightEntity):
                 channels = list(hs_to_rgb(*kwargs[ATTR_HS_COLOR])) + [0.0]
             else:
                 return attrs
+            self._remember(channels, fmt)
             attrs[KEY_RGBW] = format_color(channels, fmt)
             return attrs
 
@@ -274,6 +300,7 @@ class HdlLight(HdlEntity, LightEntity):
                 x, y = rgb_to_xy(*hs_to_rgb(*kwargs[ATTR_HS_COLOR]))
             else:
                 return attrs
+            self._remember([x, y], fmt or DEFAULT_XY_FORMAT)
             attrs[KEY_XY] = format_color([x, y], fmt or DEFAULT_XY_FORMAT)
             return attrs
 
@@ -284,9 +311,18 @@ class HdlLight(HdlEntity, LightEntity):
                 channels = list(hs_to_rgb(*kwargs[ATTR_HS_COLOR]))
             else:
                 return attrs
-            # RGB 灯要先切到彩色通道，否则设了 rgb 还是白光
-            attrs[KEY_COLORFUL] = "on"
+            self._remember(channels, fmt)
+            # 只有固件确实定义了 colorful 才发：本工程实测 light.rgb 的属性表里没有
+            # 这个键，单独发会被网关整包拒掉（code 500001 status内容错误）
+            if self._has_attr(KEY_COLORFUL):
+                attrs[KEY_COLORFUL] = "on"
             attrs[KEY_RGB] = format_color(channels, fmt)
             return attrs
 
         return attrs
+
+    def _remember(self, channels: list[float], fmt: ChannelFormat | None) -> None:
+        """记下这次写的颜色与刻度：设备回读不出颜色时界面还能显示对。"""
+        self._last_color = list(channels)
+        if fmt is not None:
+            self._fmt = fmt

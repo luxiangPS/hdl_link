@@ -48,7 +48,10 @@ class HdlEntity(CoordinatorEntity[HdlCoordinator]):
         都会越跑越慢。这里按「状态 + 属性」做一次指纹比对，真变了才推。
         """
         try:
-            attrs = self.extra_state_attributes or {}
+            # 必须带上 state_attributes（灯光的亮度/颜色、空调的温度…）：
+            # 只比开/关的话，调色、改亮度时状态仍是 on，指纹不变直接被跳过，
+            # 界面就永远停在旧值上，看着像"控制了没反应"
+            attrs = self.state_attributes or self.extra_state_attributes or {}
             signature = (
                 self.state,
                 tuple(sorted((str(k), str(v)) for k, v in attrs.items())),
