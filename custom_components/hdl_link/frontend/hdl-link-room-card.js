@@ -1053,10 +1053,12 @@ class RoomScene {
     if (!force && w === this.width && h === this.height && this._ratio) return;
     this.width = w;
     this.height = h;
-    // 像素比按「总像素预算」封顶：绘制缓冲本身就是显存，深度缓冲也按同尺寸走。
-    // 压到 150 万像素（1080 宽的窗口约 1.2 倍），肉眼几乎无损，显存和 GPU 压力都减半
+    // 像素比按「总像素预算」封顶：绘制缓冲本身就是显存，深度缓冲也按同尺寸走
     const dprCap = Math.min(window.devicePixelRatio || 1, 1.75);
-    const budget = 1.5e6;
+    // 用「超采样」代替 MSAA：MSAA 的 4 倍采样按 4 倍显存算，而按像素比提分辨率是线性的，
+    // 同样的显存能换来更细的边（贴图/高光一起被平滑）。预算必须让人眼看得过去：
+    // 1879×1035 的窗口 → 约 1.36 倍；小窗再靠 max(1,…) 兜底，绝不低于 1:1，否则细边框会糊出锯齿
+    const budget = 3.6e6;
     const base = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
     // 拖动期间再降一档：转动时每帧都要重填整屏，像素数是第一成本
     const ratio = base * (this._interacting ? 0.7 : 1);
