@@ -89,6 +89,8 @@ const CSS = `
     font-size: 11px; white-space: nowrap; transition: opacity .25s, border-color .25s, color .25s;
     background: var(--ui-glass); border: 1px solid var(--ui-brd2);
     color: var(--ui-ink); box-shadow: 0 1px 4px var(--ui-shadow);
+    /* 标签每帧都在改 transform：提到独立合成层，避免整页重排 */
+    will-change: transform, opacity; backface-visibility: hidden;
   }
   .lbl.on { border-color: color-mix(in srgb, var(--ui-warm) 55%, transparent); color: var(--ui-accent); }
   .lbl.sel { border-color: color-mix(in srgb, #3a78b4 70%, transparent); color: var(--ui-cool); }
@@ -677,7 +679,7 @@ class RoomScene {
     const key = new THREE.DirectionalLight(0xfff6e8, 2.4);
     key.position.set(7.5, 13, 9);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.mapSize.set(1536, 1536);
     key.shadow.camera.left = -16;
     key.shadow.camera.right = 16;
     key.shadow.camera.top = 16;
@@ -695,6 +697,16 @@ class RoomScene {
 
     this.shell = new THREE.Group();
     this.scene.add(this.shell);
+
+    // 室内点光池：只保留最亮的 4 盏（见 _loop 里的调度）
+    this._pointPool = Array.from(
+      { length: 4 },
+      () => {
+        const pl = new THREE.PointLight(0xffb066, 0, 9, 2);
+        this.scene.add(pl);
+        return pl;
+      }
+    );
 
     this.ray = new THREE.Raycaster();
     this.mouse = new THREE.Vector2();
@@ -755,7 +767,11 @@ class RoomScene {
       this.fillLight.color.setHex(sky.night > 0.5 ? 0xb9cbe6 : 0xdde9f4);
     }
     if (this.hooks.onSky) this.hooks.onSky(sky);
-    this._dirtyShadow();
+    // 阴影图只跟几何和灯光「位置」有关：调亮度/色温不用重画 2048 阴影，
+    // 15 秒一次的重算纯属浪费。只有切到平面图（关掉投影）这类结构性变化才需要重算
+    const planChanged = this._planShadow !== plan;
+    this._planShadow = plan;
+    if (planChanged) this._dirtyShadow();
   }
 
   /* ---- 阴影只在几何/光照骨架变化时重算 ---- */
@@ -774,9 +790,18 @@ class RoomScene {
     if (!this.renderer) return;
     const w = this.container.clientWidth || 600;
     const h = this.container.clientHeight || 400;
-    if (w === this.width && h === this.height) return;
+    if (w === this.width && h === this.height && this._ratio) return;
     this.width = w;
     this.height = h;
+    // 像素比按「总像素预算」封顶：1.75 倍在 4K/55 吋上等于 3 倍像素量，
+    // GPU 直接跪。这里把绘制缓冲压在 260 万像素上下，肉眼几乎无损，帧率稳得多
+    const dprCap = Math.min(window.devicePixelRatio || 1, 1.75);
+    const budget = 2.6e6;
+    const ratio = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
+    if (!this._ratio || Math.abs(ratio - this._ratio) > 0.02) {
+      this._ratio = ratio;
+      this.renderer.setPixelRatio(ratio);
+    }
     this.renderer.setSize(w, h, false);
     this._fitCamera();
   }
@@ -909,6 +934,11 @@ class RoomScene {
   }
 
   _clearShell() {
+    // 点光池挂在房间组里，重建外壳前先收回场景根，避免灯光数量抖动引起的着色器重编译
+    this._pointPool?.forEach((pl) => {
+      pl.intensity = 0;
+      if (pl.parent !== this.scene) this.scene.add(pl);
+    });
     while (this.shell.children.length) {
       const child = this.shell.children.pop();
       child.traverse?.((o) => {
@@ -1238,10 +1268,9 @@ class RoomScene {
       g.add(halo);
       dev.halo = halo;
 
-      const light = new THREE.PointLight(0xffb066, 0, 9, 2);
-      light.position.y = -0.3;
-      g.add(light);
-      dev.light = light;
+      // 这里不再给每盏灯挂 PointLight：点光数量会直接抬高全场景每个材质的
+      // 逐像素光照成本，9 盏常驻点光在 40 多台设备上就是纯粹的 GPU 税。
+      // 真正照亮房间的点光由 _pointPool 统一调度（只保留最亮的 4 盏）
 
     } else if (dev.domain === 'light') {
       if (dev.surface === 'wall' || dev.surface === 'left' || dev.surface === 'right') {
@@ -2211,7 +2240,7 @@ class RoomScene {
       else this._tmp.set(room.x, 0.02, room.z + room.d / 2 - 0.25).project(this.camera);
       const x = (this._tmp.x * 0.5 + 0.5) * this.width;
       const y = (-this._tmp.y * 0.5 + 0.5) * this.height;
-      shell.label.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px)`;
+      shell.label.style.transform = `translate(-50%,-50%) translate3d(${x}px,${y}px)`;
       shell.label.style.opacity = x > -80 && x < this.width + 80 ? '0.9' : '0';
       // 平面图里设备名很多，房名先占住位置，不让设备签压上来
       if (this.viewMode === 'plan') placed.push({ x, y });
@@ -2224,7 +2253,7 @@ class RoomScene {
         this._tmp.set(room.x, 0.02, dimZ).project(this.camera);
         const dx = (this._tmp.x * 0.5 + 0.5) * this.width;
         const dy = (-this._tmp.y * 0.5 + 0.5) * this.height;
-        shell.dim.style.transform = `translate(-50%,-50%) translate(${dx}px,${dy}px)`;
+        shell.dim.style.transform = `translate(-50%,-50%) translate3d(${dx}px,${dy}px)`;
       }
     });
 
@@ -2301,7 +2330,7 @@ class RoomScene {
         if (!found) y = y0;
       }
       placed.push({ x, y });
-      dev.label.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px)`;
+      dev.label.style.transform = `translate(-50%,-50%) translate3d(${x}px,${y}px)`;
       dev.label.style.opacity = x > -60 && x < this.width + 60 ? '1' : '0';
       dev.label.classList.toggle('on', dev.on && dev.domain !== 'sensor');
     });
@@ -2390,7 +2419,7 @@ class RoomScene {
           dev.halo.material.opacity = 0.12 + dev.level * 0.3;
           dev.halo.material.color.copy(dev.domain === 'climate' ? COOL : WARM);
         }
-        if (dev.light) dev.light.intensity = dev.level * 9;
+        if (dev.glowLight) dev.glowLight.intensity = dev.level * 9;
         if (dev.vent) dev.vent.material.opacity = 0.12 + dev.level * 0.6;
         if (dev.wind) {
           if (dev.windCone) dev.windCone.material.uniforms.uOpacity.value = dev.level * 0.55;
@@ -2411,6 +2440,29 @@ class RoomScene {
             panel.position.z = panel.userData.baseZ + dev.level * 0.5 * dir;
           });
         }
+      });
+
+      // 点光调度：全屋只保留最亮的 4 盏真点光，其余灯靠光锥/光池/光晕照亮。
+      // 池子始终是 4 盏（数量不变 → 不会触发材质重编译），只是挪位置和调亮度
+      const litCeil = [];
+      this.devices.forEach((d) => {
+        if (d.domain === 'light' && d.surface === 'ceiling' && d.level > 0.03) {
+          litCeil.push(d);
+        }
+      });
+      if (litCeil.length > 1) litCeil.sort((a, b) => b.level - a.level);
+      this._pointPool.forEach((pl, i) => {
+        const dev = litCeil[i];
+        if (!dev) {
+          pl.intensity = 0;
+          return;
+        }
+        if (pl.parent !== dev.group) {
+          if (pl.parent) pl.parent.remove(pl);
+          pl.position.set(0, -0.3, 0);
+          dev.group.add(pl);
+        }
+        pl.intensity = dev.level * 9;
       });
 
       for (let i = this.shocks.length - 1; i >= 0; i -= 1) {
