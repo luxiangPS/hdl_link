@@ -518,6 +518,8 @@ const COOL = new THREE.Color(0x6ef2ff);
 const OFFLINE = new THREE.Color(0xece9e3);
 // 光池底色：每帧 new Color 会一直制造垃圾对象，这里固定一份循环复用
 const POOL_BASE = new THREE.Color(0xffe6c8);
+// 窗帘布料：墙面是米色，布料必须偏冷偏深才看得出帘子在哪、开到什么程度
+const CURTAIN = new THREE.Color(0x4a6580);
 
 /* ---------------- 灯的实际颜色 ----------------
    3D 里的灯以前一律发暖白光，调色只改了网关、画面不动，看不出灯是什么颜色。
@@ -823,6 +825,19 @@ class RoomScene {
       devices: this.devices.length,
       rooms: this.rooms.length,
     });
+    // 看门狗：挂机久了 rAF 会被浏览器掐掉（页签被判定不可见、GPU 进程重启、
+    // 句柄失效），循环一停画面就冻在最后一帧，看着像"越用越卡"。
+    // 每 2 秒确认一次：容器有尺寸、页面可见，却超过 3 秒没画过，就强制重启循环。
+    this._aliveAt = performance.now();
+    this._watchdog = setInterval(() => {
+      if (!this.renderer || document.visibilityState === 'hidden') return;
+      const el = this.container;
+      if (!el || !el.isConnected) return;
+      const box = el.getBoundingClientRect();
+      if (box.width < 4 || box.height < 4) return;
+      if (performance.now() - (this._aliveAt || 0) < 3000) return;
+      this.wake(true);
+    }, 2000);
     this._loop();
   }
 
@@ -1586,26 +1601,31 @@ class RoomScene {
       }
 
     } else if (dev.domain === 'cover') {
+      // 帘子按开合度缩放：以前是四片固定宽度、固定位置，颜色又和墙一样，
+      // 站在画面前根本分不出窗帘是开是关
       dev.panels = [];
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0xd9d2c4, roughness: 0.85, metalness: 0.0,
-        side: THREE.DoubleSide, transparent: true, opacity: 0.46,
-      });
+      // 帘子要贴着它挂的那面墙：侧墙（左/右）沿 z 铺，后墙沿 x 铺
+      const alongX = dev.surface === 'wall' || dev.surface === 'back' || dev.surface === 'front';
       for (let i = 0; i < 4; i += 1) {
-        const m = mat.clone();
-        m.opacity = i % 2 ? 0.3 : 0.58;
-        const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 1), m);
-        panel.rotation.y = Math.PI / 2;
-        panel.userData.baseZ = -0.51 + i * 0.34;
-        panel.position.z = panel.userData.baseZ;
+        const m = new THREE.MeshStandardMaterial({
+          color: CURTAIN, roughness: 0.9, metalness: 0.0,
+          side: THREE.DoubleSide, transparent: true, opacity: 0.9,
+          emissive: 0x0d1a24, emissiveIntensity: 0.35,
+        });
+        const panel = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), m);
+        panel.rotation.y = alongX ? 0 : Math.PI / 2;
+        panel.userData.idx = i;
         g.add(panel);
         dev.panels.push(panel);
       }
       const rod = new THREE.Mesh(
-        new THREE.BoxGeometry(0.075, 0.055, 1.94),
-        std(0xbfc2c5, { metalness: 0.8, roughness: 0.3 })
+        new THREE.BoxGeometry(alongX ? 1.94 : 0.075, 0.055, alongX ? 0.075 : 1.94),
+        std(0x8e959b, { metalness: 0.8, roughness: 0.3 })
       );
       g.add(rod);
+      dev.rod = rod;
+      dev.coverAlongX = alongX;
+      dev.coverPos = -1; // -1 = 还没拿到状态，先按全关画
       this._layoutCover(dev);
 
     } else if (dev.domain === 'sensor' || dev.domain === 'binary_sensor') {
@@ -1641,12 +1661,36 @@ class RoomScene {
   _layoutCover(dev) {
     if (!dev.panels) return;
     const h = dev.room.h;
-    const top = Math.min(dev.targetPos.y, h - 0.06);
-    const hh = Math.max(0.7, Math.min(2.0, top - 0.1));
-    dev.panels.forEach((panel) => {
-      panel.scale.y = hh;
-      panel.position.y = -hh / 2;
+    // 帘子从设备挂点往下垂到地面：height 用挂点高度，底边压到 0.06 以内
+    const top = Math.min(dev.targetPos?.y ?? h - 0.2, h - 0.06);
+    const hh = Math.max(0.8, Math.min(2.4, top - 0.1));
+    // 布幅随墙面长度走：固定 1 米挂在 3.4 米墙上看起来像面小旗，远看根本认不出是帘子
+    const wallLen = (dev.coverAlongX ? Number(dev.room.w) : Number(dev.room.d)) || 3;
+    const FULL = Math.max(0.9, wallLen * 0.78);
+    // current_position：100 = 全开、0 = 全关。用开合度决定帘子摊开多宽：
+    // 全关铺满，越开越往两侧收，全开只剩两边两摞窄边——远看一眼就知道状态
+    const pos = typeof dev.coverPos === 'number' && dev.coverPos >= 0 ? dev.coverPos : 0;
+    const cover = Math.max(0, Math.min(1, 1 - pos / 100));
+    const w = Math.max(0.06, (cover * FULL) / 4);
+    // 布料离墙 12cm：贴太近会被墙体本身的深度挤掉（薄墙 + 设备落点只留 3cm 余量）
+    const nx = dev.surface === 'left' ? 0.12 : dev.surface === 'right' ? -0.12 : 0;
+    const nz = dev.surface === 'wall' || dev.surface === 'back' ? 0.12 : dev.surface === 'front' ? -0.12 : 0;
+    dev.panels.forEach((panel, i) => {
+      const side = i < 2 ? -1 : 1;
+      const k = i % 2;
+      const off = side * (FULL / 2 - w * (k + 0.5));
+      if (dev.coverAlongX) panel.position.set(off, -hh / 2, nz);
+      else panel.position.set(nx, -hh / 2, off);
+      panel.scale.set(w, hh, 1);
+      // 关得越满布料越厚实；剩下窄边时略透，避免全开时还像一堵蓝色墙
+      panel.material.opacity = 0.55 + 0.4 * cover;
     });
+    // 轨道跟着布幅一起伸缩
+    if (dev.rod) {
+      const rl = (FULL + 0.12) / 1.94;
+      if (dev.coverAlongX) dev.rod.scale.set(rl, 1, 1);
+      else dev.rod.scale.set(1, 1, rl);
+    }
   }
 
   _makePool(radius) {
@@ -1698,8 +1742,20 @@ class RoomScene {
           level = on ? 0.75 : 0;
         } else if (domain === 'cover') {
           const pos = state.attributes.current_position;
-          on = typeof pos === 'number' ? pos > 5 : state.state === 'open';
+          const opening = state.state === 'opening';
+          const closing = state.state === 'closing';
+          on = typeof pos === 'number' ? pos > 5 : state.state === 'open' || opening;
           level = typeof pos === 'number' ? pos / 100 : on ? 1 : 0;
+          // 帘子按位置摊开；没有位置属性（开关停式遮阳模块）时用开/关状态给两端值，
+          // unknown / unavailable 保持上一次的形态，别把帘子瞬间抹平
+          let nextPos = null;
+          if (typeof pos === 'number') nextPos = pos;
+          else if (opening || state.state === 'open') nextPos = 100;
+          else if (closing || state.state === 'closed') nextPos = 0;
+          if (nextPos !== null && nextPos !== dev.coverPos) {
+            dev.coverPos = nextPos;
+            this._layoutCover(dev);
+          }
         } else if (domain === 'fan') {
           on = state.state === 'on';
           level = on ? 0.7 : 0;
@@ -2472,6 +2528,7 @@ class RoomScene {
     const tick = () => {
       // dispose 之后可能还有一帧在队列里，这里兜住，别对着已释放的 renderer 画
       if (!this.renderer) return;
+      this._aliveAt = performance.now();
       // 切到别的页签/页签隐藏时直接停掉 rAF，不要后台空转烧 CPU
       if (!this._visible) {
         this._running = false;
@@ -2574,13 +2631,7 @@ class RoomScene {
             sp.material.opacity = dev.level * Math.sin(ph * Math.PI) * 0.5;
           });
         }
-        if (dev.panels) {
-          dev.panels.forEach((panel) => {
-            const dir = panel.userData.baseZ > 0 ? 1 : -1;
-            panel.position.z = panel.userData.baseZ + dev.level * 0.5 * dir;
-          });
-        }
-      });
+        });
 
       // 点光调度：全屋只保留最亮的 4 盏真点光，其余灯靠光锥/光池/光晕照亮。
       // 池子始终是 4 盏（数量不变 → 不会触发材质重编译），只是挪位置和调亮度
@@ -2687,12 +2738,62 @@ class RoomScene {
       this._raf = 0;
       this._running = false;
     }
+    // IntersectionObserver 在首屏有时只报一次 false（容器还没量出高度），
+    // 之后再也不回调，画面就一直空着。这里挂个一次性的复检兜底
+    if (!visible && this._recheckTimer === undefined) {
+      this._recheckTimer = setTimeout(() => {
+        this._recheckTimer = undefined;
+        this.wake();
+      }, 900);
+    }
+  }
+
+  // 数据到位就立刻画一帧：不依赖 rAF 是否在跑，容器有尺寸就允许画
+  wake(force = false) {
+    const el = this.container;
+    if (!el || !this.renderer) return;
+    const box = el.getBoundingClientRect();
+    if (box.width < 4 || box.height < 4) return;
+    if (!this._visible) this._visible = true;
+    this._lastPaint = 0;
+    this._perfAt = 0;
+    this._lightAt = 0;
+    this._resize();
+    try {
+      this.renderer.render(this.scene, this.camera);
+      this._updateLabels();
+    } catch (err) {
+      this._lastError = String((err && err.stack) || err).slice(0, 300);
+      try {
+        el.dataset.hdlErr = this._lastError;
+      } catch (inner) {
+        /* ignore */
+      }
+    }
+    // 光看 _running 判断会卡死：rAF 句柄被浏览器掐掉时 _running 还是 true，
+    // 循环却再也不会自己回来。force 或句柄失效时直接重建一次循环。
+    if (force || !this._running || !this._raf) {
+      if (this._raf) cancelAnimationFrame(this._raf);
+      this._raf = 0;
+      this._running = false;
+      this._loop();
+    }
+    this._aliveAt = performance.now();
   }
 
   dispose() {
     cancelAnimationFrame(this._raf);
     this._raf = 0;
     this._running = false;
+    // 看门狗/复检定时器要一起收掉，否则场景销毁后还会被拉起来画
+    if (this._watchdog) {
+      clearInterval(this._watchdog);
+      this._watchdog = null;
+    }
+    if (this._recheckTimer) {
+      clearTimeout(this._recheckTimer);
+      this._recheckTimer = null;
+    }
     // 页签可见性监听是个全局钩子，不摘掉会把整个场景跟着页面留在内存里
     if (this._onVisibility) {
       document.removeEventListener('visibilitychange', this._onVisibility);
@@ -3659,6 +3760,8 @@ class RoomView {
 
     this.scene.setDevices(shown);
     this.scene.setStates((eid) => this.hass?.states?.[eid]);
+    // 数据到位就画一帧，别等 rAF（首屏 rAF 可能压根没被唤醒）
+    this.scene.wake();
 
     const area = rooms.reduce((sum, r) => sum + (Number(r.w) || 0) * (Number(r.d) || 0), 0);
     const devText = this.onlyNamed
