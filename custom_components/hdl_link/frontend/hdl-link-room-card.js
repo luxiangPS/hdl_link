@@ -98,11 +98,26 @@ const CSS = `
   }
   .lbl.on { border-color: color-mix(in srgb, var(--ui-warm) 55%, transparent); color: var(--ui-accent); }
   .lbl.sel { border-color: color-mix(in srgb, #3a78b4 70%, transparent); color: var(--ui-cool); }
+  /* 房名做成"水印角标"：去掉胶囊边框、拉宽字距，压在家具上也只是一行淡字，
+     不再和设备气泡抢注意力；只有选中房间时才亮起来并带出尺寸 */
   .lbl.room {
-    background: var(--ui-glass-soft); border: 1px solid var(--ui-brd);
-    color: var(--ui-ink2); font-size: 11px; letter-spacing: .1em; padding: 2px 10px;
+    background: color-mix(in srgb, var(--ui-glass) 64%, transparent);
+    border: 1px solid transparent; border-radius: 5px;
+    color: var(--ui-ink2); font-size: 10.5px; font-weight: 600;
+    letter-spacing: .2em; padding: 2px 6px 2px 8px;
+    box-shadow: 0 1px 3px var(--ui-shadow); backdrop-filter: blur(3px);
   }
-  .lbl.room.sel { background: var(--ui-sel); border-color: color-mix(in srgb, var(--ui-warm) 70%, transparent); color: var(--ui-accent); }
+  .lbl.room.sel {
+    background: color-mix(in srgb, var(--ui-warm) 20%, var(--ui-glass));
+    border-color: color-mix(in srgb, var(--ui-warm) 40%, transparent);
+    color: var(--ui-accent);
+  }
+  /* 悬停/选中才浮出来的设备气泡：比常驻标签更亮、更厚一点 */
+  .lbl.hov {
+    z-index: 3; font-size: 11.5px; padding: 4px 11px;
+    background: var(--ui-glass-strong);
+    box-shadow: 0 6px 20px var(--ui-shadow-strong);
+  }
   .lbl.dim {
     font-size: 10px; color: var(--ui-ink2); padding: 1px 7px; letter-spacing: .04em;
     background: var(--ui-glass); border: 1px solid var(--ui-brd3);
@@ -834,6 +849,8 @@ class RoomScene {
     this.roomShells = new Map();
     this.assignMode = false;
     this.layoutMode = false;
+    // 3D 里是否常驻显示设备名：默认关，只在悬停/选中时出气泡
+    this.showNames = false;
     this.selRoom = null;
     this.selected = null;
     this.roomOf = new Map();
@@ -1742,28 +1759,30 @@ class RoomScene {
     const isCeilingLight = dev.domain === 'light' && dev.surface === 'ceiling';
 
     if (isCeilingLight) {
-      // 吸顶灯：白色薄盘 + 一圈香槟色收边 + 下沉的发光面，白墙上也能一眼认出
-      const plate = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.27, 0.265, 0.05, 40),
-        std(0xf4f2ee, { roughness: 0.45, metalness: 0.05 })
+      // 筒灯位：一圈铜色收边 + 略微下沉的磨砂面板。
+      // 从斜上方看下去是一枚细环，而不是一块贴在木地板上的白圆片——
+      // 关灯时它应该"退到背景里"，只有点亮才浮出来
+      const trim = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.152, 0.152, 0.018, 32),
+        std(0xb6a888, { roughness: 0.38, metalness: 0.58 })
       );
-      plate.position.y = 0.05;
-      plate.castShadow = true;
+      trim.position.y = 0.032;
+      trim.castShadow = true;
+      g.add(trim);
+
+      const plate = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.126, 0.126, 0.012, 32),
+        std(0xd5cfc2, { roughness: 0.88, metalness: 0.02 })
+      );
+      plate.position.y = 0.036;
       g.add(plate);
 
-      const rim = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.278, 0.278, 0.018, 40),
-        std(0xd6c4a2, { roughness: 0.32, metalness: 0.62 })
-      );
-      rim.position.y = 0.026;
-      g.add(rim);
-
       const face = new THREE.Mesh(
-        new THREE.CircleGeometry(0.235, 40),
+        new THREE.CircleGeometry(0.112, 32),
         new THREE.MeshBasicMaterial({ color: 0xefeade, side: THREE.DoubleSide })
       );
       face.rotation.x = -Math.PI / 2;
-      face.position.y = 0.077;
+      face.position.y = 0.043;
       g.add(face);
       dev.face = face;
 
@@ -2321,7 +2340,14 @@ class RoomScene {
       }
 
       const dev = this._pick(ev);
+      // 名字默认不常驻，悬停就是唯一入口：鼠标一进一出必须立刻刷新标签，
+      // 不能等静态帧循环（静止 1.2 秒后 rAF 已经停了）
+      const wasHover = this.hover;
       this.hover = dev;
+      if (dev !== wasHover) {
+        this._updateLabels();
+        this._kick();
+      }
       if (this.layoutMode) {
         el.style.cursor = dev
           ? 'pointer'
@@ -2601,6 +2627,8 @@ class RoomScene {
   select(dev) {
     this.selected = dev;
     this.devices.forEach((d) => d.label.classList.toggle('sel', d === dev));
+    this._updateLabels();
+    this._kick();
     this.hooks.onSelect?.(dev);
   }
 
@@ -2713,6 +2741,8 @@ class RoomScene {
       shell.label?.classList.toggle('sel', !!on);
       if (shell.dim) shell.dim.classList.toggle('on', !!on);
     });
+    // 房名角标的明暗跟着选中状态走，静态场景下也得立刻刷一次
+    this._updateLabels();
   }
 
   // 射线打到哪个房间的地板（房间局部矩形内），返回最近的房间
@@ -2860,13 +2890,17 @@ class RoomScene {
     this.roomShells.forEach((shell, id) => {
       const room = this.roomById(id);
       if (!room || !shell.label) return;
-      // 平面图把房名放房间正中，3D 放后沿，互不打架
+      // 平面图把房名放房间正中；3D 里也落在房间中心（略朝镜头偏一点），
+      // 不再贴着墙角跑，读起来像房间自己的一枚水印角标
       if (this.layoutMode) this._tmp.set(room.x, 0.02, room.z - Math.min(0.5, room.d * 0.12)).project(this.camera);
-      else this._tmp.set(room.x, 0.02, room.z + room.d / 2 - 0.25).project(this.camera);
+      else this._tmp.set(room.x, 0.02, room.z + room.d * 0.26).project(this.camera);
       const x = (this._tmp.x * 0.5 + 0.5) * this.width;
       const y = (-this._tmp.y * 0.5 + 0.5) * this.height;
       shell.label.style.transform = `translate(-50%,-50%) translate3d(${x}px,${y}px,0)`;
-      shell.label.style.opacity = x > -80 && x < this.width + 80 ? '0.9' : '0';
+      shell.label.style.opacity =
+        x > -80 && x < this.width + 80
+          ? shell.label.classList.contains('sel') ? '1' : this.viewMode === 'plan' ? '0.9' : '0.82'
+          : '0';
       // 平面图里设备名很多，房名先占住位置，不让设备签压上来
       if (this.viewMode === 'plan') placed.push({ x, y });
 
@@ -2882,8 +2916,8 @@ class RoomScene {
       }
     });
 
-    // 3D 里一屏只挂有限个设备名：选中/悬停的必显示，其余按重要度补，
-    // 排到名额以外的只在悬停时冒出来，避免几十个标签糊成一团。
+    // 3D 默认不挂常驻设备名（十几枚气泡糊在模型上就是"不好看"的来源）：
+    // 只有鼠标移上去或点中才浮一个气泡，想全看再按右上「名字」。
     // 平面图是布局图纸，反过来：每个设备都要能读出名字，否则只是一堆点
     const plan = this.viewMode === 'plan';
     const order = { light: 0, climate: 1, cover: 2, fan: 3, media_player: 4 };
@@ -2902,7 +2936,7 @@ class RoomScene {
       });
     });
 
-    const budget = plan ? 120 : this.assignMode ? 99 : 12;
+    const budget = plan ? 120 : this.assignMode ? 99 : this.showNames ? 12 : 0;
     const list = cand.filter((c) => c.dev === this.selected || c.dev === this.hover);
     const rest = cand
       .filter((c) => c.dev !== this.selected && c.dev !== this.hover && (plan || c.rank < 9))
@@ -2922,7 +2956,10 @@ class RoomScene {
       !placed.some((p) => Math.abs(p.x - px) < gapX && Math.abs(p.y - py) < gapY);
 
     cand.forEach(({ dev, x: xv, y: y0 }) => {
+      // 悬停/选中的那台升级成"气泡"：底色更实、带投影，一眼前后关系分明
+      const hot = dev === this.hover || dev === this.selected;
       dev.label.classList.toggle('plan', plan);
+      dev.label.classList.toggle('hov', hot && !plan);
       if (!visible.has(dev)) {
         dev.label.style.opacity = '0';
         return;
@@ -3711,6 +3748,13 @@ class RoomView {
     this._template = '2b1l';
     this._floors = 1;
 
+    // 3D 里默认不铺设备名（悬停/选中才出气泡），按过右上「名字」就记住选择
+    try {
+      this.showNames = localStorage.getItem('hdl_link_show_names') === '1';
+    } catch (_e) {
+      this.showNames = false;
+    }
+
     // 默认只看人起过名字的设备：一百多台里大半是网关自动编号的通道
     try {
       const saved = localStorage.getItem('hdl_link_only_named');
@@ -3733,6 +3777,7 @@ class RoomView {
         <div class="tools">
           <div class="seg"><i class="segv on">3D</i><i class="segp">平面</i></div>
           <div class="btn nameBtn">已命名</div>
+          <div class="btn nameToggle">名字</div>
           <div class="btn drawerBtn">设备</div>
           <div class="btn menuBtn">户型</div>
         </div>
@@ -3798,6 +3843,7 @@ class RoomView {
       cnt: root.querySelector('.cnt'),
       drawerBtn: root.querySelector('.drawerBtn'),
       nameBtn: root.querySelector('.nameBtn'),
+      nameToggle: root.querySelector('.nameToggle'),
       menuBtn: root.querySelector('.menuBtn'),
       menu: root.querySelector('.menu'),
       tmpl: root.querySelector('.tmpl'),
@@ -3844,6 +3890,7 @@ class RoomView {
       },
       onSky: (sky) => this._applySkyUi(sky),
     });
+    this.scene.showNames = this.showNames;
 
     this._buildMenu();
     this._bindUi();
@@ -3985,6 +4032,7 @@ class RoomView {
     this.el.segv.addEventListener('click', () => this._setView('3d'));
     this.el.segp.addEventListener('click', () => this._setView('plan'));
     this.el.nameBtn.addEventListener('click', () => this._toggleNamed());
+    this.el.nameToggle.addEventListener('click', () => this._toggleShowNames());
     this.el.drawerBtn.addEventListener('click', () => this._openSide('dev'));
     this.el.sclose.addEventListener('click', () => this._openSide(null));
     this.el.stabs.forEach((st) =>
@@ -4386,6 +4434,7 @@ class RoomView {
     // 顶部按钮就是当前筛选状态的显示器
     this.el.nameBtn.textContent = this.onlyNamed ? '已命名' : '全部';
     this.el.nameBtn.classList.toggle('active', this.onlyNamed);
+    this._syncNameToggle();
 
     this._renderFloors();
     this._renderChips(sorted, shown, hidden);
@@ -4442,6 +4491,29 @@ class RoomView {
     );
   }
 
+  // 名字常驻开关：默认关，3D 里只在悬停/选中时浮气泡
+  _toggleShowNames() {
+    this.showNames = !this.showNames;
+    try {
+      localStorage.setItem('hdl_link_show_names', this.showNames ? '1' : '0');
+    } catch (_e) {}
+    if (this.scene) {
+      this.scene.showNames = this.showNames;
+      this.scene._updateLabels();
+      this.scene.wake();
+    }
+    this._syncNameToggle();
+    this._status(
+      this.showNames ? '3D 里常驻显示设备名（悬停仍会高亮）' : '3D 里只有悬停或选中设备时才显示名字',
+      'cool'
+    );
+  }
+
+  _syncNameToggle() {
+    if (!this.el.nameToggle) return;
+    this.el.nameToggle.classList.toggle('active', !!this.showNames);
+  }
+
   _renderFloors() {
     const wrap = this.el.floors;
     wrap.innerHTML = '';
@@ -4462,7 +4534,7 @@ class RoomView {
   _renderChips(sorted, shown, hidden) {
     const wrap = this.el.chips;
     wrap.innerHTML = '';
-    shown.slice(0, 8).forEach((d) => {
+    shown.slice(0, 3).forEach((d) => {
       const chip = document.createElement('div');
       chip.className = 'chip' + (d.domain === 'climate' ? ' cool' : '');
       chip.textContent = d.name;
