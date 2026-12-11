@@ -813,7 +813,7 @@ function makeAirJet() {
 function makeAirRise(room) {
   const w = Math.max(1.2, (room.w || 3) - 0.7);
   const d = Math.max(1.2, (room.d || 3) - 0.7);
-  const pts = makeAirFlow(210, [0, 1.55, 0], 0.1, 0.42);
+  const pts = makeAirFlow(300, [0, 1.9, 0], 0.14, 0.5);
   const pos = pts.geometry.attributes.position;
   for (let i = 0; i < pos.count; i += 1) {
     pos.setXYZ(i, (Math.random() - 0.5) * w, 0.05, (Math.random() - 0.5) * d);
@@ -3089,7 +3089,7 @@ class RoomScene {
           const au = dev.air.material.uniforms;
           au.uTime.value = t;
           au.uColor.value.copy(dev.airColor);
-          au.uOpacity.value = dev.level * (dev.floorHeat ? 0.46 : 0.8);
+          au.uOpacity.value = dev.level * (dev.floorHeat ? 0.36 : 0.8);
           dev.air.visible = dev.level > 0.02 && this.viewMode !== 'plan';
         }
         if (dev.airPad) {
