@@ -718,6 +718,110 @@ function makeCone(radius, height, color, strength) {
   return new THREE.Mesh(geo, mat);
 }
 
+/* ---------------- 流动风 ----------------
+   空调、地暖这类看不见摸不着的东西，以前是几颗球沿着直线往下飘，像地铁指示灯。
+   改成"路径上的气流粒子"：位置、寿命、摆动全部在顶点着色器里由 uTime 算，
+   CPU 每帧只写一个 uniform，开十台空调也不会掉帧。
+   uTravel = 整段路径的位移（空调朝前吹、地暖往上冒），uDrift = 横向摆动幅度。 */
+const AIR_VERT = `
+  attribute vec4 aSeed;              // x/y 相位, z 出生偏移, w 速度
+  uniform float uTime;
+  uniform float uSize;
+  uniform float uDrift;
+  uniform vec3 uTravel;
+  varying float vA;
+  void main() {
+    float p = fract(aSeed.z + uTime * aSeed.w);
+    vec3 pos = position + uTravel * p;
+    // 边流边散开：越到后面离轴线越远，风才有体积感，不是一根光柱
+    pos.x += (aSeed.x - 0.5) * uDrift * 4.0 * p;
+    pos.z += (aSeed.y - 0.5) * uDrift * 2.0 * p;
+    pos.y += sin(uTime * 1.6 + aSeed.x * 11.0) * uDrift * 0.6 * p;
+    // 出口处淡入、末端淡出，两端都不会突然出现/消失
+    vA = smoothstep(0.0, 0.12, p) * (1.0 - smoothstep(0.62, 1.0, p));
+    vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+    gl_PointSize = uSize * (1.0 + p * 1.5) * (260.0 / max(0.2, -mv.z));
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+const AIR_FRAG = `
+  uniform sampler2D uMap;
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying float vA;
+  void main() {
+    float a = texture2D(uMap, gl_PointCoord).a;
+    gl_FragColor = vec4(uColor, a * vA * uOpacity);
+  }
+`;
+
+function makeAirFlow(count, travel, drift, size) {
+  const pos = new Float32Array(count * 3);
+  const seed = new Float32Array(count * 4);
+  for (let i = 0; i < count; i += 1) {
+    pos[i * 3] = (Math.random() - 0.5) * 0.8;
+    pos[i * 3 + 1] = (Math.random() - 0.5) * 0.14;
+    pos[i * 3 + 2] = Math.random() * 0.06;
+    seed[i * 4] = Math.random();
+    seed[i * 4 + 1] = Math.random();
+    seed[i * 4 + 2] = Math.random();
+    // 每颗粒子速度略有差异，才有"流速"的层次，不会像整齐的传送带
+    seed[i * 4 + 3] = 0.22 + Math.random() * 0.2;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4));
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uMap: { value: GLOW_TEX },
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(0x9fdcff) },
+      uOpacity: { value: 0 },
+      uSize: { value: size },
+      uDrift: { value: drift },
+      uTravel: { value: new THREE.Vector3(...travel) },
+    },
+    vertexShader: AIR_VERT,
+    fragmentShader: AIR_FRAG,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  return pts;
+}
+
+// 空调：从出风口朝房间吹。方向在 setDevices 里按"机器→房间中心"算，
+// 不假设机器挂在哪面墙（原来固定朝 +z，装在侧墙上的那台会把风对着墙吹）
+function makeAirJet() {
+  const pts = makeAirFlow(170, [0, 0, 1], 0.2, 0.42);
+  const pos = pts.geometry.attributes.position;
+  for (let i = 0; i < pos.count; i += 1) {
+    pos.setXYZ(
+      i,
+      (Math.random() - 0.5) * 0.7,
+      (Math.random() - 0.5) * 0.2,
+      (Math.random() - 0.5) * 0.16
+    );
+  }
+  pos.needsUpdate = true;
+  return pts;
+}
+
+// 地暖：整个房间的地面往上冒热气，覆盖面按房间尺寸铺开
+function makeAirRise(room) {
+  const w = Math.max(1.2, (room.w || 3) - 0.7);
+  const d = Math.max(1.2, (room.d || 3) - 0.7);
+  const pts = makeAirFlow(210, [0, 1.55, 0], 0.1, 0.42);
+  const pos = pts.geometry.attributes.position;
+  for (let i = 0; i < pos.count; i += 1) {
+    pos.setXYZ(i, (Math.random() - 0.5) * w, 0.05, (Math.random() - 0.5) * d);
+  }
+  pos.needsUpdate = true;
+  return pts;
+}
+
 /* ---------------- 场景 ---------------- */
 class RoomScene {
   constructor(container, labels, hooks) {
@@ -1082,16 +1186,10 @@ class RoomScene {
     // 画面在动的时候没人看得见它们，先关掉
     const hidden = [];
     this.devices.forEach((d) => {
-      [d.cone, d.outer, d.pool, d.halo, d.wallGlow, d.windCone].forEach((m) => {
+      [d.cone, d.outer, d.pool, d.halo, d.wallGlow, d.air, d.airPad].forEach((m) => {
         if (m && m.visible) {
           m.visible = false;
           hidden.push(m);
-        }
-      });
-      (d.wind || []).forEach((s) => {
-        if (s.visible) {
-          s.visible = false;
-          hidden.push(s);
         }
       });
     });
@@ -1547,6 +1645,28 @@ class RoomScene {
       if (dev.panels) this._layoutCover(dev);
       dev.group.position.copy(dev.targetPos);
       dev.hit.position.copy(dev.targetPos);
+      // 地暖的热气围的是整个房间，不是那台设备；空调则是跟着机器走的
+      if (dev.airWorld && dev.air) {
+        if (dev.airKind === 'jet') {
+          // 出风方向按"机器 → 房间中心"算，再略微下压，风才会横扫到房间中部
+          dev.air.position.copy(dev.targetPos);
+          const dir = new THREE.Vector3(
+            (room.x || 0) - dev.targetPos.x,
+            -0.3,
+            (room.z || 0) - dev.targetPos.z
+          );
+          if (dir.lengthSq() < 0.04) dir.set(0, -0.2, 1);
+          dir.normalize().multiplyScalar(2.1);
+          dev.air.material.uniforms.uTravel.value.copy(dir);
+        } else {
+          dev.air.position.set(room.x || 0, 0.02, room.z || 0);
+        }
+      }
+      if (dev.airPadWorld && dev.airPad) {
+        const ps = Math.min(room.w || 3, room.d || 3) * 0.96;
+        dev.airPad.position.set(room.x || 0, 0.03, room.z || 0);
+        dev.airPad.scale.set(ps, ps, 1);
+      }
       next.push(dev);
     });
 
@@ -1843,26 +1963,36 @@ class RoomScene {
       g.add(vent);
       dev.vent = vent;
 
-      const windCone = makeCone(0.52, 1.7, 0x9fdcff, 0.42);
-      windCone.rotation.x = -Math.PI / 2 + 0.25;
-      windCone.position.set(0, -0.33, 0.94);
-      g.add(windCone);
-      dev.windCone = windCone;
-
-      // 原来这里还有 3 条 1px 的 Line 当"风流线"，投影后像划痕划过床面，已去掉
-      dev.wind = [];
-      for (let i = 0; i < 7; i += 1) {
-        const sp = new THREE.Sprite(
+      // 旧方案是"一个半透明圆锥 + 七颗发光球沿直线往下掉"，投影时像手电筒照地板。
+      // 现在换成真正的流动风：空调从出风口朝房间吹，地暖铺满房间往上冒，
+      // 颜色跟冷热状态走（制冷青、制热橙、送风薄荷），颜色由 setStates 写入。
+      dev.floorHeat = /地暖|地热|floor\s*heat|floorheating/i.test(dev.name || '');
+      dev.airColor = new THREE.Color(0x9fdcff);
+      const rm = dev.room || {};
+      if (dev.floorHeat) {
+        const rise = makeAirRise(rm);
+        this.scene.add(rise);
+        dev.air = rise;
+        dev.airWorld = true;
+        // 地面再压一层暖光，单看粒子容易以为是灰尘，加光斑才像"地在发热"
+        const pad = new THREE.Sprite(
           new THREE.SpriteMaterial({
-            map: GLOW_TEX, color: 0xd9f6ff, transparent: true, opacity: 0,
+            map: HALO_TEX, color: 0xff9a4d, transparent: true, opacity: 0,
             blending: THREE.AdditiveBlending, depthWrite: false,
           })
         );
-        sp.userData.phase = i / 7;
-        sp.userData.lane = (i - 2) * 0.2;
-        sp.scale.setScalar(0.24);
-        g.add(sp);
-        dev.wind.push(sp);
+        // 光斑按房间短边收，别超出墙线：圆形叠加一旦压到墙外，走廊地板会跟着泛红
+        const padSize = Math.min(rm.w || 3, rm.d || 3) * 0.96;
+        pad.scale.set(padSize, padSize, 1);
+        pad.position.set(rm.x || 0, 0.03, rm.z || 0);
+        this.scene.add(pad);
+        dev.airPad = pad;
+        dev.airPadWorld = true;
+      } else {
+        dev.air = makeAirJet();
+        this.scene.add(dev.air);
+        dev.airWorld = true;
+        dev.airKind = 'jet';
       }
 
     } else if (dev.domain === 'cover') {
@@ -1976,6 +2106,18 @@ class RoomScene {
     dev.hit.geometry.dispose();
     dev.hit.material.dispose();
     dev.label.remove();
+    // 地暖的气流和地面光斑直接挂在场景上（要覆盖整间房），不随 group 一起收掉
+    if (dev.airWorld && dev.air) {
+      this.scene.remove(dev.air);
+      dev.air.geometry.dispose();
+      dev.air.material.dispose();
+      dev.air = null;
+    }
+    if (dev.airPadWorld && dev.airPad) {
+      this.scene.remove(dev.airPad);
+      dev.airPad.material.dispose();
+      dev.airPad = null;
+    }
     dev.group.traverse((obj) => {
       obj.geometry?.dispose?.();
       if (obj.material) {
@@ -2004,7 +2146,19 @@ class RoomScene {
           dev.colorTarget.setHex(hex == null ? 0xffb066 : hex);
         } else if (domain === 'climate') {
           on = state.state !== 'off' && state.state !== 'unavailable';
-          level = on ? 0.75 : 0;
+          const act = String(state.attributes.hvac_action || state.state || '');
+          // 送风强度也跟着风量档位走：低风一档、高风满格
+          const fan = String(state.attributes.fan_mode || '');
+          const boost = /high|turbo|强/.test(fan) ? 1 : /low|低/.test(fan) ? 0.72 : 0.88;
+          level = on ? (act === 'idle' ? 0.3 : boost) : 0;
+          // 风色按动作分：制冷青、制热橙、送风薄荷、除湿淡紫，停着就是灰白
+          let hex = 0x9fdcff;
+          if (!on || act === 'off') hex = 0xcfd5d8;
+          else if (act === 'heating') hex = 0xffa257;
+          else if (act === 'cooling') hex = 0x6ef2ff;
+          else if (act === 'drying') hex = 0xc3b2ff;
+          else if (act === 'fan') hex = 0x8fe8d5;
+          dev.airColor.setHex(hex);
         } else if (domain === 'cover') {
           const pos = state.attributes.current_position;
           const opening = state.state === 'opening';
@@ -2493,6 +2647,9 @@ class RoomScene {
         dev.hit.scale.setScalar(plan ? 1.4 : 1);
       }
       if (dev.pool) dev.pool.position.y = plan ? 0 : dev.poolY;
+      // 气流和地面光斑挂在场景根上（要覆盖整间房），平面图里要自己收掉
+      if (dev.air && dev.airWorld) dev.air.visible = !plan && dev.level > 0.02;
+      if (dev.airPad && dev.airPadWorld) dev.airPad.visible = !plan;
       // 图纸上字要短：切平面换短名，回 3D 用全名
       const txt = plan ? dev.short || dev.name : dev.name;
       if (dev.label.textContent !== txt) dev.label.textContent = txt;
@@ -2831,12 +2988,12 @@ class RoomScene {
         Math.abs(this.targetPitch - this.viewPitch) > 1e-4 ||
         this.shocks.length > 0 ||
         this.devices.some(
-          (d) => Math.abs(d.target - d.level) > 0.004 || d.flash > 0 || (d.wind && d.level > 0.02)
+          (d) => Math.abs(d.target - d.level) > 0.004 || d.flash > 0 || (d.air && d.level > 0.02)
         );
-      // 谁在动：静止停不下来时，一眼看出是相机、涟漪还是风感粒子
+      // 谁在动：静止停不下来时，一眼看出是相机、涟漪还是流动风
       if (animating) {
         const cam = Math.abs(this.targetYaw - this.viewYaw) > 1e-4 || Math.abs(this.targetPitch - this.viewPitch) > 1e-4;
-        const wind = this.devices.filter((d) => d.wind && d.level > 0.02).length;
+        const wind = this.devices.filter((d) => d.air && d.level > 0.02).length;
         const fade = this.devices.filter((d) => Math.abs(d.target - d.level) > 0.004 || d.flash > 0).length;
         this._animWhy = { cam, wind, fade, shocks: this.shocks.length };
       }
@@ -2883,7 +3040,7 @@ class RoomScene {
         dev.flash = Math.max(0, dev.flash - dt * 1.5);
         // 颜色也跟着慢半拍过去，调色时不会硬切
         if (dev.color) dev.color.lerp(dev.colorTarget, Math.min(1, dt * 6));
-        const tint = dev.domain === 'climate' ? COOL : dev.color;
+        const tint = dev.domain === 'climate' ? (dev.airColor || COOL) : dev.color;
         const L = Math.min(1, dev.level + dev.flash * 0.35);
 
         if (dev.face) {
@@ -2927,20 +3084,20 @@ class RoomScene {
         }
         if (dev.glowLight) dev.glowLight.intensity = dev.level * 9;
         if (dev.vent) dev.vent.material.opacity = 0.12 + dev.level * 0.6;
-        if (dev.wind) {
-          if (dev.windCone) dev.windCone.material.uniforms.uOpacity.value = dev.level * 0.55;
-          dev.wind.forEach((sp) => {
-            const ph = (t * 0.38 + sp.userData.phase) % 1;
-            sp.position.set(
-              sp.userData.lane + Math.sin(ph * 6.3 + sp.userData.phase * 7) * 0.16,
-              -0.16 - ph * 0.95,
-              0.16 + ph * 1.8
-            );
-            sp.scale.setScalar(0.15 + ph * 0.3);
-            sp.material.opacity = dev.level * Math.sin(ph * Math.PI) * 0.5;
-          });
+        // 流动风：位置与寿命全在着色器里跑，这里只喂时间、颜色、透明度
+        if (dev.air) {
+          const au = dev.air.material.uniforms;
+          au.uTime.value = t;
+          au.uColor.value.copy(dev.airColor);
+          au.uOpacity.value = dev.level * (dev.floorHeat ? 0.46 : 0.8);
+          dev.air.visible = dev.level > 0.02 && this.viewMode !== 'plan';
         }
-        });
+        if (dev.airPad) {
+          // 地面光斑慢慢呼吸，配合上升的热气才像地暖在工作
+          dev.airPad.material.opacity = dev.level * (0.085 + Math.sin(t * 0.9) * 0.025) * glow;
+          dev.airPad.material.color.copy(dev.airColor);
+        }
+      });
 
       // 点光调度：全屋只保留最亮的 4 盏真点光，其余灯靠光锥/光池/光晕照亮。
       // 池子始终是 4 盏（数量不变 → 不会触发材质重编译），只是挪位置和调亮度
