@@ -999,6 +999,11 @@ class RoomScene {
     this.viewPitch = 1.10;
     this.targetYaw = this.viewYaw;
     this.targetPitch = this.viewPitch;
+    // 平移量按屏幕像素记，_fitCamera 自己换算成世界偏移，
+    // 这样转视角/改窗口大小之后平移位置不会被自动居中算回去
+    this.panOff = { x: 0, y: 0 };
+    this._wpp = 0.01;
+    this._groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     this._skyAcc = 99;
 
     this._bindPointer();
@@ -1448,6 +1453,28 @@ class RoomScene {
       cam.position.addScaledVector(right, shiftX).addScaledVector(upv, shiftY);
       cam.updateMatrixWorld();
     }
+
+    // 平移必须叠在居中之后：居中每帧都会把户型按投影框重新摆正，
+    // 先加偏移会被这一步吃掉。像素→世界用当前视锥高度换算，缩放变了手感才一致
+    this._wpp = (cam.top - cam.bottom) / H;
+    const px = this.panOff?.x || 0;
+    const py = this.panOff?.y || 0;
+    if (px || py) {
+      const e = cam.matrixWorld.elements;
+      const right = this._fitRight || (this._fitRight = new THREE.Vector3());
+      const upv = this._fitUp || (this._fitUp = new THREE.Vector3());
+      right.set(e[0], e[1], e[2]);
+      upv.set(e[4], e[5], e[6]);
+      cam.position.addScaledVector(right, px * this._wpp).addScaledVector(upv, py * this._wpp);
+      cam.updateMatrixWorld();
+    }
+  }
+
+  // 允许把图纸拖到视野边上，但不允许拖丢：留一屏多的余量
+  _clampPan() {
+    const lim = Math.max(this.width, this.height) * 1.2;
+    this.panOff.x = Math.max(-lim, Math.min(lim, this.panOff.x));
+    this.panOff.y = Math.max(-lim, Math.min(lim, this.panOff.y));
   }
 
   /* ---- 房间外壳 ---- */
@@ -1917,6 +1944,7 @@ class RoomScene {
 
     const label = document.createElement('div');
     label.className = 'lbl';
+    label.dataset.raw = '1'; // 设备名原样显示，不参与中英替换
     label.textContent = item.name;
     this.labelHost.appendChild(label);
 
@@ -2539,18 +2567,21 @@ class RoomScene {
         // 真正开始拖动才降档：点一下设备控制灯的复选框不该让光锥闪一下
         this._beginInteract();
         if (orbit.pan) {
-          // 平面视图：拖空白 = 平移图纸，不转角度
-          const m = this.camera.matrixWorld.elements;
-          const right = new THREE.Vector3(m[0], m[1], m[2]);
-          const upv = new THREE.Vector3(m[4], m[5], m[6]);
-          const k = (this.camera.top - this.camera.bottom) / Math.max(this.height, 1);
-          this.camera.position.addScaledVector(right, -dx * k).addScaledVector(upv, dy * k);
-          this.camera.updateMatrixWorld();
+          // 拖地板 = 平移图纸：内容跟着鼠标走，松手位置保留。
+          // 这里必须用增量（dx 是从按下点算的累计值，直接往 panOff 上叠会越拖越飞）
+          const px = ev.clientX - orbit.x;
+          const py = ev.clientY - orbit.y;
+          orbit.x = ev.clientX;
+          orbit.y = ev.clientY;
+          this.panOff.x -= px;
+          this.panOff.y += py;
+          this._clampPan();
+          this._fitCamera();
           return;
         }
         // 墙是实心的，转到背面就只剩一堵墙：角度收在正面斜视这一段
-        // 方向按"抓住房子拖"来定：鼠标往右拖，房子跟着往右走，相机因此往左绕
-        this.targetYaw = THREE.MathUtils.clamp(orbit.yaw - dx * 0.0052, 0.12, 1.45);
+        // 方向按鼠标说的算：往右拖，视角往右绕（之前是反的）
+        this.targetYaw = THREE.MathUtils.clamp(orbit.yaw + dx * 0.0052, 0.12, 1.45);
         this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0042, 0.08, 1.32);
         return;
       }
@@ -2574,7 +2605,12 @@ class RoomScene {
               : 'default';
         return;
       }
-      el.style.cursor = dev ? 'pointer' : 'default';
+      // 房间外的空白是平移区，给个抓手光标，用户才知道那里能拖
+      el.style.cursor = dev
+        ? 'pointer'
+        : this._overHouse(ev.clientX, ev.clientY)
+          ? 'grab'
+          : 'move';
     });
 
     el.addEventListener('pointerdown', (ev) => {
@@ -2632,10 +2668,17 @@ class RoomScene {
         return;
       }
 
-      // 3D 视图只负责看状态：点设备就控制，拖动只转视角，不摆位置
+      // 3D 视图只负责看状态：点设备就控制，拖房间转视角，拖房间外的空白平移
       const dev = this._pick(ev);
       drag = null;
-      orbit = { x: ev.clientX, y: ev.clientY, yaw: this.targetYaw, pitch: this.targetPitch };
+      const overRoom = this._overHouse(ev.clientX, ev.clientY);
+      orbit = {
+        x: ev.clientX,
+        y: ev.clientY,
+        yaw: this.targetYaw,
+        pitch: this.targetPitch,
+        pan: !overRoom && !dev,
+      };
       if (dev) this.select(dev);
       el.setPointerCapture?.(ev.pointerId);
     });
@@ -2853,6 +2896,9 @@ class RoomScene {
     const plan = mode === 'plan';
     this.viewMode = plan ? 'plan' : '3d';
     this.layoutMode = plan; // 布局能力只给平面视图
+    // 切视图等于换一张图纸，上一张拖到哪儿不要带过来
+    this.panOff.x = 0;
+    this.panOff.y = 0;
     if (plan) {
       this.viewYaw = this.targetYaw = 0;
       this.viewPitch = this.targetPitch = 1.45; // 几乎正俯视：读起来是平面图，又不会让 lookAt 退化
@@ -2984,6 +3030,24 @@ class RoomScene {
   }
 
   // 射线打到哪个房间的地板（房间局部矩形内），返回最近的房间
+  // 3D 里分「在房子上」和「在房子外的地板」：前者拖动转视角，后者拖动平移。
+  // 用地面投影 + 户型外扩一圈来判定，比按房间平面更好用：
+  // 鼠标落在墙顶、家具、茶几上也算在房子上，不会一拖就跑去平移
+  _overHouse(clientX, clientY) {
+    if (!this.rooms.length) return false;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.ray.setFromCamera(this.mouse, this.camera);
+    const hit = this._overHit || (this._overHit = new THREE.Vector3());
+    if (!this.ray.ray.intersectPlane(this._groundPlane, hit)) return false;
+    return this.rooms.some(
+      (r) =>
+        Math.abs(hit.x - r.x) <= r.w / 2 + 0.45 &&
+        Math.abs(hit.z - r.z) <= r.d / 2 + 0.45
+    );
+  }
+
   _pickRoom(clientX, clientY) {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -4261,11 +4325,316 @@ function buildFurniture(room) {
   return group;
 }
 
+/* ---------------- 中英文 ----------------
+   HA 的语言是运行时才知道的（hass.language），面板文案又是拼字符串拼出来的，
+   所以不做编译期模板：留一张「中文片段 → 英文」表，渲染完把文本节点过一遍。
+   好处是新增的中文文案漏翻时最多显示中文，不会把界面搞坏。 */
+const LANG_KEY = 'hdl_link_lang';
+const EN_PHRASES = [
+  ['中文', 'Chinese'],
+  ['户型文件 · 不含设备', 'Layout file · rooms only'],
+  ['只看已命名', 'Named only'],
+  ['这一层都是网关自动编号的通道 · 点右上', 'This floor is all gateway channels · use'],
+  ['新房间已加在最右侧 · 按住可拖到想要的位置', 'New room added on the right · drag to place it'],
+  ['户型已导入 · 设备已按房间名重新分房', 'Layout imported · devices matched by room name'],
+  ['这一层还没有设备 · 右侧', 'No devices on this floor · use'],
+  ['网关离线 · 只能看状态，控制要等网关回来', 'Gateway offline · read-only until it is back'],
+  ['已命名设备为 0 · 点右上', 'No named devices yet · use'],
+  ['再点一次确认删除', 'Click again to delete'],
+  ['再点一次移出', 'Click again to remove'],
+  ['再点一次把', 'Click again to remove'],
+  ['按户型把设备摆进 3D 空间，拖一拖就能调整位置', 'Drop devices into the 3D space by layout, drag to adjust'],
+  ['个设备，可在设备库重新摆放', ' devices moved back to the library'],
+  ['一个房间 · 按住可拖到想要的位置', ' room · drag to place it'],
+  ['只显示已命名设备 · 隐去', 'Named devices only · hiding'],
+  ['显示全部设备 · 共', 'Show all devices ·'],
+  ['这一层还没有设备', 'No devices on this floor'],
+  ['这一层还没有房间', 'No rooms on this floor'],
+  ['这个房间没有设备', 'No devices in this room'],
+  ['这一层还没有设备', 'No devices on this floor'],
+  ['松手保存家具位置', 'release to save furniture'],
+  ['松手放到这里的房间', 'Drop here to place in a room'],
+  ['没落在房间里 · 拖到某个房间的地面上', 'Missed the room · drop it on a room floor'],
+  ['删除房间 · 设备退回设备库', 'Delete room · devices return to library'],
+  ['移出房间内所有设备 · 退回设备库', 'Remove all devices in this room'],
+  ['已下发，等设备回状态', 'sent, waiting for state'],
+  ['网关离线 · 只做设计', 'Gateway offline · design only'],
+  ['网关离线，现在只改位置', 'gateway offline, position only'],
+  ['未响应 · 检查网关连接', 'no response · check gateway'],
+  ['切换楼层失败：', 'Floor switch failed: '],
+  ['读取空间失败：', 'Failed to read space: '],
+  ['保存家具失败：', 'Failed to save furniture: '],
+  ['创建房间失败：', 'Failed to create room: '],
+  ['删除失败：', 'Delete failed: '],
+  ['保存失败：', 'Save failed: '],
+  ['移出失败：', 'Remove failed: '],
+  ['落位失败：', 'Placement failed: '],
+  ['切换失败：', 'Switch failed: '],
+  ['套用失败：', 'Apply failed: '],
+  ['导入失败：', 'Import failed: '],
+  ['导出失败：', 'Export failed: '],
+  ['操作失败：', 'Action failed: '],
+  ['控制失败：', 'Control failed: '],
+  ['加房间失败：', 'Add room failed: '],
+  ['拖设备/家具/房间改位置 · 拖空白平移图纸', 'Drag devices/furniture/rooms to move · drag blank to pan'],
+  ['拖空白处转视角', 'Drag blank space to orbit'],
+  ['拖房子转视角 · 拖房子外的地板平移', 'Drag the house to orbit · drag the floor outside to pan'],
+  ['拖空白处平移', 'Drag blank space to pan'],
+  ['拖空白处平移视角', 'Drag blank space to pan'],
+  ['空间视图已加载', 'Space loaded'],
+  ['点房间里的位置放下去', 'click a spot in the room to place it'],
+  ['点一下切换：吸顶灯 / 壁灯', 'click to switch: ceiling / wall light'],
+  ['里常驻显示设备名（悬停仍会高亮）', 'always show device names (hover still highlights)'],
+  ['里只有悬停或选中设备时才显示名字', 'show names only on hover or selection'],
+  ['把「', '「'],
+  ['」里的', '」 '],
+  ['个设备退回设备库', ' devices back to the library'],
+  ['已移出', 'removed '],
+  ['已保存', 'saved'],
+  ['位置已保存', ' position saved'],
+  ['正在读取空间…', 'Reading space…'],
+  ['正在读取…', 'Loading…'],
+  ['正在下发…', 'sending…'],
+  ['正在动作', 'moving'],
+  ['正在开', 'opening'],
+  ['正在关', 'closing'],
+  ['已新增一层', 'Floor added'],
+  ['已切到霓虹外观', 'Neon appearance applied'],
+  ['已切到白昼外观', 'Daylight appearance applied'],
+  ['已删除', 'deleted '],
+  ['已切换到', 'switched to '],
+  ['已选', 'Selected '],
+  ['已套用', 'Applied '],
+  ['已导出', 'Exported '],
+  ['个房间（不含设备信息）', ' rooms (geometry only)'],
+  ['个房间', ' rooms'],
+  ['间房 ·', ' rooms ·'],
+  ['个房间 ·', ' rooms ·'],
+  ['个已命名 /', ' named /'],
+  ['个设备已摆进房间', ' devices placed'],
+  ['台设备已摆进房间', ' devices placed'],
+  ['个设备', ' devices'],
+  ['至少要留一个房间', 'Keep at least one room'],
+  ['新房间', 'New room'],
+  ['家 具', 'furniture'],
+  ['家具位置已保存', 'furniture position saved'],
+  ['房间位置已保存', 'room position saved'],
+  ['房间已更新', 'room updated'],
+  ['没有匹配的设备', 'No matching devices'],
+  ['没有取到户型', 'No layout received'],
+  ['没有可放置的设备', 'No devices to place'],
+  ['文件不是合法 JSON', 'Not a valid JSON file'],
+  ['拖到想要的位置', 'drag to place'],
+  ['按住可拖到想要的位置', 'drag to place it'],
+  ['设备已退回设备库', 'Device returned to library'],
+  ['先把这盏灯放进房间', 'Place this light in a room first'],
+  ['这类设备只能看状态，没有可下发的动作', 'Read-only device, no actions available'],
+  ['全部', 'All'],
+  ['看所有设备', 'All devices'],
+  ['只看已命名', 'Named only'],
+  ['显示所有通道', 'Show all channels'],
+  ['显示全部设备 · 共', 'Show all devices ·'],
+  ['就绪', 'Ready'],
+  ['收起', 'Collapse'],
+  ['展开', 'Expand'],
+  ['保存', 'Save'],
+  ['取消', 'Cancel'],
+  ['删除', 'Delete'],
+  ['关闭', 'Close'],
+  ['打开', 'Open'],
+  ['开灯', 'On'],
+  ['关灯', 'Off'],
+  ['上锁', 'Lock'],
+  ['开锁', 'Unlock'],
+  ['已上锁', 'Locked'],
+  ['未上锁', 'Unlocked'],
+  ['启动', 'Start'],
+  ['停止', 'Stop'],
+  ['已启动', 'Started'],
+  ['已停止', 'Stopped'],
+  ['静音', 'Mute'],
+  ['暖光', 'Warm'],
+  ['自动', 'Auto'],
+  ['自定义', 'Custom'],
+  ['设定', 'Set'],
+  ['状态', 'State'],
+  ['类型', 'Type'],
+  ['名称', 'Name'],
+  ['亮度', 'Brightness'],
+  ['色温', 'Color temp'],
+  ['风速', 'Fan speed'],
+  ['模式', 'Mode'],
+  ['档位', 'Level'],
+  ['开度', 'Position'],
+  ['室温', 'Room temp'],
+  ['温度', 'Temperature'],
+  ['送风', 'Fan'],
+  ['制冷', 'Cool'],
+  ['制热', 'Heat'],
+  ['除湿', 'Dry'],
+  ['低', 'Low'],
+  ['中', 'Mid'],
+  ['高', 'High'],
+  ['强', 'High'],
+  ['灯光', 'Lighting'],
+  ['场景', 'Scene'],
+  ['场景按键', 'Scene key'],
+  ['窗帘', 'Curtain'],
+  ['传感器', 'Sensor'],
+  ['影音', 'Media'],
+  ['空调 / 地暖', 'HVAC / floor heat'],
+  ['新风 / 风扇', 'Fresh air / fan'],
+  ['地暖', 'Floor heat'],
+  ['服务灯', 'Service light'],
+  ['通用开关号', 'Generic relay'],
+  ['通道', 'Channel'],
+  ['回路', 'Circuit'],
+  ['按键', 'Key'],
+  ['按钮', 'Button'],
+  ['卡住了', 'Stuck'],
+  ['已开', 'on'],
+  ['已关', 'off'],
+  ['已关闭', 'Closed'],
+  ['已打开', 'Opened'],
+  ['已切换', 'switched'],
+  ['开关与通道', 'Relays & channels'],
+  ['开关号', 'Relay no.'],
+  ['房间', 'Rooms'],
+  ['设备库', 'Device library'],
+  ['设备', 'Devices'],
+  ['户型', 'Layout'],
+  ['层数', 'Floors'],
+  ['外观', 'Appearance'],
+  ['语言', 'Language'],
+  ['平面布局', 'Plan layout'],
+  ['平面', 'Plan'],
+  ['已命名', 'Named'],
+  ['名字', 'Names'],
+  ['空间视图', 'Space'],
+  ['空间', 'Space'],
+  ['主卧', 'Master bedroom'],
+  ['次卧', 'Second bedroom'],
+  ['卧室', 'Bedroom'],
+  ['客厅', 'Living room'],
+  ['餐厅', 'Dining'],
+  ['书房', 'Study'],
+  ['厨房', 'Kitchen'],
+  ['卫生间', 'Bathroom'],
+  ['阳台', 'Balcony'],
+  ['过道', 'Hallway'],
+  ['其他', 'Other'],
+  ['全部房间', 'All rooms'],
+  ['新房间', 'New room'],
+  ['＋ 新房间', '+ New room'],
+  ['＋ 加一层', '+ Add floor'],
+  ['加一层', 'Add floor'],
+  ['搜索设备名', 'Search devices'],
+  ['搜索房间', 'Search rooms'],
+  ['霓虹 · NeonPlan', 'Neon · NeonPlan'],
+  ['白昼 · 跟随钟点', 'Daylight · follows the hour'],
+  ['近黑底 + 青色描边，灯一开就发光', 'Near-black with cyan edges, glows with the lights'],
+  ['玻璃随天亮天黑换明暗，偏写实', 'Glass dims with daylight, more lifelike'],
+  ['户型文件 · 不含设备', 'Layout file · rooms only'],
+  ['只含房间几何与家具，不含设备', 'Room geometry and furniture only'],
+  ['导入 JSON', 'Import JSON'],
+  ['导出 JSON', 'Export JSON'],
+  ['替换当前户型，设备按房间名接回', 'Replaces the layout, devices re-matched by room name'],
+  ['挂到墙上', 'Wall mount'],
+  ['改回吸顶', 'Back to ceiling'],
+  ['吸顶', 'Ceiling'],
+  ['壁灯', 'Wall light'],
+  ['拖动可改位置', 'drag to move'],
+  ['松手保存', 'release to save'],
+  ['已套用户型', 'Applied layout'],
+  ['一房一厅', '1 bed · 1 living'],
+  ['两房一厅', '2 bed · 1 living'],
+  ['三房两厅', '3 bed · 2 living'],
+  ['全部设备', 'All devices'],
+  ['待摆放', 'Unplaced'],
+  ['已摆放', 'Placed'],
+  ['客厅空间', 'Living space'],
+];
+const EN_ATTRS = { placeholder: true, title: true, 'aria-label': true };
+// 长的短语必须先匹配：「搜索设备名」要抢在「设备」前面，不然会被拆成两段翻
+const EN_SORTED = EN_PHRASES.slice().sort((a, b) => b[0].length - a[0].length);
+function pickLang(hass) {
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (saved === 'zh' || saved === 'en') return saved;
+  } catch (_e) {
+    /* 隐私模式下 localStorage 会抛，退回浏览器语言 */
+  }
+  const code = String(hass?.locale?.language || hass?.language || navigator.language || 'zh').toLowerCase();
+  return code.startsWith('zh') ? 'zh' : 'en';
+}
+function translateText(s, names) {
+  if (!s || !/[\u4e00-\u9fa5]/.test(s)) return s;
+  let out = s;
+  // 设备名先占位：像「色温-床头灯」这种名字里带「色温」的，整名翻掉就成了乱码
+  const bag = [];
+  if (names && names.length) {
+    for (let i = 0; i < names.length; i += 1) {
+      const n = names[i];
+      if (n && n.length > 1 && out.indexOf(n) >= 0) {
+        out = out.split(n).join(`\u0000${bag.length}\u0000`);
+        bag.push(n);
+      }
+    }
+  }
+  for (let i = 0; i < EN_SORTED.length; i += 1) {
+    const [zh, en] = EN_SORTED[i];
+    if (out.indexOf(zh) >= 0) out = out.split(zh).join(en);
+  }
+  // 纯数字 + 量词的部分短语表管不到，用规则收一下（层号、还有几个、台数）
+  out = out
+    .replace(/(^|[^A-Za-z])(\d+)\s*层/g, (m, p, n) => `${p}F${n}`)
+    .replace(/还有\s*(\d+)\s*个/g, '$1 more')
+    .replace(/(\d+)\s*间/g, '$1 rooms')
+    .replace(/(\d+)\s*台/g, '$1');
+  if (bag.length) {
+    for (let i = 0; i < bag.length; i += 1) {
+      out = out.split(`\u0000${i}\u0000`).join(bag[i]);
+    }
+  }
+  return out;
+}
+// 原文存在节点上：切回中文时直接还原，不用重排一遍 DOM
+function localizeTree(root, lang, names) {
+  if (!root) return;
+  const en = lang === 'en';
+  const walk = (node) => {
+    if (node.nodeType === 3) {
+      const raw = node.__zh != null ? node.__zh : node.nodeValue;
+      if (node.__zh == null) node.__zh = raw;
+      const next = en ? translateText(raw, names) : raw;
+      if (node.nodeValue !== next) node.nodeValue = next;
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    if (node.tagName === 'SCRIPT' || node.tagName === 'STYLE') return;
+    // 设备名、房间自定义名是用户数据：翻译成英文反而看不懂，标了 data-raw 就整块跳过
+    if (node.dataset && node.dataset.raw) return;
+    if (node.nodeType === 1 && node.attributes) {
+      for (const attr of node.attributes) {
+        if (!EN_ATTRS[attr.name]) continue;
+        const key = `__zh_${attr.name}`;
+        if (node[key] == null) node[key] = attr.value;
+        const next = en ? translateText(node[key], names) : node[key];
+        if (attr.value !== next) attr.value = next;
+      }
+    }
+    node.childNodes.forEach(walk);
+  };
+  walk(root);
+}
+
 /* ---------------- 视图（卡片与面板共用） ---------------- */
 class RoomView {
   constructor(root, config) {
+    this.root = root;
     this.config = config || {};
     this.hass = null;
+    this.lang = pickLang(null);
     this.assign = true;
     this._showAll = false;
     this._filter = '';
@@ -4325,11 +4694,14 @@ class RoomView {
           <div class="sep"></div>
           <div class="h">外观</div>
           <div class="row skins"></div>
+          <div class="sep"></div>
+          <div class="h">语言 / Language</div>
+          <div class="row langs"></div>
         </div>
         <div class="side">
           <div class="dcard">
             <div class="dh">
-              <b class="dnm"></b>
+              <b class="dnm" data-raw="1"></b>
               <i class="dclose">×</i>
             </div>
             <div class="dsub"></div>
@@ -4384,6 +4756,7 @@ class RoomView {
       layrow: root.querySelector('.layrow'),
       layfile: root.querySelector('.layfile'),
       skins: root.querySelector('.skins'),
+      langs: root.querySelector('.langs'),
       dlist: root.querySelector('.dlist'),
       search: root.querySelector('.dsearch input'),
       status: root.querySelector('.status'),
@@ -4397,6 +4770,9 @@ class RoomView {
       empty: root.querySelector('.empty'),
       dropmask: root.querySelector('.dropmask'),
     };
+
+    this._applyLang();
+    this._watchLang();
 
     this.scene = new RoomScene(this.el.scene, this.el.labels, {
       onPick: (dev) => {
@@ -4474,6 +4850,7 @@ class RoomView {
     this._renderLevels();
     this._renderLayoutTools();
     this._renderSkins();
+    this._renderLangs();
   }
 
   _renderSkins() {
@@ -4490,6 +4867,64 @@ class RoomView {
       opt.addEventListener('click', () => this._setSkin(id));
       this.el.skins.appendChild(opt);
     });
+  }
+
+  /* ---- 语言：跟随 HA 语言，也可以手动锁成中文/英文 ---- */
+  _nameList() {
+    const out = [];
+    (this._devices || []).forEach((d) => d && d.name && out.push(String(d.name)));
+    (this._unplaced || []).forEach((d) => d && d.name && out.push(String(d.name)));
+    // 长的先占位，「色温-床头灯」要抢在「色温」前面
+    return Array.from(new Set(out)).sort((a, b) => b.length - a.length);
+  }
+
+  _applyLang() {
+    this._rawNames = this._nameList();
+    localizeTree(this.root, this.lang, this._rawNames);
+    this._renderLangs();
+  }
+
+  _watchLang() {
+    if (this._langObs || !this.root) return;
+    // 面板是随时重建的（详情卡、设备库、状态条），这里只挂一个观察器统一补翻译
+    this._langObs = new MutationObserver((recs) => {
+      if (this.lang !== 'en') return;
+      const names = this._rawNames && this._rawNames.length ? this._rawNames : this._nameList();
+      recs.forEach((r) => {
+        if (r.type === 'characterData') localizeTree(r.target, 'en', names);
+        else r.addedNodes.forEach((n) => localizeTree(n, 'en', names));
+      });
+    });
+    this._langObs.observe(this.root, { childList: true, subtree: true, characterData: true });
+  }
+
+  _renderLangs() {
+    if (!this.el.langs) return;
+    this.el.langs.innerHTML = '';
+    [
+      ['zh', '中文', '界面用中文'],
+      ['en', 'English', 'Interface in English'],
+    ].forEach(([id, label, hint]) => {
+      const opt = document.createElement('div');
+      opt.className = `opt${this.lang === id ? ' sel' : ''}`;
+      opt.dataset.lang = id;
+      opt.textContent = label;
+      opt.title = hint;
+      opt.addEventListener('click', () => this._setLang(id));
+      this.el.langs.appendChild(opt);
+    });
+  }
+
+  _setLang(next) {
+    const lang = next === 'en' ? 'en' : 'zh';
+    if (lang === this.lang) return;
+    this.lang = lang;
+    try {
+      localStorage.setItem(LANG_KEY, lang);
+    } catch (_e) {
+      /* 存不下就只影响这次会话 */
+    }
+    this._applyLang();
   }
 
   // 换皮肤要把外壳整块重画：墙/地/描边颜色是烘进顶点色的，光改材质染不回来。
@@ -4692,7 +5127,7 @@ class RoomView {
 
   _syncHint() {
     if (!this.el.hint) return;
-    this.el.hint.textContent = this._plan ? '拖设备/家具/房间改位置 · 拖空白平移图纸' : '拖空白处转视角';
+    this.el.hint.textContent = this._plan ? '拖设备/家具/房间改位置 · 拖空白平移图纸' : '拖房子转视角 · 拖房子外的地板平移';
   }
 
   _selectRoom(room) {
@@ -4947,6 +5382,20 @@ class RoomView {
     const first = !this.hass;
     this.hass = hass;
     if (first) {
+      // 首次拿到 hass 才知道 HA 的界面语言，没手动锁过就跟着它走
+      let saved = null;
+      try {
+        saved = localStorage.getItem(LANG_KEY);
+      } catch (_e) {
+        saved = null;
+      }
+      if (!saved) {
+        const auto = pickLang(hass);
+        if (auto !== this.lang) {
+          this.lang = auto;
+          this._applyLang();
+        }
+      }
       this._load();
       return;
     }
@@ -4979,6 +5428,8 @@ class RoomView {
     this._floor = res.floor || { rooms: [] };
     this._devices = res.devices || [];
     this._unplaced = res.unplaced || [];
+    // 设备名要用来占位，加载完刷新一次
+    this._rawNames = this._nameList();
     this.scene.setFloor(this._floor);
     this._render();
   }
@@ -5120,6 +5571,7 @@ class RoomView {
     shown.slice(0, 3).forEach((d) => {
       const chip = document.createElement('div');
       chip.className = 'chip' + (d.domain === 'climate' ? ' cool' : '');
+      chip.dataset.raw = '1';
       chip.textContent = d.name;
       chip.addEventListener('click', () => this._controlByEntity(d.entity_id));
       wrap.appendChild(chip);
@@ -5178,7 +5630,7 @@ class RoomView {
       const item = document.createElement('div');
       item.className = 'ditem' + (d.placed ? ' placed' : '');
       item.draggable = true;
-      item.innerHTML = `<span class="dot"></span><span class="nm"></span>`;
+      item.innerHTML = `<span class="dot"></span><span class="nm" data-raw="1"></span>`;
       item.querySelector('.nm').textContent = d.name;
       if (d.placed) {
         // 灯可以一键在"吸顶 / 挂墙"之间切换：壁灯要有个明确的入口，光靠拖很难发现
