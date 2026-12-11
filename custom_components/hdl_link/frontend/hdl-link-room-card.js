@@ -192,14 +192,14 @@ const CSS = `
   }
   .net.on { display: block; }
 
-  /* 左侧面板：房间 / 设备 两个页签共用一块地方 */
+  /* 右侧面板：房间 / 设备 / 选中设备详情都收在这一块里，不再左右各飘一个浮层 */
   .side {
-    position: absolute; left: 14px; top: 114px; bottom: 54px; width: 252px;
+    position: absolute; right: 14px; top: 114px; bottom: 54px; width: 262px;
     padding: 9px 10px 10px;
     background: var(--ui-glass);
     border: 1px solid var(--ui-brd); border-radius: 12px;
     box-shadow: 0 12px 34px var(--ui-shadow-strong);
-    transform: translateX(-118%); transition: transform .26s cubic-bezier(.4,0,.2,1);
+    transform: translateX(118%); transition: transform .26s cubic-bezier(.4,0,.2,1);
     display: flex; flex-direction: column; z-index: 7;
   }
   .side.on { transform: translateX(0); }
@@ -326,12 +326,12 @@ const CSS = `
     font-size: 12px; color: var(--ui-ink-dim); pointer-events: none;
   }
 
-  /* 点中设备后的详情卡：贴在右侧，不遮房间中心 */
+  /* 选中设备后的详情：贴着面板顶部，跟着面板一起滑出，不再是单独的浮卡 */
   .dcard {
-    position: absolute; right: 16px; top: 96px; width: 246px; padding: 10px 11px 11px;
-    background: var(--ui-glass); border: 1px solid var(--ui-brd2); border-radius: 12px;
-    box-shadow: 0 12px 34px var(--ui-shadow-strong);
-    display: none; z-index: 8; backdrop-filter: blur(10px);
+    position: static; width: auto; padding: 9px 9px 10px; margin-bottom: 8px;
+    background: var(--ui-row); border: 1px solid var(--ui-brd2); border-radius: 10px;
+    box-shadow: none; backdrop-filter: none;
+    display: none; z-index: auto; flex: 0 0 auto;
   }
   .dcard.on { display: block; }
   .dcard .dh { display: flex; align-items: center; gap: 7px; }
@@ -1293,10 +1293,10 @@ class RoomScene {
 
     const padTop = Math.min(104, H * 0.24);
     const padBottom = Math.min(62, H * 0.15);
-    // 平面图左侧要给面板让位，否则房间被压在面板底下
-    const padLeft = this.viewMode === 'plan' ? Math.min(this.insetLeft || 0, W * 0.42) : 0;
-    const regionLeft = -1 + (2 * padLeft) / W;
-    const regionRight = 0.90;
+    // 面板在右侧：平面图的取景区域从右边收进来，房间才不会被压在面板底下
+    const padSide = this.viewMode === 'plan' ? Math.min(this.insetLeft || 0, W * 0.42) : 0;
+    const regionLeft = -1;
+    const regionRight = 0.90 - (2 * padSide) / W;
     const regionTop = 1 - (2 * padTop) / H;
     const regionBottom = -1 + (2 * padBottom) / H;
     const regionW = regionRight - regionLeft;
@@ -1409,7 +1409,68 @@ class RoomScene {
   _buildShell() {
     this._clearShell();
     this.rooms.forEach((room) => this._buildRoom(room));
+    this._buildPlanFill();
     this._dirtyShadow();
+  }
+
+  // 房间之间留了 0.2~0.6 m 的间距（3D 里正好被墙体填满），俯视成平面图时会露出白缝。
+  // 这里只在平面视图补一层"墙厚"色带，把缝按真实墙宽填平，不外扩、不给整层加边框
+  _buildPlanFill() {
+    if (this._planFill) {
+      this.shell.remove(this._planFill);
+      this._planFill.traverse((o) => {
+        if (o.isMesh) {
+          o.geometry.dispose();
+          o.material.dispose();
+        }
+      });
+    }
+    const group = new THREE.Group();
+    group.visible = this.viewMode === 'plan';
+    this.shell.add(group);
+    this._planFill = group;
+
+    const mat = std(WALL_OUT_HEX, { roughness: 0.96 });
+    const boxes = this.rooms.map((r) => ({
+      x0: r.x - r.w / 2,
+      x1: r.x + r.w / 2,
+      z0: r.z - r.d / 2,
+      z1: r.z + r.d / 2,
+    }));
+    const bridge = (x0, x1, z0, z1) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), mat);
+      m.rotation.x = -Math.PI / 2;
+      m.position.set((x0 + x1) / 2, 0.0018, (z0 + z1) / 2);
+      m.receiveShadow = true;
+      group.add(m);
+    };
+
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i];
+        const b = boxes[j];
+        const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+        const oz = Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0);
+        // 竖向相邻：x 方向有重叠，z 方向留了一道缝
+        if (ox > 0.3) {
+          const gz = Math.max(a.z0, b.z0) - Math.min(a.z1, b.z1);
+          if (gz > 0.005 && gz < 0.9) {
+            const sx0 = Math.max(a.x0, b.x0) - 0.02;
+            const sx1 = Math.min(a.x1, b.x1) + 0.02;
+            bridge(sx0, sx1, Math.min(a.z1, b.z1) - 0.02, Math.max(a.z0, b.z0) + 0.02);
+          }
+        }
+        // 横向相邻：z 方向有重叠，x 方向留了一道缝
+        if (oz > 0.3) {
+          const gx = Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1);
+          if (gx > 0.005 && gx < 0.9) {
+            const sz0 = Math.max(a.z0, b.z0) - 0.02;
+            const sz1 = Math.min(a.z1, b.z1) + 0.02;
+            bridge(Math.min(a.x1, b.x1) - 0.02, Math.max(a.x0, b.x0) + 0.02, sz0, sz1);
+          }
+        }
+      }
+    }
   }
 
   _buildRoom(room) {
@@ -2674,7 +2735,12 @@ class RoomScene {
         // 命中盒不跟着视觉缩小，平面里还放大一点：设备标记只有 0.55 倍，点中率优先
         dev.hit.scale.setScalar(plan ? 1.4 : 1);
       }
-      if (dev.pool) dev.pool.position.y = plan ? 0 : dev.poolY;
+      if (dev.pool) {
+        dev.pool.position.y = plan ? 0 : dev.poolY;
+        // 图纸上不要"地上的光斑"：那是 3D 的照明假象，会糊到墙外面去
+        dev.pool.visible = !plan;
+      }
+      if (dev.halo) dev.halo.visible = !plan;
       // 气流和地面光斑挂在场景根上（要覆盖整间房），平面图里要自己收掉
       if (dev.air && dev.airWorld) dev.air.visible = !plan && dev.level > 0.02;
       if (dev.airPad && dev.airPadWorld) dev.airPad.visible = !plan;
@@ -2683,13 +2749,24 @@ class RoomScene {
       if (dev.label.textContent !== txt) dev.label.textContent = txt;
     });
     this.roomShells.forEach((shell) => {
-      (shell.paras || []).forEach((m) => (m.visible = !plan));
-      // 俯视下实墙会压住房间内部，平面图只留地面那一圈
-      (shell.walls || []).forEach((m) => (m.visible = !plan));
+      // 墙不再整块藏起来：平面图把墙体压成 3 cm 高的"墙线"，
+      // 图纸上房间之间就有了该有的分界，不再是几块漂着的木地板
+      const flatY = plan ? 0.012 : 1;
+      (shell.walls || []).forEach((m) => {
+        m.visible = true;
+        m.scale.y = flatY;
+        m.castShadow = !plan;
+      });
+      (shell.paras || []).forEach((m) => {
+        m.visible = true;
+        m.scale.y = flatY;
+        m.castShadow = !plan;
+      });
       (shell.skirts || []).forEach((m) => (m.visible = !plan));
       // 天花板轮廓会把图纸搅乱，平面视图只留地面那一圈
       (shell.tops || []).forEach((l) => (l.visible = !plan));
     });
+    if (this._planFill) this._planFill.visible = plan;
     // 平面图是"图纸"：关掉投影，否则家具拖影会把地面弄得脏兮兮
     this._applySky();
     // 改完位置立刻刷新矩阵，否则紧随其后的点击会用旧坐标做射线检测
@@ -3793,6 +3870,15 @@ class RoomView {
           <input class="layfile" type="file" accept=".json,application/json" hidden>
         </div>
         <div class="side">
+          <div class="dcard">
+            <div class="dh">
+              <b class="dnm"></b>
+              <i class="dclose">×</i>
+            </div>
+            <div class="dsub"></div>
+            <div class="drows"></div>
+            <div class="dacts"></div>
+          </div>
           <div class="stabs">
             <i class="st on" data-tab="rooms">房间</i>
             <i class="st" data-tab="dev">设备</i>
@@ -3809,15 +3895,6 @@ class RoomView {
           </div>
         </div>
         <div class="status"><i></i><span>正在读取空间…</span></div>
-        <div class="dcard">
-          <div class="dh">
-            <b class="dnm"></b>
-            <i class="dclose">×</i>
-          </div>
-          <div class="dsub"></div>
-          <div class="drows"></div>
-          <div class="dacts"></div>
-        </div>
         <div class="hint">拖动空白处旋转 · 点设备看详情 · 拖动设备改位置</div>
         <div class="empty" style="display:none">这一层还没有设备</div>
         <div class="dropmask">松手放到这里的房间</div>
@@ -4089,6 +4166,10 @@ class RoomView {
     if (!tab) {
       this.el.side.classList.remove('on');
       this.el.drawerBtn.classList.remove('active');
+      // 详情卡就住在面板里，面板一收它也要跟着收
+      this.el.dcard.classList.remove('on');
+      this._devOpen = null;
+      this.scene?.select(null);
       return;
     }
     this.el.side.classList.add('on');
@@ -4757,6 +4838,13 @@ class RoomView {
     this._devOpen = dev;
     this.scene.select(dev);
     this.el.dcard.classList.add('on');
+    // 详情卡长在右侧面板里：选设备时把面板叫出来，别让它孤零零挂在画面上
+    const openTab = this.el.side.classList.contains('on')
+      ? this.el.pDev.classList.contains('on')
+        ? 'dev'
+        : 'rooms'
+      : 'dev';
+    this._openSide(openTab);
     this._renderDevCard();
   }
 
