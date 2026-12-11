@@ -147,7 +147,7 @@ const CSS = `
     transition: .18s; box-shadow: 0 1px 3px var(--ui-shadow);
   }
   .ftab:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 45%, transparent); }
-  .ftab.active { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
+  .ftab.active { color: #fff; background: linear-gradient(180deg, var(--ui-accent), color-mix(in srgb, var(--ui-accent) 72%, #000)); border-color: transparent; font-weight: 600; }
   .ftab.add { border-style: dashed; }
 
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; pointer-events: auto; }
@@ -163,7 +163,7 @@ const CSS = `
     color: var(--ui-ink); background: var(--ui-glass-soft); border: 1px solid var(--ui-brd2);
     transition: .18s; user-select: none; box-shadow: 0 1px 4px var(--ui-shadow); }
   .btn:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 45%, transparent); }
-  .btn.active { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
+  .btn.active { color: #fff; background: linear-gradient(180deg, var(--ui-accent), color-mix(in srgb, var(--ui-accent) 72%, #000)); border-color: transparent; font-weight: 600; }
   .btn.warm.active { background: linear-gradient(180deg,#e8a86a,#cf8144); }
   /* 筛选按钮是"状态显示"，用淡底区分，别和 3D/平面的分段开关抢眼 */
   .btn.nameBtn.active {
@@ -183,7 +183,7 @@ const CSS = `
     color: var(--ui-ink2); cursor: pointer; transition: .16s; user-select: none;
   }
   .seg i:hover { color: var(--ui-accent); }
-  .seg i.on { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); font-weight: 600; }
+  .seg i.on { color: #fff; background: linear-gradient(180deg, var(--ui-accent), color-mix(in srgb, var(--ui-accent) 72%, #000)); font-weight: 600; }
 
   .net {
     display: none; margin-top: 7px; font-size: 10.5px; color: var(--ui-accent);
@@ -208,7 +208,7 @@ const CSS = `
     font-style: normal; font-size: 11px; padding: 4px 9px; border-radius: 7px; cursor: pointer;
     color: var(--ui-ink2); border: 1px solid transparent;
   }
-  .stabs i.on { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); font-weight: 600; }
+  .stabs i.on { color: #fff; background: linear-gradient(180deg, var(--ui-accent), color-mix(in srgb, var(--ui-accent) 72%, #000)); font-weight: 600; }
   .stabs .cnt { margin-left: auto; font-size: 10.5px; color: var(--ui-accent); }
   .stabs .sclose { font-size: 14px; color: var(--ui-ink-dim); cursor: pointer; padding: 0 3px; line-height: 1; margin-left: 8px; }
   .stabs .sclose:hover { color: var(--ui-accent); }
@@ -263,7 +263,7 @@ const CSS = `
     position: absolute; right: 16px; top: 52px; width: 208px; padding: 10px;
     background: var(--ui-glass-strong); border: 1px solid var(--ui-brd2);
     border-radius: 12px; box-shadow: 0 12px 34px var(--ui-shadow-strong);
-    display: none; z-index: 6; backdrop-filter: blur(10px);
+    display: none; z-index: 9; backdrop-filter: blur(10px);
   }
   .menu.on { display: block; }
   .menu .h { font-size: 10.5px; color: var(--ui-ink-dim); letter-spacing: .08em; margin: 2px 0 7px; }
@@ -271,7 +271,7 @@ const CSS = `
   .menu .opt { font-size: 11px; padding: 5px 9px; border-radius: 7px; cursor: pointer;
     color: var(--ui-ink); background: var(--ui-row); border: 1px solid var(--ui-brd2); }
   .menu .opt:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 50%, transparent); }
-  .menu .opt.sel { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; }
+  .menu .opt.sel { color: #fff; background: linear-gradient(180deg, var(--ui-accent), color-mix(in srgb, var(--ui-accent) 72%, #000)); border-color: transparent; }
   .menu .sep { height: 1px; background: var(--ui-brd); margin: 9px 0; }
 
   /* 设备列表（放在左侧面板的设备页签里） */
@@ -311,15 +311,18 @@ const CSS = `
     backdrop-filter: blur(8px);
   }
   .status i { width: 6px; height: 6px; border-radius: 50%; background: var(--ui-warm); display: block; flex: none; }
+  /* 固定提示并进同一根状态条：右下角不再单独挂一行，窄窗口也不会叠字 */
+  .status .dhint {
+    font-style: normal; font-size: 10.5px; color: var(--ui-ink-dim);
+    padding-left: 9px; margin-left: 2px; border-left: 1px solid var(--ui-brd3);
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .status .stext { overflow: hidden; text-overflow: ellipsis; }
+  .status .dhint:empty { display: none; }
   .status.warm { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 40%, transparent); }
   .status.warm i { background: #dd9440; }
   .status.cool { color: var(--ui-cool); border-color: color-mix(in srgb, #4a96b2 40%, transparent); }
   .status.cool i { background: #4a96b2; }
-
-  .hint {
-    position: absolute; right: 16px; bottom: 16px; font-size: 10.5px; color: var(--ui-ink-dim);
-    text-align: right; line-height: 1.7; opacity: 0; transition: .3s; }
-  .hint.on { opacity: 1; }
 
   .empty {
     position: absolute; inset: 0; display: grid; place-items: center;
@@ -353,7 +356,7 @@ const CSS = `
     transition: .15s; user-select: none;
   }
   .dcard .dbtn:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 55%, transparent); }
-  .dcard .dbtn.on { color: #fff; background: linear-gradient(180deg,#e0a75f,#c9873a); border-color: transparent; font-weight: 600; }
+  .dcard .dbtn.on { color: #fff; background: linear-gradient(180deg, var(--ui-accent), color-mix(in srgb, var(--ui-accent) 72%, #000)); border-color: transparent; font-weight: 600; }
   .dcard .dbtn.wide { flex: 1; text-align: center; }
   .dcard .dbtn.pct { flex: 1; min-width: 0; padding: 5px 0; text-align: center; }
   .dcard .dnote { font-size: 11px; color: var(--ui-ink-dim); margin-top: 9px; line-height: 1.5; }
@@ -365,6 +368,24 @@ const CSS = `
     letter-spacing: .05em; pointer-events: none; z-index: 4;
   }
   .dropmask.on { display: flex; }
+
+  /* 霓虹皮肤：只有青色允许发光，别的都往暗处退 */
+  .wrap.neon .btn.active,
+  .wrap.neon .seg i.on,
+  .wrap.neon .stabs i.on,
+  .wrap.neon .menu .opt.sel,
+  .wrap.neon .dcard .dbtn.on {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-accent) 30%, transparent),
+                0 8px 22px -10px color-mix(in srgb, var(--ui-accent) 70%, transparent);
+    text-shadow: 0 0 12px color-mix(in srgb, #000 40%, transparent);
+  }
+  .wrap.neon .btn:hover,
+  .wrap.neon .chip:hover { border-color: var(--ui-brd3); color: var(--ui-ink-strong); }
+  .wrap.neon .status i { background: var(--ui-accent); box-shadow: 0 0 8px var(--ui-accent); }
+  .wrap.neon .lbl.room { color: color-mix(in srgb, var(--ui-accent) 62%, #dfefff); }
+  .wrap.neon .lbl.hov { box-shadow: 0 6px 18px -6px rgba(0,0,0,.9), 0 0 0 1px var(--ui-brd2); }
+  .wrap.neon .hud .title { color: var(--ui-ink-strong); }
+  .wrap.neon .hud .title span { color: var(--ui-accent); }
 `;
 
 /* ---------------- 程序化贴图 ---------------- */
@@ -671,6 +692,52 @@ const UI_TOKENS = [
   ['--ui-cool-soft', 'rgba(234,246,250,.95)', 'rgba(120,190,215,.16)'],
 ];
 
+// NeonPlan 那套深色霓虹：底色近黑、面板是薄薄的冷玻璃，唯一的高饱和留给青色描边
+const UI_NEON = [
+  ['--ui-bg1', '#0b1118'],
+  ['--ui-bg2', '#070c12'],
+  ['--ui-bg3', '#04070b'],
+  ['--ui-fg', '#cfe4ee'],
+  ['--ui-ink-strong', '#eaf8ff'],
+  ['--ui-ink', '#b7d2de'],
+  ['--ui-ink2', '#8fa9b7'],
+  ['--ui-ink-body', '#d2e6ef'],
+  ['--ui-ink-dim', '#6f8794'],
+  ['--ui-ink-mute', '#7d95a1'],
+  ['--ui-glass', 'rgba(10,17,24,.86)'],
+  ['--ui-glass-soft', 'rgba(13,21,29,.78)'],
+  ['--ui-glass-strong', 'rgba(8,14,20,.96)'],
+  ['--ui-field', 'rgba(255,255,255,.06)'],
+  ['--ui-row', 'rgba(255,255,255,.045)'],
+  ['--ui-row-hover', 'rgba(92,231,255,.10)'],
+  ['--ui-brd', 'rgba(120,220,255,.16)'],
+  ['--ui-brd2', 'rgba(120,220,255,.22)'],
+  ['--ui-brd3', 'rgba(120,220,255,.28)'],
+  ['--ui-shadow', 'rgba(0,0,0,.5)'],
+  ['--ui-shadow-strong', 'rgba(0,0,0,.7)'],
+  ['--ui-scroll', 'rgba(140,220,255,.22)'],
+  ['--ui-accent', '#5ce7ff'],
+  ['--ui-accent-soft', 'rgba(92,231,255,.14)'],
+  ['--ui-sel', 'rgba(92,231,255,.18)'],
+  ['--ui-warm', '#63c9e8'],
+  ['--ui-danger', '#ff7a6b'],
+  ['--ui-cool', '#8fd0ff'],
+  ['--ui-cool-soft', 'rgba(120,190,255,.16)'],
+];
+
+// 霓虹皮肤下的场景配色：墙是深蓝灰，地板压暗到能反光，描边交给青色
+const NEON_SCENE = {
+  bg: 0x05080d,
+  wallIn: 0x1b2634,
+  wallOut: 0x121a24,
+  wallSide: 0x0e1520,
+  wallTop: 0x27384a,
+  floor: 0x59646f,
+  tile: 0x414a55,
+  edge: 0x4fe3ff,
+  planFill: 0x0a1017,
+};
+
 // 当前钟点落在哪两个关键帧之间
 function skyAt(hour) {
   const h = Math.max(0, Math.min(24, hour));
@@ -851,6 +918,12 @@ class RoomScene {
     this.layoutMode = false;
     // 3D 里是否常驻显示设备名：默认关，只在悬停/选中时出气泡
     this.showNames = false;
+    // 外观：neon / day，和卡片共用同一个 localStorage 键，刷新后保持一致
+    try {
+      this.skin = localStorage.getItem('hdl_link_skin') === 'day' ? 'day' : 'neon';
+    } catch (_e) {
+      this.skin = 'neon';
+    }
     this.selRoom = null;
     this.selected = null;
     this.roomOf = new Map();
@@ -1117,7 +1190,34 @@ class RoomScene {
     const hour = now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
     const sky = skyAt(hour);
     const plan = this.viewMode === 'plan';
+    const neon = this.skin === 'neon';
     this.sky = sky;
+
+    if (neon) {
+      // 霓虹皮肤不吃钟点：固定一套冷光，灯亮起来才有对比，也才像 NeonPlan
+      if (this.scene.background && this.scene.background.isColor) {
+        this.scene.background.set(NEON_SCENE.bg);
+      } else {
+        this.scene.background = new THREE.Color(NEON_SCENE.bg);
+      }
+      this.renderer.toneMappingExposure = plan ? 1.0 : 1.05;
+      if (this.keyLight) {
+        this.keyLight.color.set(0xbcd6ff);
+        this.keyLight.intensity = plan ? 1.9 : 1.35;
+        this.keyLight.castShadow = !plan;
+      }
+      if (this.hemiLight) this.hemiLight.intensity = plan ? 0.85 : 0.6;
+      if (this.ambLight) this.ambLight.intensity = plan ? 0.45 : 0.34;
+      if (this.fillLight) {
+        this.fillLight.intensity = plan ? 0.4 : 0.5;
+        this.fillLight.color.set(0x5aa0ff);
+      }
+      if (this.hooks.onSky) this.hooks.onSky(sky);
+      const planChangedN = this._planShadow !== plan;
+      this._planShadow = plan;
+      if (planChangedN) this._dirtyShadow();
+      return;
+    }
 
     if (this.scene.background && this.scene.background.isColor) {
       this.scene.background.copy(sky.bg);
@@ -1430,7 +1530,7 @@ class RoomScene {
     this.shell.add(group);
     this._planFill = group;
 
-    const mat = std(WALL_OUT_HEX, { roughness: 0.96 });
+    const mat = std(this.skin === 'neon' ? NEON_SCENE.planFill : WALL_OUT_HEX, { roughness: 0.96 });
     const boxes = this.rooms.map((r) => ({
       x0: r.x - r.w / 2,
       x1: r.x + r.w / 2,
@@ -1478,6 +1578,8 @@ class RoomScene {
     g.position.set(room.x, 0, room.z);
     this.shell.add(g);
 
+    const neon = this.skin === 'neon';
+
     const { w, d, h } = room;
     const X0 = -w / 2, X1 = w / 2, Z0 = -d / 2, Z1 = d / 2;
 
@@ -1485,7 +1587,7 @@ class RoomScene {
     const slabH = 0.14;
     const slab = new THREE.Mesh(
       new THREE.BoxGeometry(w, slabH, d),
-      std(0xd8d3ca, { roughness: 0.95 })
+      std(neon ? 0x0c131c : 0xd8d3ca, { roughness: 0.95 })
     );
     slab.position.y = -slabH / 2;
     slab.receiveShadow = true;
@@ -1506,7 +1608,11 @@ class RoomScene {
     uv.needsUpdate = true;
     const floor = new THREE.Mesh(
       floorGeo,
-      std(0xffffff, { map: useTile ? TILE_TEX : FLOOR_TEX, roughness: 0.6 })
+      std(neon ? (useTile ? NEON_SCENE.tile : NEON_SCENE.floor) : 0xffffff, {
+        map: useTile ? TILE_TEX : FLOOR_TEX,
+        roughness: neon ? 0.42 : 0.6,
+        metalness: neon ? 0.12 : 0,
+      })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = 0.003;
@@ -1521,10 +1627,10 @@ class RoomScene {
     // 一面墙原来是 6 个材质组（内/外/侧/顶各一份），四面墙 = 24 次 draw call，
     // 7 个房间光墙就吃掉 160 多次调用。改成"每面颜色烘进顶点色 + 单一材质"：
     // 观感不变，墙的调用数从 24 降到 2
-    const IN_C = new THREE.Color(WALL_IN_HEX);
-    const OUT_C = new THREE.Color(WALL_OUT_HEX);
-    const SIDE_C = new THREE.Color(WALL_SIDE_HEX);
-    const TOP_C = new THREE.Color(WALL_TOP_HEX);
+    const IN_C = new THREE.Color(neon ? NEON_SCENE.wallIn : WALL_IN_HEX);
+    const OUT_C = new THREE.Color(neon ? NEON_SCENE.wallOut : WALL_OUT_HEX);
+    const SIDE_C = new THREE.Color(neon ? NEON_SCENE.wallSide : WALL_SIDE_HEX);
+    const TOP_C = new THREE.Color(neon ? NEON_SCENE.wallTop : WALL_TOP_HEX);
     // BoxGeometry 面序：+x, -x, +y, -y, +z, -z
     const faceColors = (dir) => {
       if (dir === 'back') return [SIDE_C, SIDE_C, TOP_C, SIDE_C, IN_C, OUT_C];
@@ -1579,9 +1685,9 @@ class RoomScene {
         geo,
         new THREE.MeshStandardMaterial({
           vertexColors: true,
-          map: WALL_TEX,
-          roughness: 0.93,
-          metalness: 0.03,
+          map: neon ? null : WALL_TEX,
+          roughness: neon ? 0.62 : 0.93,
+          metalness: neon ? 0.18 : 0.03,
         })
       );
       mesh.castShadow = true;
@@ -1644,6 +1750,44 @@ class RoomScene {
       if (isTop) topLines.push(obj);
     };
     // 房间边界交给墙体和阴影，写实场景里不再描亮线
+    // 霓虹皮肤反过来：房间脚下一圈青色描边，才是 NeonPlan 那个"发光图纸"的味道
+    let edge = null;
+    if (neon) {
+      const y = 0.025;
+      edge = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(X0, y, Z0),
+          new THREE.Vector3(X1, y, Z0),
+          new THREE.Vector3(X1, y, Z1),
+          new THREE.Vector3(X0, y, Z1),
+          new THREE.Vector3(X0, y, Z0),
+        ]),
+        new THREE.LineBasicMaterial({
+          color: NEON_SCENE.edge, transparent: true, opacity: 0.5,
+          blending: THREE.AdditiveBlending, depthWrite: false,
+        })
+      );
+      g.add(edge);
+
+      // 墙顶再压一道更淡的轮廓：NeonPlan 那种"整体是个发光盒子"的感觉全靠这几条线
+      const seg = [
+        [X0, h - 0.014, Z0 + 0.02], [X1, h - 0.014, Z0 + 0.02],
+        [X0 + 0.02, h - 0.014, Z0], [X0 + 0.02, h - 0.014, Z1],
+        [X0, nearH + 0.004, Z1 - 0.02], [X1, nearH + 0.004, Z1 - 0.02],
+        [X1 - 0.02, nearH + 0.004, Z0 + 0.02], [X1 - 0.02, nearH + 0.004, Z1 - 0.02],
+      ];
+      const rimGeo = new THREE.BufferGeometry().setFromPoints(
+        seg.map((p) => new THREE.Vector3(p[0], p[1], p[2]))
+      );
+      const rim = new THREE.LineSegments(
+        rimGeo,
+        new THREE.LineBasicMaterial({
+          color: NEON_SCENE.edge, transparent: true, opacity: 0.2,
+          blending: THREE.AdditiveBlending, depthWrite: false,
+        })
+      );
+      g.add(rim);
+    }
 
     // 家具：按房型摆，跟着房间一起移动；每件家具自己也是一个可拖的组
     const furn = buildFurniture(room);
@@ -1656,6 +1800,15 @@ class RoomScene {
         if (o.isMesh && !o.material?.transparent) {
           o.castShadow = true;
           o.receiveShadow = true;
+        }
+        // 霓虹皮肤下家具不能是白模：白床垫在近黑场景里跟灯一样亮，会把整间房抢掉。
+        // 保留木/布原来的色相差，整体压到深蓝灰，靠金属度接一点环境光勾出轮廓
+        if (neon && o.isMesh && o.material?.color) {
+          const m = o.material;
+          const { r, g, b } = m.color;
+          m.color.setRGB(r * 0.24 + 0.022, g * 0.29 + 0.028, b * 0.4 + 0.048);
+          m.roughness = Math.min(1, (m.roughness ?? 0.8) * 0.85 + 0.12);
+          m.metalness = Math.max(m.metalness || 0, 0.16);
         }
       });
     });
@@ -1678,6 +1831,7 @@ class RoomScene {
       label,
       dim,
       floor,
+      edge,
       paras,
       walls,
       skirts,
@@ -2765,6 +2919,8 @@ class RoomScene {
       (shell.skirts || []).forEach((m) => (m.visible = !plan));
       // 天花板轮廓会把图纸搅乱，平面视图只留地面那一圈
       (shell.tops || []).forEach((l) => (l.visible = !plan));
+      // 霓虹皮肤的轮廓线在图纸上要更实一点，否则深底上房间分不清边界
+      if (shell.edge) shell.edge.material.opacity = plan ? 0.85 : 0.5;
     });
     if (this._planFill) this._planFill.visible = plan;
     // 平面图是"图纸"：关掉投影，否则家具拖影会把地面弄得脏兮兮
@@ -2805,9 +2961,13 @@ class RoomScene {
       const on = this.layoutMode && this.selRoom && this.selRoom.id === id;
       const bad = this._overlapRoom && this._overlapRoom.id === id && this._overlaps(this._overlapRoom) > 0.02;
       // 地板有木纹/瓷砖贴图，color 只做整体染色：常态纯白=原贴图色，选中/重叠各偏一点暖
-      shell.floor?.material.color.set(bad ? 0xffd9cf : on ? 0xfff3df : 0xffffff);
+      const neon = this.skin === 'neon';
+      const restFloor = neon ? NEON_SCENE.floor : 0xffffff;
+      shell.floor?.material.color.set(
+        bad ? (neon ? 0x7a3b46 : 0xffd9cf) : on ? (neon ? 0x7b8b9f : 0xfff3df) : restFloor
+      );
       (shell.paras || []).forEach((m) => {
-        const c = bad ? 0xe8a68e : on ? 0xd9c9a8 : WALL_OUT_HEX;
+        const c = bad ? 0xe8a68e : on ? 0xd9c9a8 : neon ? NEON_SCENE.wallOut : WALL_OUT_HEX;
         const list = Array.isArray(m.material) ? m.material : [m.material];
         list.forEach((mm) => {
           // 墙的颜色已经烘进顶点色，材质色只当整体染色用，常态必须是纯白，否则会二次压暗
@@ -3840,6 +4000,13 @@ class RoomView {
       this.onlyNamed = true;
     }
 
+    // 外观：neon（NeonPlan 那套暗色霓虹）/ day（跟钟点走的白昼玻璃）
+    try {
+      this.skin = localStorage.getItem('hdl_link_skin') === 'day' ? 'day' : 'neon';
+    } catch (_e) {
+      this.skin = 'neon';
+    }
+
     root.innerHTML = `
       <div class="wrap">
         <div class="scene"></div>
@@ -3868,6 +4035,9 @@ class RoomView {
           <div class="h">户型文件 · 不含设备</div>
           <div class="row layrow"></div>
           <input class="layfile" type="file" accept=".json,application/json" hidden>
+          <div class="sep"></div>
+          <div class="h">外观</div>
+          <div class="row skins"></div>
         </div>
         <div class="side">
           <div class="dcard">
@@ -3894,8 +4064,7 @@ class RoomView {
             <div class="dlist"></div>
           </div>
         </div>
-        <div class="status"><i></i><span>正在读取空间…</span></div>
-        <div class="hint">拖动空白处旋转 · 点设备看详情 · 拖动设备改位置</div>
+        <div class="status"><i></i><span class="stext">正在读取空间…</span><em class="dhint"></em></div>
         <div class="empty" style="display:none">这一层还没有设备</div>
         <div class="dropmask">松手放到这里的房间</div>
       </div>`;
@@ -3927,16 +4096,17 @@ class RoomView {
       lvls: root.querySelector('.lvls'),
       layrow: root.querySelector('.layrow'),
       layfile: root.querySelector('.layfile'),
+      skins: root.querySelector('.skins'),
       dlist: root.querySelector('.dlist'),
       search: root.querySelector('.dsearch input'),
       status: root.querySelector('.status'),
-      statusText: root.querySelector('.status span'),
+      statusText: root.querySelector('.status .stext'),
       dcard: root.querySelector('.dcard'),
       dname: root.querySelector('.dcard .dnm'),
       dsub: root.querySelector('.dcard .dsub'),
       drows: root.querySelector('.dcard .drows'),
       dacts: root.querySelector('.dcard .dacts'),
-      hint: root.querySelector('.hint'),
+      hint: root.querySelector('.status .dhint'),
       empty: root.querySelector('.empty'),
       dropmask: root.querySelector('.dropmask'),
     };
@@ -3985,9 +4155,17 @@ class RoomView {
   _applySkyUi(sky) {
     const w = this.el.wrap;
     if (!w) return;
+    const neon = this.skin === 'neon';
     const dark = sky.night >= 0.5;
-    if (this._uiDark === dark) return;
+    // 霓虹皮肤是一套独立调色板，不跟钟点走；白昼皮肤仍按天亮天黑换玻璃
+    if (this._uiDark === dark && this._uiSkin === this.skin) return;
     this._uiDark = dark;
+    this._uiSkin = this.skin;
+    w.classList.toggle('neon', neon);
+    if (neon) {
+      UI_NEON.forEach(([name, value]) => w.style.setProperty(name, value));
+      return;
+    }
     UI_TOKENS.forEach(([name, day, night]) => {
       w.style.setProperty(name, dark ? night : day);
     });
@@ -4008,6 +4186,47 @@ class RoomView {
     });
     this._renderLevels();
     this._renderLayoutTools();
+    this._renderSkins();
+  }
+
+  _renderSkins() {
+    if (!this.el.skins) return;
+    this.el.skins.innerHTML = '';
+    [
+      ['neon', '霓虹 · NeonPlan', '近黑底 + 青色描边，灯一开就发光'],
+      ['day', '白昼 · 跟随钟点', '玻璃随天亮天黑换明暗，偏写实'],
+    ].forEach(([id, label, hint]) => {
+      const opt = document.createElement('div');
+      opt.className = `opt${this.skin === id ? ' sel' : ''}`;
+      opt.textContent = label;
+      opt.title = hint;
+      opt.addEventListener('click', () => this._setSkin(id));
+      this.el.skins.appendChild(opt);
+    });
+  }
+
+  // 换皮肤要把外壳整块重画：墙/地/描边颜色是烘进顶点色的，光改材质染不回来。
+  // 设备组挂在场景根上，不受影响
+  _setSkin(next) {
+    const skin = next === 'day' ? 'day' : 'neon';
+    if (skin === this.skin) return;
+    this.skin = skin;
+    try {
+      localStorage.setItem('hdl_link_skin', skin);
+    } catch (_e) {
+      /* 隐私模式写不进去也无所谓，这次会话内有效 */
+    }
+    this.scene.skin = skin;
+    this.scene._uiDark = null;
+    this.scene._uiSkin = null;
+    this.scene._floorKey = null;
+    this.scene._buildShell();
+    this.scene._applyViewVisuals();
+    this.scene._paintRooms();
+    this.scene._applySky();
+    this._renderSkins();
+    this._kick();
+    this._status(skin === 'neon' ? '已切到霓虹外观' : '已切到白昼外观', 'cool');
   }
 
   // 户型文件：导出给别的软件读，或者把别处画好的房间搬进来
@@ -4152,9 +4371,7 @@ class RoomView {
     this._syncHint();
     this._renderRoomList();
     this._status(
-      plan
-        ? '平面布局 · 点设备看详情并控制，拖设备 / 家具 / 房间即可挪位'
-        : '3D 状态 · 点设备看详情并控制，拖空白处转视角',
+      plan ? '平面布局' : '3D 空间',
       plan ? 'cool' : ''
     );
   }
@@ -4187,10 +4404,8 @@ class RoomView {
   }
 
   _syncHint() {
-    this.el.hint.textContent = this._plan
-      ? '点设备看详情并控制 · 拖设备/家具/房间改位置 · 拖空白平移图纸'
-      : '点设备看详情并控制 · 拖空白处转视角';
-    this.el.hint.classList.add('on');
+    if (!this.el.hint) return;
+    this.el.hint.textContent = this._plan ? '拖设备/家具/房间改位置 · 拖空白平移图纸' : '拖空白处转视角';
   }
 
   _selectRoom(room) {
@@ -5023,9 +5238,8 @@ class RoomView {
     clearTimeout(this._statusTimer);
     this._statusTimer = setTimeout(() => {
       this.el.status.className = 'status';
-      this.el.statusText.textContent = this._plan
-        ? '平面布局 · 拖房间 / 拖设备 / 拖家具'
-        : '拖动转视角 · 点设备看详情';
+      // 右侧那段是固定的操作提示，左边只放"现在发生了什么"，不重复说同一句
+      this.el.statusText.textContent = '就绪';
     }, 4200);
   }
 
