@@ -3356,7 +3356,7 @@ class RoomScene {
             dev.domain === 'climate' ? 0.12 + dev.level * 0.3 : dev.level * 0.42;
           dev.halo.material.color.copy(tint);
         }
-        if (dev.glowLight) dev.glowLight.intensity = dev.level * 9;
+        if (dev.glowLight) dev.glowLight.intensity = dev.level * 6.4;
         if (dev.vent) dev.vent.material.opacity = 0.12 + dev.level * 0.6;
         // 流动风：位置与寿命全在着色器里跑，这里只喂时间、颜色、透明度
         if (dev.air) {
@@ -3393,7 +3393,7 @@ class RoomScene {
           pl.position.set(0, -0.3, 0);
           dev.group.add(pl);
         }
-        pl.intensity = dev.level * 9;
+        pl.intensity = dev.level * 6.4;
         pl.color.copy(dev.color);
       });
 
@@ -3644,20 +3644,98 @@ const F_SOFT = 0x9d8b73;   // 布艺
 const F_METAL = 0xb4b8bb;  // 金属
 const F_EDGE = 0x000000;   // 已不使用棱边线
 
-function furnBox(w, h, d, x, y, z, color, noEdge) {
-  const geo = new THREE.BoxGeometry(Math.max(w, 0.04), Math.max(h, 0.03), Math.max(d, 0.04));
-  const m = new THREE.Mesh(geo, std(color ?? F_BODY, { roughness: 0.78 }));
+// 圆角方块：把矩形沿 Y 挤出并给上下边倒角。家具之前全是直角立方体，
+// 俯视像积木；所有棱角收到 1~3 cm 之后立刻有"软家具"的手感
+function roundBoxGeo(w, h, d, r) {
+  const W = Math.max(w, 0.02);
+  const H = Math.max(h, 0.01);
+  const D = Math.max(d, 0.02);
+  const lim = Math.min(W / 2 - 0.002, D / 2 - 0.002, H / 2 - 0.002);
+  const rad = Math.max(0.0015, Math.min(r == null ? 0.03 : r, lim));
+  const x0 = -W / 2;
+  const y0 = -D / 2;
+  const s = new THREE.Shape();
+  s.moveTo(x0 + rad, y0);
+  s.lineTo(x0 + W - rad, y0);
+  s.quadraticCurveTo(x0 + W, y0, x0 + W, y0 + rad);
+  s.lineTo(x0 + W, y0 + D - rad);
+  s.quadraticCurveTo(x0 + W, y0 + D, x0 + W - rad, y0 + D);
+  s.lineTo(x0 + rad, y0 + D);
+  s.quadraticCurveTo(x0, y0 + D, x0, y0 + D - rad);
+  s.lineTo(x0, y0 + rad);
+  s.quadraticCurveTo(x0, y0, x0 + rad, y0);
+  const bev = Math.min(rad, H * 0.42);
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: Math.max(0.002, H - bev * 2),
+    bevelEnabled: true,
+    bevelThickness: bev,
+    bevelSize: bev,
+    bevelSegments: rad > 0.018 ? 2 : 1,
+    curveSegments: 3,
+    steps: 1,
+  });
+  // 挤出方向是 +Z，转到 +Y；倒角把几何往上顶了 bev，再压回来让底面落在 0
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, bev, 0);
+  return geo;
+}
+
+function furnBox(w, h, d, x, y, z, color, opt) {
+  const o = opt && typeof opt === 'object' ? opt : {};
+  const geo = roundBoxGeo(w, h, d, o.r ?? Math.min(0.03, h * 0.45, Math.min(w, d) * 0.2));
+  const m = new THREE.Mesh(
+    geo,
+    std(color ?? F_BODY, { roughness: o.rough ?? 0.74, metalness: o.metal ?? 0.04 })
+  );
   m.position.set(x, y + h / 2, z);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  if (o.rx) m.rotation.x = o.rx;
+  if (o.ry) m.rotation.y = o.ry;
+  if (o.rz) m.rotation.z = o.rz;
+  return m;
+}
+
+// 圆柱：桌腿、灯杆、龙头、把手、盆体都靠它，别再用细长方块代替
+function furnCyl(rTop, rBot, h, x, y, z, color, opt) {
+  const o = opt || {};
+  const geo = new THREE.CylinderGeometry(
+    Math.max(rTop, 0.004),
+    Math.max(rBot, 0.004),
+    Math.max(h, 0.006),
+    o.seg ?? 16
+  );
+  const m = new THREE.Mesh(
+    geo,
+    std(color ?? F_BODY, { roughness: o.rough ?? 0.58, metalness: o.metal ?? 0.1 })
+  );
+  m.position.set(x, y + h / 2, z);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  if (o.rx) m.rotation.x = o.rx;
+  if (o.rz) m.rotation.z = o.rz;
+  return m;
+}
+
+// 球体：绿植冠、抱枕这类没法用方块交代的形体
+function furnBall(r, x, y, z, color, opt) {
+  const o = opt || {};
+  const seg = o.seg ?? 12;
+  const geo = new THREE.SphereGeometry(Math.max(r, 0.01), seg, Math.max(6, Math.round(seg * 0.65)));
+  const m = new THREE.Mesh(geo, std(color ?? F_BODY, { roughness: o.rough ?? 0.66, metalness: 0 }));
+  m.position.set(x, y, z);
+  m.scale.set(o.sx ?? 1, o.sy ?? 1, o.sz ?? 1);
   m.castShadow = true;
   m.receiveShadow = true;
   return m;
 }
 
-// 带「台面」的家具：主体 + 一层 3 cm 亮顶
-function furnTop(w, h, d, x, y, z, body, top) {
+// 带「台面」的家具：主体比台面小一圈，台面外挑 6 mm——柜门、台面、缝隙这才分得开
+function furnTop(w, h, d, x, y, z, body, top, opt) {
   const g = new THREE.Group();
-  g.add(furnBox(w, h - 0.03, d, 0, y, 0, body ?? F_BODY));
-  g.add(furnBox(w, 0.03, d, 0, y + h - 0.03, 0, top ?? F_TOP));
+  const lid = Math.min(0.042, h * 0.3);
+  g.add(furnBox(w - 0.014, h - lid, d - 0.014, 0, y, 0, body ?? F_BODY, opt));
+  g.add(furnBox(w, lid, d, 0, y + h - lid, 0, top ?? F_TOP, { r: 0.014, rough: 0.5, metal: 0.08 }));
   g.position.set(x, 0, z);
   return g;
 }
@@ -3792,117 +3870,267 @@ function buildFurniture(room) {
   if (type === 'living') {
     // 沙发靠左墙、沿墙摆；电视柜靠右墙对着沙发；中间一张茶几
     const L = Math.min(2.1, Math.max(1.4, d * 0.55));
-    furnPiece(group, 'sofa', X0 + 0.45 + gap, 0, (g) => {
-      g.add(furnTop(0.9, 0.16, L, 0, 0, 0, 0x8f7c66, 0x8f7c66)); // 沙发底座
-      g.add(furnBox(0.86, 0.14, L - 0.3, 0.02, 0.16, 0, 0xb3a48c)); // 坐垫
-      g.add(furnBox(0.16, 0.44, L, -0.37, 0.16, 0, 0x9d8b73, true)); // 靠背贴墙
-      g.add(furnBox(0.86, 0.12, 0.14, 0, 0.3, -L / 2 + 0.07, 0xb3a48c)); // 扶手
-      g.add(furnBox(0.86, 0.12, 0.14, 0, 0.3, L / 2 - 0.07, 0xb3a48c));
-      g.add(furnBox(0.2, 0.06, 0.24, -0.2, 0.3, -L * 0.28, 0xc4b49c, true)); // 抱枕
-      g.add(furnBox(0.2, 0.06, 0.24, -0.2, 0.3, L * 0.22, 0xc4b49c, true));
+    furnPiece(group, 'sofa', X0 + 0.48 + gap, 0, (g) => {
+      const sd = 0.94; // 进深
+      // 四条短木腿把沙发从地面抬起来，落地沙发看起来会更"假"
+      [-1, 1].forEach((sx) => {
+        [-1, 1].forEach((sz) => {
+          g.add(furnCyl(0.026, 0.03, 0.11, sx * (sd / 2 - 0.09), 0, sz * (L / 2 - 0.12), 0x6f5a44));
+        });
+      });
+      g.add(furnBox(sd, 0.16, L, 0, 0.11, 0, 0x8e7a63, { r: 0.05 })); // 底座
+      // 坐垫分两块，中间那道缝是"沙发感"的关键
+      const seatL = (L - 0.36) / 2;
+      [-1, 1].forEach((s) => {
+        g.add(
+          furnBox(sd - 0.15, 0.17, seatL - 0.03, 0.04, 0.27, s * (seatL / 2 + 0.02), 0xb5a68d, {
+            r: 0.065, rough: 0.93,
+          })
+        );
+      });
+      // 靠背 + 两侧扶手（扶手做厚一点，坐进去才有包围感）
+      g.add(furnBox(0.2, 0.52, L - 0.02, -sd / 2 + 0.14, 0.27, 0, 0x9c8a72, { r: 0.07 }));
+      [-1, 1].forEach((s) => {
+        g.add(furnBox(sd - 0.1, 0.28, 0.17, 0.03, 0.27, s * (L / 2 - 0.085), 0xa9977e, { r: 0.09 }));
+      });
+      // 抱枕：立着斜靠在靠背上，不是平躺在坐垫上
+      [-1, 1].forEach((s) => {
+        g.add(
+          furnBox(0.1, 0.34, 0.34, -sd / 2 + 0.28, 0.44, s * 0.34, 0xc2b29a, {
+            r: 0.06, rough: 0.95, rz: 0.18 * s,
+          })
+        );
+      });
     });
     furnPiece(group, 'tea', X0 + 1.5, 0, (g) => {
       const tl = Math.min(1.05, L * 0.6);
-      g.add(furnBox(1.8, 0.012, 1.5, 0, 0, 0, 0xd9d3c7)); // 地毯
-      g.add(furnBox(1.86, 0.011, 0.06, 0, 0, -0.76, 0xc7bfb0)); // 地毯包边
-      g.add(furnBox(1.86, 0.011, 0.06, 0, 0, 0.76, 0xc7bfb0));
-      g.add(furnBox(0.5, 0.04, tl, 0, 0.26, 0, 0xa9825a)); // 桌面
-      [-0.2, 0.2].forEach((sx) => {
-        g.add(furnBox(0.04, 0.26, 0.04, sx, 0, -tl / 2 + 0.06, 0x8a6a46));
-        g.add(furnBox(0.04, 0.26, 0.04, sx, 0, tl / 2 - 0.06, 0x8a6a46));
+      // 地毯：四角收圆、比茶几大一圈
+      g.add(furnBox(1.9, 0.014, 1.5, 0, 0, 0, 0xd9d3c7, { r: 0.03, rough: 0.96 }));
+      g.add(furnBox(1.94, 0.012, 0.045, 0, 0, -0.75, 0xc7bfb0, { r: 0.012, rough: 0.96 }));
+      g.add(furnBox(1.94, 0.012, 0.045, 0, 0, 0.75, 0xc7bfb0, { r: 0.012, rough: 0.96 }));
+      // 茶几：薄台面 + 四条锥形木腿
+      g.add(furnBox(0.56, 0.045, tl, 0, 0.4, 0, 0xa9825a, { r: 0.03, rough: 0.55 }));
+      [-0.22, 0.22].forEach((sx) => {
+        [-1, 1].forEach((sz) => {
+          g.add(furnCyl(0.019, 0.026, 0.4, sx, 0, sz * (tl / 2 - 0.07), 0x8a6a46));
+        });
       });
     });
     furnPiece(group, 'tv', X1 - 0.24 - gap, 0, (g) => {
-      g.add(furnTop(0.36, 0.42, Math.min(1.8, d * 0.5), 0, 0, 0, 0xe8e5de, 0xe8e5de));
-      g.add(furnBox(0.06, 0.72, Math.min(1.3, d * 0.36), -0.16, 0.48, 0, 0x22252a)); // 电视
-      g.add(furnBox(0.02, 0.6, Math.min(1.24, d * 0.34), -0.2, 0.54, 0, 0x2e343c, true));
+      const cw = Math.min(1.8, d * 0.5);
+      // 电视柜：柜体 + 外挑台面 + 中缝
+      g.add(furnTop(0.42, 0.42, cw, 0, 0, 0, 0xe8e5de, 0xe8e5de, { r: 0.014 }));
+      g.add(furnBox(0.006, 0.3, 0.008, -0.208, 0.06, 0, 0xc9c5be, { r: 0.002, rough: 0.8 }));
+      // 电视：薄屏 + 短颈 + 底座
+      g.add(furnBox(0.05, 0.74, Math.min(1.34, d * 0.37), -0.17, 0.52, 0, 0x22252a, { r: 0.012, metal: 0.25 }));
+      g.add(furnBox(0.022, 0.62, Math.min(1.26, d * 0.35), -0.2, 0.58, 0, 0x2e343c, { r: 0.006, rough: 0.5 }));
+      g.add(furnCyl(0.03, 0.03, 0.1, -0.17, 0.42, 0, 0x3a3f45));
+      g.add(furnBox(0.22, 0.018, 0.34, -0.17, 0.42, 0, 0x3a3f45, { r: 0.008 }));
     });
     furnPiece(group, 'plant', X1 - 0.34 - gap, Z1 - 0.34 - gap, (g) => {
-      g.add(furnBox(0.3, 0.34, 0.3, 0, 0, 0, 0xb5735a)); // 陶盆
-      g.add(furnBox(0.34, 0.44, 0.34, 0, 0.34, 0, 0x4e7a4a)); // 枝叶
-      g.add(furnBox(0.22, 0.24, 0.22, 0.02, 0.74, 0.02, 0x5a8a54));
+      // 陶盆做成上大下小的锥台，冠部用球体堆，别再是三个方块
+      g.add(furnCyl(0.15, 0.11, 0.34, 0, 0, 0, 0xb5735a, { seg: 18, rough: 0.85 }));
+      g.add(furnCyl(0.135, 0.135, 0.02, 0, 0.33, 0, 0x4b3a2e, { seg: 18 }));
+      g.add(furnCyl(0.022, 0.028, 0.42, 0, 0.32, 0, 0x5c4a36));
+      g.add(furnBall(0.24, 0.02, 0.82, 0.02, 0x4e7a4a, { sx: 1.05, sy: 0.92 }));
+      g.add(furnBall(0.17, -0.12, 0.72, -0.1, 0x5a8a54));
+      g.add(furnBall(0.15, 0.14, 0.75, 0.1, 0x46703f));
+      g.add(furnBall(0.13, 0.03, 1.0, -0.02, 0x5f9160));
     });
 
   } else if (type === 'master' || type === 'bedroom') {
     // 床靠后墙（床头贴墙），两侧床头柜，衣柜靠右墙
-    const bw = Math.min(1.62, Math.max(1.2, w * 0.55));
-    const bl = Math.min(2.05, Math.max(1.6, d * 0.62));
+    const bw = Math.min(1.66, Math.max(1.3, w * 0.58));
+    const bl = Math.min(2.05, Math.max(1.7, d * 0.64));
     furnPiece(group, 'bed', 0, Z0 + bl / 2 + gap, (g) => {
-      g.add(furnBox(bw, 0.3, bl, 0, 0, 0, 0xa9865e)); // 木床架
-      g.add(furnBox(bw - 0.06, 0.16, bl - 0.08, 0, 0.3, 0, 0xf2efe8)); // 床垫
-      g.add(furnBox(bw, 0.62, 0.09, 0, 0.3, -bl / 2 + 0.045, 0x8f7150)); // 床头板
-      g.add(furnBox(bw - 0.1, 0.09, bl * 0.6, 0, 0.46, bl * 0.32, 0xb9c8d4)); // 被子
-      g.add(furnBox(bw - 0.1, 0.05, 0.18, 0, 0.55, bl * 0.02, 0xe6edf2)); // 被头翻边
-      g.add(furnBox(bw * 0.32, 0.13, 0.28, -bw * 0.2, 0.46, -bl * 0.3, 0xfaf8f4));
-      g.add(furnBox(bw * 0.32, 0.13, 0.28, bw * 0.2, 0.46, -bl * 0.3, 0xfaf8f4));
-    });
-    furnPiece(group, 'n1', -bw / 2 - 0.3, Z0 + 0.3, (g) => {
-      g.add(furnTop(0.42, 0.4, 0.38, 0, 0, 0, 0xa9865e, 0xb99668));
-      g.add(furnBox(0.14, 0.2, 0.14, 0, 0.4, 0, 0xd8cfc0)); // 台灯
-    });
-    furnPiece(group, 'n2', bw / 2 + 0.3, Z0 + 0.3, (g) => {
-      g.add(furnTop(0.42, 0.4, 0.38, 0, 0, 0, 0xa9865e, 0xb99668));
-      g.add(furnBox(0.14, 0.2, 0.14, 0, 0.4, 0, 0xd8cfc0));
-    });
-    furnPiece(group, 'wardrobe', X1 - 0.28 - gap, Z1 - Math.min(1.0, d * 0.3), (g) => {
-      const wl = Math.min(1.7, d * 0.45);
-      g.add(furnTop(0.56, 1.28, wl, 0, 0, 0, 0xeceae4, 0xf6f4ef));
-      g.add(furnBox(0.01, 1.1, 0.012, -0.285, 0.1, -wl / 2 + wl / 2, 0xc9c5be, true)); // 门缝
-      [-0.25, 0.25].forEach((hz) => {
-        g.add(furnBox(0.02, 0.16, 0.02, -0.29, 0.6, hz, 0xa8a49c)); // 拉手
+      // 床架离地 12 cm（四条腿），床垫坐在床架上，被子盖住下半段并往两侧垂
+      [-1, 1].forEach((sx) => {
+        [-1, 1].forEach((sz) => {
+          g.add(furnCyl(0.03, 0.034, 0.12, sx * (bw / 2 - 0.1), 0, sz * (bl / 2 - 0.12), 0x6f5a44));
+        });
       });
+      g.add(furnBox(bw, 0.22, bl, 0, 0.12, 0, 0xa9865e, { r: 0.03 })); // 木床架
+      g.add(furnBox(bw - 0.04, 0.22, bl - 0.04, 0, 0.34, 0, 0xd2cabb, { r: 0.075, rough: 0.95 })); // 床垫
+      // 床头板略后仰，软包才不是一块贴墙的板
+      g.add(furnBox(bw + 0.04, 0.68, 0.1, 0, 0.24, -bl / 2 - 0.01, 0x8f7150, { r: 0.035, rx: -0.05 }));
+      g.add(furnBox(bw - 0.06, 0.4, 0.05, 0, 0.4, -bl / 2 + 0.04, 0x9c8060, { r: 0.02, rough: 0.9 })); // 软包
+      // 被子 + 翻边：比床垫稍宽，垂到床垫两侧
+      g.add(furnBox(bw + 0.05, 0.13, bl * 0.7, 0, 0.5, bl * 0.14, 0x8399ae, { r: 0.075, rough: 0.95 }));
+      g.add(furnBox(bw + 0.05, 0.07, 0.16, 0, 0.6, bl * 0.0, 0xe4ebf0, { r: 0.03, rough: 0.95 }));
+      // 床尾搭一条针织毯：一块暖色横向的带子，把一整片白断开
+      g.add(furnBox(bw + 0.08, 0.1, 0.34, 0, 0.47, bl * 0.37, 0xc08a5f, { r: 0.05, rough: 0.98 }));
+      g.add(furnBox(bw + 0.08, 0.26, 0.05, 0, 0.28, bl * 0.37 + 0.17, 0xb87f55, { r: 0.02, rough: 0.98 }));
+      // 两只枕头，稍微翘起来靠在床头板上
+      [-1, 1].forEach((s) => {
+        g.add(
+          furnBox(bw * 0.4, 0.15, 0.32, s * bw * 0.235, 0.55, -bl * 0.33, 0xfbf9f5, {
+            r: 0.07, rough: 0.95, rx: -0.12,
+          })
+        );
+      });
+    });
+    [-1, 1].forEach((s, i) => {
+      furnPiece(group, i ? 'n2' : 'n1', s * (bw / 2 + 0.32), Z0 + 0.32, (g) => {
+        const nw = 0.46;
+        // 小柜：柜体 + 台面 + 抽屉缝 + 四条细腿
+        [-1, 1].forEach((sx) => {
+          [-1, 1].forEach((sz) => {
+            g.add(furnCyl(0.015, 0.019, 0.12, sx * (nw / 2 - 0.06), 0, sz * (0.17), 0x6f5a44));
+          });
+        });
+        g.add(furnTop(nw, 0.4, 0.4, 0, 0.12, 0, 0xa9865e, 0xb99668, { r: 0.012 }));
+        g.add(furnBox(0.4, 0.008, 0.006, 0, 0.3, 0.202, 0x8a6a46, { r: 0.003, rough: 0.7 }));
+        g.add(furnCyl(0.008, 0.008, 0.1, 0, 0.31, 0.208, 0xa8a49c, { rx: Math.PI / 2 }));
+        // 台灯：细灯杆 + 布艺灯罩
+        g.add(furnCyl(0.062, 0.07, 0.02, 0, 0.52, 0, 0xd8cfc0));
+        g.add(furnCyl(0.012, 0.012, 0.2, 0, 0.54, 0, 0xb9b0a0));
+        g.add(furnCyl(0.088, 0.115, 0.16, 0, 0.7, 0, 0xf2e8d8, { rough: 0.9 }));
+      });
+    });
+    const dw = Math.min(1.3, d * 0.4);
+    // 卧室改成矮斗柜（不是顶天衣柜）：1.9m 高柜在这个俯视机位里就是一块方碑，必然挡床。
+    // 放左墙、抽屉面朝 +x——机位在右前方，靠右墙的柜子只能看到背板
+    furnPiece(group, 'dresser', X0 + 0.23 + gap, Z1 - dw / 2 - 0.3, (g) => {
+      const dh = 1.02;
+      [-1, 1].forEach((sx) => {
+        [-1, 1].forEach((sz) => {
+          g.add(furnCyl(0.018, 0.022, 0.1, sx * (0.19), 0, sz * (dw / 2 - 0.08), 0x6f5a44));
+        });
+      });
+      g.add(furnBox(0.44, dh - 0.14, dw, 0, 0.1, 0, 0xb99f82, { r: 0.018, rough: 0.62 }));
+      g.add(furnBox(0.47, 0.035, dw + 0.03, 0, dh - 0.05, 0, 0xd9cbb6, { r: 0.01, rough: 0.5 })); // 台面外挑
+      // 三层抽屉面板 + 圆把手，正面朝房间内侧（+x）
+      [0.24, 0.5, 0.76].forEach((y) => {
+        g.add(furnBox(0.02, 0.2, dw - 0.08, 0.232, y, 0, 0xe6dbc9, { r: 0.008, rough: 0.55 }));
+        g.add(furnBall(0.019, 0.248, y, dw * 0.28, 0xa9a096, { metal: 0.4, rough: 0.35 }));
+        g.add(furnBall(0.019, 0.248, y, -dw * 0.28, 0xa9a096, { metal: 0.4, rough: 0.35 }));
+      });
+      // 台面摆件：小托盘 + 一摞书
+      g.add(furnCyl(0.11, 0.11, 0.022, 0.02, dh - 0.03, dw * 0.26, 0xcbb9a2, { seg: 16 }));
+      g.add(furnBox(0.2, 0.035, 0.14, 0.02, dh - 0.03, -dw * 0.26, 0x8c6f57, { r: 0.006 }));
+      g.add(furnBox(0.18, 0.03, 0.13, 0.02, dh - 0.0, -dw * 0.26, 0xcf8f68, { r: 0.006 }));
     });
 
   } else if (type === 'kitchen') {
     // L 形操作台：后墙一段 + 左墙一段，灶在后墙那段上，吊柜挂在后墙上方
-    const cD = 0.58;
+    const cD = 0.6;
     const backW = Math.max(1.2, w - 0.6);
+    const lift = 0.06; // 踢脚：柜体离地一道缝，橱柜才不像一块石头墩子
     furnPiece(group, 'counter-back', 0, Z0 + cD / 2 + gap, (g) => {
-      g.add(furnTop(backW, 0.86, cD, 0, 0, 0, 0xe8e5de, 0xdedbd2));
+      // 柜体（下柜）比台面窄一圈，台面外挑，正对视线时能看到那条厚度
+      g.add(furnBox(backW - 0.02, 0.9 - lift - 0.045, cD - 0.06, 0, lift, 0, 0xdcd7cc, { r: 0.012 }));
+      g.add(furnBox(backW, 0.045, cD, 0, 0.9 - 0.045, 0, 0xecebe6, { r: 0.012, rough: 0.4 }));
+      g.add(furnBox(backW - 0.04, 0.08, 0.02, 0, 0, 0.0, 0xb9b6ae, { r: 0.006 })); // 踢脚板
+      // 柜门缝 + 竖把手
+      [-1, 0, 1].forEach((s) => {
+        g.add(furnBox(0.006, 0.72, 0.008, s * backW * 0.28, 0.1, cD / 2 - 0.03, 0xc9c5be, { r: 0.002, rough: 0.8 }));
+      });
+      [-1, 1].forEach((s) => {
+        g.add(furnCyl(0.009, 0.009, 0.26, s * 0.055, 0.28, cD / 2 - 0.012, 0xa8a49c, { metal: 0.5, rough: 0.35 }));
+      });
     });
     furnPiece(group, 'counter-left', X0 + cD / 2 + gap, 0, (g) => {
-      g.add(furnTop(cD, 0.86, Math.max(0.8, d - 1.2), 0, 0, 0, 0xe8e5de, 0xdedbd2));
+      const cd = Math.max(0.8, d - 1.2);
+      g.add(furnBox(cD - 0.06, 0.9 - lift - 0.045, cd - 0.02, 0, lift, 0, 0xe8e5de, { r: 0.012 }));
+      g.add(furnBox(cD, 0.045, cd, 0, 0.9 - 0.045, 0, 0xdedbd2, { r: 0.012, rough: 0.42 }));
+      g.add(furnBox(0.02, 0.08, cd - 0.04, -cD / 2 + 0.02, 0, 0, 0xb9b6ae, { r: 0.006 }));
     });
     furnPiece(group, 'hob', -backW * 0.2, Z0 + cD / 2 + gap, (g) => {
-      g.add(furnBox(0.5, 0.015, 0.4, 0, 0.86, 0, 0x2a2c30)); // 黑晶玻璃灶面
-      g.add(furnBox(0.14, 0.01, 0.14, -0.1, 0.875, 0, 0x4a4e54, true));
-      g.add(furnBox(0.14, 0.01, 0.14, 0.1, 0.875, 0, 0x4a4e54, true));
+      // 黑晶玻璃灶面 + 两个锅圈 + 旋钮，平铺在台面上
+      g.add(furnBox(0.58, 0.012, 0.46, 0, 0.9, 0, 0x24262b, { r: 0.008, rough: 0.18, metal: 0.2 }));
+      [-0.13, 0.13].forEach((sx) => {
+        g.add(furnCyl(0.085, 0.085, 0.006, sx, 0.912, -0.05, 0x4a4e54, { seg: 20 }));
+        g.add(furnCyl(0.05, 0.05, 0.008, sx, 0.914, -0.05, 0x2c3036, { seg: 18 }));
+      });
+      [-0.16, 0, 0.16].forEach((sx) => {
+        g.add(furnCyl(0.014, 0.014, 0.014, sx, 0.912, 0.17, 0x6c727a, { seg: 12 }));
+      });
     });
-    furnPiece(group, 'cabinet', 0, Z0 + 0.22, (g) => {
-      g.add(furnBox(Math.min(1.6, w * 0.5), 0.6, 0.34, 0, 1.5, 0, 0xeceae4)); // 吊柜
+    furnPiece(group, 'cabinet', 0, Z0 + 0.24, (g) => {
+      // 吊柜：柜体 + 门板缝 + 底部灯槽
+      const cw = Math.min(1.7, w * 0.55);
+      g.add(furnBox(cw, 0.62, 0.34, 0, 1.46, 0, 0xeceae4, { r: 0.014 }));
+      [-1, 0, 1].forEach((s) => {
+        g.add(furnBox(0.006, 0.52, 0.008, s * cw * 0.3, 1.5, 0.172, 0xc9c5be, { r: 0.002, rough: 0.8 }));
+      });
+      g.add(furnBox(cw - 0.08, 0.012, 0.3, 0, 1.45, 0, 0xd6d2c9, { r: 0.006 }));
     });
 
   } else if (type === 'bath' || type === 'bathroom') {
     // 马桶靠右墙、洗手台靠后墙、淋浴区占前右角
-    furnPiece(group, 'wc', X1 - 0.34 - gap, Z0 + 0.6, (g) => {
-      g.add(furnTop(0.4, 0.38, 0.56, 0, 0, 0, 0xf4f2ee, 0xf4f2ee)); // 白瓷
-      g.add(furnBox(0.4, 0.34, 0.16, 0, 0.38, -0.22, 0xf4f2ee)); // 水箱
-      g.add(furnBox(0.34, 0.06, 0.4, 0, 0.38, 0.04, 0xfaf8f5, true)); // 圈
+    furnPiece(group, 'wc', X1 - 0.36 - gap, Z0 + 0.62, (g) => {
+      // 白瓷：底座收窄、圈口做椭圆、水箱带盖——一眼能认出是马桶
+      g.add(furnCyl(0.12, 0.1, 0.36, 0, 0, 0.02, 0xf4f2ee, { seg: 18, rough: 0.3 }));
+      g.add(furnBox(0.34, 0.2, 0.44, 0, 0.3, 0.02, 0xf4f2ee, { r: 0.06, rough: 0.28 }));
+      g.add(furnBox(0.36, 0.16, 0.46, 0, 0.4, 0.02, 0xfaf8f5, { r: 0.09, rough: 0.26 }));
+      g.add(furnBox(0.36, 0.04, 0.44, 0, 0.5, 0.02, 0xf2efea, { r: 0.1, rough: 0.24 })); // 座圈
+      g.add(furnBox(0.38, 0.5, 0.18, 0, 0.2, -0.24, 0xf4f2ee, { r: 0.05, rough: 0.3 })); // 水箱
+      g.add(furnBox(0.4, 0.035, 0.2, 0, 0.7, -0.24, 0xf7f5f1, { r: 0.02, rough: 0.3 }));
+      g.add(furnCyl(0.02, 0.02, 0.014, 0.12, 0.7, -0.24, 0xb9bec2, { seg: 12 })); // 冲水钮
     });
-    furnPiece(group, 'sink', X0 + 0.55, Z0 + 0.28 + gap, (g) => {
-      g.add(furnTop(0.86, 0.78, 0.44, 0, 0, 0, 0xece9e3, 0xe4e1da));
-      g.add(furnBox(0.4, 0.06, 0.3, 0, 0.78, 0.02, 0xfaf8f5)); // 台盆
-      g.add(furnBox(0.03, 0.2, 0.06, 0, 0.84, -0.14, 0xa8a49c)); // 龙头
+    furnPiece(group, 'sink', X0 + 0.58, Z0 + 0.3 + gap, (g) => {
+      const vw = Math.min(0.9, w * 0.55);
+      // 浴室柜（悬空 12 cm）+ 外挑台面 + 圆形台盆 + 龙头
+      g.add(furnBox(vw - 0.04, 0.66, 0.44, 0, 0.12, 0, 0xece9e3, { r: 0.016 }));
+      g.add(furnBox(vw, 0.04, 0.48, 0, 0.78, 0, 0xe4e1da, { r: 0.012, rough: 0.35 }));
+      g.add(furnBox(0.006, 0.56, 0.008, 0, 0.16, 0.222, 0xc9c5be, { r: 0.002, rough: 0.8 }));
+      g.add(furnCyl(0.15, 0.13, 0.08, 0, 0.78, 0.02, 0xfbfaf7, { seg: 20, rough: 0.26 }));
+      g.add(furnCyl(0.12, 0.12, 0.012, 0, 0.83, 0.02, 0xe8e5df, { seg: 20 }));
+      g.add(furnCyl(0.016, 0.02, 0.16, 0, 0.82, -0.16, 0xb9bec2, { metal: 0.7, rough: 0.25 }));
+      g.add(furnCyl(0.013, 0.013, 0.11, 0, 0.96, -0.11, 0xb9bec2, { rx: Math.PI / 2, metal: 0.7, rough: 0.25 }));
     });
-    furnPiece(group, 'shower', X1 - 0.72, Z1 - 0.72, (g) => {
-      g.add(furnBox(1.0, 0.05, 1.0, 0, 0.02, 0, 0xf0eeea)); // 淋浴盘
-      const glass = std(0xbfd8dd, { roughness: 0.12, metalness: 0.0, transparent: true, opacity: 0.36 });
-      const g1 = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.9, 0.02), glass);
-      g1.position.set(0, 0.95, -0.5);
+    furnPiece(group, 'shower', X1 - 0.75, Z1 - 0.75, (g) => {
+      // 淋浴区：挡水条 + 两片带框玻璃 + 顶喷，否则整块平板看不出是淋浴房
+      g.add(furnBox(0.94, 0.05, 0.94, 0, 0, 0, 0xf0eeea, { r: 0.015, rough: 0.4 }));
+      g.add(furnBox(0.86, 0.012, 0.86, 0, 0.048, 0, 0xe0ddd6, { r: 0.015, rough: 0.55 }));
+      // 四周挡水条：细长条，四条围一圈
+      [[0.94, 0.06, 0.03, 0, 0.05, -0.455], [0.94, 0.06, 0.03, 0, 0.05, 0.455],
+        [0.03, 0.06, 0.94, -0.455, 0.05, 0], [0.03, 0.06, 0.94, 0.455, 0.05, 0]].forEach(([w2, h2, d2, x2, y2, z2]) => {
+        g.add(furnBox(w2, h2, d2, x2, y2, z2, 0xe8e5de, { r: 0.012, rough: 0.45 }));
+      });
+      const glass = std(0xbfd8dd, { roughness: 0.08, metalness: 0.0, transparent: true, opacity: 0.26 });
+      const g1 = new THREE.Mesh(new THREE.BoxGeometry(0.94, 1.85, 0.012), glass);
+      g1.position.set(0, 1.0, -0.47);
+      g1.castShadow = false;
       g.add(g1);
-      const g2 = new THREE.Mesh(new THREE.BoxGeometry(0.02, 1.9, 1.0), glass);
-      g2.position.set(-0.5, 0.95, 0);
+      const g2 = new THREE.Mesh(new THREE.BoxGeometry(0.012, 1.85, 0.94), glass);
+      g2.position.set(-0.47, 1.0, 0);
+      g2.castShadow = false;
       g.add(g2);
+      // 玻璃上沿的金属压条：没有这圈线，暗场里玻璃基本看不见
+      g.add(furnBox(0.94, 0.022, 0.022, 0, 1.92, -0.47, 0xb8bec2, { r: 0.006, metal: 0.6, rough: 0.3 }));
+      g.add(furnBox(0.022, 0.022, 0.94, -0.47, 1.92, 0, 0xb8bec2, { r: 0.006, metal: 0.6, rough: 0.3 }));
+      // 顶喷 + 竖管 + 混水阀
+      g.add(furnCyl(0.08, 0.08, 0.018, 0.26, 2.02, -0.3, 0xc8ccd0, { seg: 18, metal: 0.6, rough: 0.28 }));
+      g.add(furnCyl(0.013, 0.013, 0.62, 0.26, 1.42, -0.42, 0xc8ccd0, { metal: 0.6, rough: 0.3 }));
+      g.add(furnCyl(0.013, 0.013, 0.16, 0.26, 2.02, -0.37, 0xc8ccd0, { rx: Math.PI / 2, metal: 0.6, rough: 0.3 }));
+      g.add(furnCyl(0.05, 0.05, 0.06, 0.26, 1.1, -0.42, 0xc8ccd0, { rx: Math.PI / 2, seg: 14, metal: 0.6, rough: 0.3 }));
     });
 
   } else if (type === 'dining') {
     // 餐桌 + 四把椅子，椅子朝桌子摆
     furnPiece(group, 'table', 0, 0, (g) => {
-      g.add(furnBox(1.35, 0.05, 0.85, 0, 0.7, 0, 0xb08c62)); // 桌面
-      [-0.55, 0.55].forEach((sx) => {
-        g.add(furnBox(0.07, 0.7, 0.07, sx, 0, -0.32, 0x9a7a55));
-        g.add(furnBox(0.07, 0.7, 0.07, sx, 0, 0.32, 0x9a7a55));
+      const tw = 1.4;
+      const td = 0.88;
+      g.add(furnBox(tw, 0.045, td, 0, 0.735, 0, 0xb08c62, { r: 0.04, rough: 0.5 })); // 桌面（圆角）
+      g.add(furnBox(tw - 0.22, 0.07, td - 0.22, 0, 0.66, 0, 0x9a7a55, { r: 0.02 })); // 裙板
+      // 桌腿做锥形，往里收一点，比四根直柱稳当得多
+      [-1, 1].forEach((sx) => {
+        [-1, 1].forEach((sz) => {
+          g.add(furnCyl(0.028, 0.038, 0.735, sx * (tw / 2 - 0.11), 0, sz * (td / 2 - 0.1), 0x9a7a55));
+        });
       });
+      // 桌面中线摆一个果盘 + 两支小花，空桌面最容易看成一块板
+      g.add(furnCyl(0.135, 0.1, 0.075, 0, 0.78, 0, 0xcfc9bd, { seg: 20, rough: 0.45 }));
+      g.add(furnBall(0.035, 0.03, 0.86, 0.02, 0xc9705a));
+      g.add(furnBall(0.032, -0.05, 0.86, -0.03, 0xd8a24e));
+      g.add(furnCyl(0.026, 0.034, 0.14, 0.34, 0.78, 0.12, 0xb9c2c6, { seg: 14, rough: 0.35 }));
+      g.add(furnBall(0.05, 0.34, 0.96, 0.12, 0x77836f));
+      g.add(furnBall(0.04, 0.38, 1.0, 0.08, 0x8d9a80));
+    });
+    // 餐桌下的地毯：一块压暗的矩形，家具才有"落在地上"的感觉
+    furnPiece(group, 'rug', 0, 0, (g) => {
+      g.add(furnBox(2.15, 0.01, 1.55, 0, 0, 0, 0x6f6a62, { r: 0.05, rough: 1 }));
     });
     [
       ['chair1', -0.42, -0.86, 0],
@@ -3912,11 +4140,14 @@ function buildFurniture(room) {
     ].forEach(([key, cx, cz, rot]) => {
       furnPiece(group, key, cx, cz, (g) => {
         if (rot) g.rotation.y = (rot * Math.PI) / 180;
-        g.add(furnBox(0.42, 0.05, 0.42, 0, 0.42, 0, 0xb08c62)); // 坐面
-        g.add(furnBox(0.38, 0.42, 0.05, 0, 0.47, -0.19, 0xa9825a)); // 靠背
-        [-0.16, 0.16].forEach((sx) => {
-          g.add(furnBox(0.04, 0.42, 0.04, sx, 0, -0.16, 0x9a7a55));
-          g.add(furnBox(0.04, 0.42, 0.04, sx, 0, 0.16, 0x9a7a55));
+        // 坐面 + 微后仰的靠背 + 四条细腿
+        g.add(furnBox(0.46, 0.06, 0.44, 0, 0.44, 0, 0xb08c62, { r: 0.05, rough: 0.55 }));
+        g.add(furnBox(0.44, 0.42, 0.05, 0, 0.5, -0.19, 0xa9825a, { r: 0.045, rx: 0.1, rough: 0.5 }));
+        g.add(furnBox(0.4, 0.03, 0.05, 0, 0.42, -0.18, 0x9a7a55, { r: 0.012 })); // 横撑
+        [-1, 1].forEach((sx) => {
+          [-1, 1].forEach((sz) => {
+            g.add(furnCyl(0.017, 0.022, 0.44, sx * 0.18, 0, sz * 0.18, 0x9a7a55));
+          });
         });
       });
     });
@@ -3925,29 +4156,64 @@ function buildFurniture(room) {
     // 书桌靠前墙、椅子面向书桌、书架靠左墙
     furnPiece(group, 'desk', 0, Z1 - 0.34 - gap, (g) => {
       const dw = Math.min(1.4, w * 0.65);
-      g.add(furnBox(dw, 0.05, 0.6, 0, 0.7, 0, 0xb08c62));
+      g.add(furnBox(dw, 0.045, 0.64, 0, 0.735, 0, 0xb08c62, { r: 0.03, rough: 0.5 }));
+      // 两侧板式支撑 + 背板，比两根方腿更像成品书桌
       [-1, 1].forEach((s) => {
-        g.add(furnBox(0.05, 0.7, 0.5, (s * dw) / 2 - s * 0.05, 0, 0, 0x9a7a55));
+        g.add(furnBox(0.035, 0.735, 0.58, s * (dw / 2 - 0.06), 0, 0, 0x9a7a55, { r: 0.012 }));
       });
+      g.add(furnBox(dw - 0.16, 0.3, 0.03, 0, 0.42, -0.26, 0x9a7a55, { r: 0.01 }));
+      // 笔记本：薄屏 + 键盘面，让桌面不是一块空板
+      g.add(furnBox(0.34, 0.012, 0.24, 0.05, 0.78, 0.02, 0x3a4048, { r: 0.008, metal: 0.3 }));
+      g.add(furnBox(0.34, 0.22, 0.012, 0.05, 0.79, -0.1, 0x2e343c, { r: 0.006, rx: -0.2, metal: 0.3 }));
     });
     furnPiece(group, 'chair', 0, Z1 - 1.05, (g) => {
-      g.add(furnBox(0.42, 0.05, 0.42, 0, 0.42, 0, 0x5a6670)); // 办公椅坐面
-      g.add(furnBox(0.4, 0.44, 0.05, 0, 0.47, 0.19, 0x4e5a64));
-      g.add(furnBox(0.06, 0.4, 0.06, 0, 0.02, 0, 0x3d454c));
+      // 办公椅：坐垫 + 靠背 + 气杆 + 五星脚
+      g.add(furnBox(0.48, 0.08, 0.46, 0, 0.42, 0, 0x5a6670, { r: 0.06, rough: 0.7 }));
+      g.add(furnBox(0.44, 0.46, 0.07, 0, 0.48, -0.2, 0x4e5a64, { r: 0.05, rx: 0.12, rough: 0.7 }));
+      g.add(furnCyl(0.03, 0.03, 0.34, 0, 0.08, 0, 0x3d454c, { metal: 0.4, rough: 0.4 }));
+      [-0.02, 0.02].forEach((dy) => {
+        g.add(furnCyl(0.032, 0.032, 0.02, 0, 0.3 + dy, 0, 0x2f353b, { metal: 0.4 }));
+      });
+      g.add(furnCyl(0.24, 0.26, 0.035, 0, 0.05, 0, 0x3d454c, { seg: 20, metal: 0.4, rough: 0.45 }));
+      for (let i = 0; i < 5; i += 1) {
+        const a = (i / 5) * Math.PI * 2;
+        g.add(
+          furnCyl(0.018, 0.024, 0.05, Math.sin(a) * 0.2, 0.02, Math.cos(a) * 0.2, 0x2f353b, { seg: 8 })
+        );
+      }
     });
     furnPiece(group, 'shelf', X0 + 0.2 + gap, Z0 + 0.85, (g) => {
-      g.add(furnTop(0.36, 1.35, 1.1, 0, 0, 0, 0xeceae4, 0xf6f4ef));
-      [0.35, 0.7, 1.05].forEach((sy) => {
-        g.add(furnBox(0.34, 0.03, 1.06, 0, sy, 0, 0xd9d5cd, true)); // 层板
+      const sl = 1.15;
+      // 书架：立板 + 层板 + 几摞书
+      g.add(furnBox(0.36, 1.62, 0.035, 0, 0.02, -sl / 2, 0xeceae4, { r: 0.008 }));
+      g.add(furnBox(0.36, 1.62, 0.035, 0, 0.02, sl / 2, 0xeceae4, { r: 0.008 }));
+      g.add(furnBox(0.36, 0.03, sl, 0, 1.61, 0, 0xf6f4ef, { r: 0.008 }));
+      [0.02, 0.4, 0.78, 1.16].forEach((sy) => {
+        g.add(furnBox(0.34, 0.028, sl - 0.05, 0, sy, 0, 0xd9d5cd, { r: 0.006 }));
+      });
+      const books = [
+        [0.055, 0.22, 0x8c6f4e, -0.32, 0.42],
+        [0.045, 0.2, 0x6d7f8c, -0.2, 0.42],
+        [0.06, 0.24, 0x9c7a5a, 0.28, 0.8],
+        [0.05, 0.19, 0x7a6a8c, 0.4, 0.8],
+      ];
+      books.forEach(([t, hh, col, bz, by]) => {
+        g.add(furnBox(0.2, hh, t, 0, by, bz, col, { r: 0.004, rough: 0.75 }));
       });
     });
 
   } else if (type === 'balcony') {
     // 洗衣机 + 晾衣杆
-    furnPiece(group, 'washer', X0 + 0.38 + gap, Z0 + 0.38 + gap, (g) => {
-      g.add(furnTop(0.62, 0.85, 0.62, 0, 0, 0, 0xf0eeea, 0xe4e1da));
-      g.add(furnBox(0.3, 0.3, 0.03, 0, 0.42, 0.31, 0x9aa4ab)); // 舱门
-      g.add(furnBox(0.22, 0.22, 0.02, 0, 0.46, 0.33, 0x5b6a74, true));
+    furnPiece(group, 'washer', X0 + 0.4 + gap, Z0 + 0.4 + gap, (g) => {
+      g.rotation.y = Math.PI / 2; // 舱门朝房间里侧，靠墙那面只剩柜体
+      // 滚筒机：机身圆角、舱门是圆的（圆环 + 深色玻璃），顶板单独一层
+      g.add(furnBox(0.62, 0.82, 0.62, 0, 0.02, 0, 0xf0eeea, { r: 0.03, rough: 0.5 }));
+      g.add(furnBox(0.64, 0.035, 0.64, 0, 0.84, 0, 0xe4e1da, { r: 0.012, rough: 0.4 }));
+      g.add(furnCyl(0.19, 0.19, 0.02, 0, 0.42, 0.31, 0xd3d0c9, { seg: 22, rx: Math.PI / 2, rough: 0.35 }));
+      g.add(furnCyl(0.155, 0.155, 0.03, 0, 0.42, 0.325, 0x7d8891, { seg: 22, rx: Math.PI / 2, rough: 0.15, metal: 0.3 }));
+      g.add(furnCyl(0.115, 0.115, 0.02, 0, 0.42, 0.335, 0x36414a, { seg: 22, rx: Math.PI / 2, rough: 0.2 }));
+      g.add(furnCyl(0.028, 0.028, 0.02, 0.24, 0.86, 0.24, 0x9aa4ab, { seg: 12 })); // 旋钮
+      g.add(furnBox(0.12, 0.05, 0.012, 0.24, 0.9, 0.3, 0x5b6a74, { r: 0.004 })); // 面板
     });
     furnPiece(group, 'rack', 0, Z1 - 0.3, (g) => {
       g.add(furnLine([[-w / 2 + 0.3, 1.5, 0], [w / 2 - 0.3, 1.5, 0]], 0xb9bec2, 0.85));
@@ -3958,7 +4224,13 @@ function buildFurniture(room) {
   } else {
     // 其他房型：一条矮柜兜底，免得太空
     furnPiece(group, 'low', 0, Z1 - 0.26 - gap, (g) => {
-      g.add(furnTop(Math.min(1.2, w * 0.5), 0.86, 0.34, 0, 0, 0, 0xeceae4, 0xf6f4ef));
+      const lw = Math.min(1.2, w * 0.5);
+      g.add(furnTop(lw, 0.84, 0.36, 0, 0.06, 0, 0xeceae4, 0xf6f4ef, { r: 0.014 }));
+      [-1, 1].forEach((sx) => {
+        [-1, 1].forEach((sz) => {
+          g.add(furnCyl(0.018, 0.022, 0.06, sx * (lw / 2 - 0.08), 0, sz * 0.13, 0x6f5a44));
+        });
+      });
     });
   }
 
