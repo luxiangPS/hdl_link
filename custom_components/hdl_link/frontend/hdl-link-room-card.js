@@ -1279,10 +1279,12 @@ class RoomScene {
     // 用「超采样」代替 MSAA：MSAA 的 4 倍采样按 4 倍显存算，而按像素比提分辨率是线性的，
     // 同样的显存能换来更细的边（贴图/高光一起被平滑）。预算必须让人眼看得过去：
     // 1879×1035 的窗口 → 约 1.36 倍；小窗再靠 max(1,…) 兜底，绝不低于 1:1，否则细边框会糊出锯齿
-    const budget = 3.6e6;
+    const budget = 3.2e6;
     const base = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
-    // 拖动期间再降一档：转动时每帧都要重填整屏，像素数是第一成本
-    const ratio = base * (this._interacting ? 0.7 : 1);
+    // 拖动期间不再换档：setPixelRatio 会重建整个绘制缓冲，一次 3.6M 像素的重分配
+    // 就是几十毫秒白帧——手感上正是"一按下去卡一下"。缓冲尺寸保持不动，
+    // 拖动时只关叠加光层（见 _beginInteract），画质和帧率都稳
+    const ratio = base;
     if (!this._ratio || Math.abs(ratio - this._ratio) > 0.02 || force) {
       this._ratio = ratio;
       this.renderer.setPixelRatio(ratio);
@@ -1313,7 +1315,7 @@ class RoomScene {
     this._hiddenForDrag = hidden;
     // 名字是 DOM，拖的时候每 66ms 重排几十个标签最费 CPU；淡出更跟手
     if (this.labelHost) this.labelHost.classList.add('dragging');
-    this._resize(true);
+    this._kick();
     this._kick();
   }
 
@@ -1323,7 +1325,6 @@ class RoomScene {
     (this._hiddenForDrag || []).forEach((m) => (m.visible = true));
     this._hiddenForDrag = null;
     if (this.labelHost) this.labelHost.classList.remove('dragging');
-    this._resize(true);
     this._updateLabels();
     // 松手这一帧必须是满画质、灯光全回来的那一帧，直接画掉，不等下一帧节流
     this._lastPaint = 0;
@@ -3671,7 +3672,7 @@ function roundBoxGeo(w, h, d, r) {
     bevelThickness: bev,
     bevelSize: bev,
     bevelSegments: rad > 0.018 ? 2 : 1,
-    curveSegments: 3,
+    curveSegments: 2,
     steps: 1,
   });
   // 挤出方向是 +Z，转到 +Y；倒角把几何往上顶了 bev，再压回来让底面落在 0
@@ -3757,23 +3758,28 @@ function furnLine(pts, color = 0x59b8d0, opacity = 0.4) {
 // skip 里的对象（灯罩、光锥、命中盒这类每帧要改的）原样保留。
 function mergeStaticMeshes(group, skip) {
   // 关键：每块都 new 了独立的 std() 材质，按材质 uuid 分桶等于一块一桶，合不动。
-  // 这里按"材质参数签名"分桶，同一组里长一样的块就能烘进同一块几何
-  const sig = (m) => {
-    const c = m.color ? m.color.getHexString() : '';
-    return [
-      c, m.roughness ?? '', m.metalness ?? '', m.map ? m.map.uuid : '',
-      m.side ?? '', m.transparent ? 1 : 0, m.opacity ?? '', m.depthWrite === false ? 0 : 1,
-      m.blending ?? '', m.vertexColors ? 1 : 0,
-    ].join('|');
+  // 按"粗糙度 + 金属度"分桶，颜色烘成顶点色：一件家具通常只剩 1~2 个 batch，
+  // 而不是按颜色碎成十几块（一套家具上百次 draw call 就是这么来的）
+  const bucketOf = (m) => {
+    const r = Math.round((m.roughness ?? 0.74) * 5) / 5;
+    const met = (m.metalness ?? 0.04) > 0.3 ? 1 : 0;
+    return `${r}|${met}`;
   };
   const buckets = new Map();
+  const keep = [];
   group.children.forEach((o) => {
     if (!o.isMesh || Array.isArray(o.material)) return;
     if (skip && skip.has(o)) return;
-    const key = sig(o.material);
+    const mat = o.material;
+    // 透明件（玻璃、灯光面）不能按顶点色并进去：排序和混合都要单独走
+    if (mat.transparent || mat.map || mat.depthWrite === false) {
+      keep.push(o);
+      return;
+    }
+    const key = bucketOf(mat);
     let b = buckets.get(key);
     if (!b) {
-      b = { mat: o.material, list: [] };
+      b = { rough: mat.roughness ?? 0.74, metal: mat.metalness ?? 0.04, list: [] };
       buckets.set(key, b);
     }
     b.list.push(o);
@@ -3783,6 +3789,7 @@ function mergeStaticMeshes(group, skip) {
   buckets.forEach((b) => {
     if (b.list.length < 2) return;
     const chunks = ATTRS.map(() => []);
+    const colors = [];
     let ok = true;
     b.list.forEach((m) => {
       m.updateMatrix();
@@ -3801,6 +3808,9 @@ function mergeStaticMeshes(group, skip) {
         }
         chunks[i].push(a.array);
       });
+      const c = m.material.color;
+      const n = geo.attributes.position.count;
+      for (let i = 0; i < n; i += 1) colors.push(c.r, c.g, c.b);
       geo.dispose();
     });
     if (!ok) return;
@@ -3816,14 +3826,19 @@ function mergeStaticMeshes(group, skip) {
       });
       merged.setAttribute(name, new THREE.BufferAttribute(out, size));
     });
+    merged.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     merged.computeBoundingSphere();
 
-    const mesh = new THREE.Mesh(merged, b.mat);
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true, color: 0xffffff, roughness: b.rough, metalness: b.metal,
+    });
+    const mesh = new THREE.Mesh(merged, mat);
     mesh.castShadow = b.list.some((m) => m.castShadow);
     mesh.receiveShadow = b.list.some((m) => m.receiveShadow);
     b.list.forEach((m) => {
       group.remove(m);
       m.geometry.dispose?.();
+      m.material.dispose?.();
     });
     group.add(mesh);
   });
