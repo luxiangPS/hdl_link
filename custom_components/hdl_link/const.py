@@ -26,10 +26,8 @@ CONF_VAD_DEVICE_NAME: Final = "vad_device_name"
 CONF_VAD_MAC: Final = "vad_mac"           # 平台登记的 mac
 CONF_VAD_SECRET: Final = "vad_secret"     # 平台登记的 secret（用于算 mac_key）
 CONF_VAD_MAC_KEY: Final = "vad_mac_key"   # 可直接填平台给的 mac_key，留空则由 secret 算
-CONF_VAD_OID: Final = "vad_oid"
+CONF_VAD_OID: Final = "vad_oid"           # 留空则由设备 mac 派生，保证每台 HA 唯一
 CONF_VAD_ENTITIES: Final = "vad_entities"  # 要暴露的 HA entity_id 列表
-
-DEFAULT_VAD_OID: Final = "04E8030100000A01"
 
 DEFAULT_PORT: Final = 8586
 UDP_SEARCH_PORT: Final = 8585           # 本地搜索（广播）端口

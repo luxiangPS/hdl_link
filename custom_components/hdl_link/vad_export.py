@@ -23,7 +23,6 @@ from .const import (
     CONF_VAD_MAC_KEY,
     CONF_VAD_OID,
     CONF_VAD_SECRET,
-    DEFAULT_VAD_OID,
     DOMAIN,
 )
 from .driver_logic import service_calls
@@ -121,7 +120,7 @@ class VadExporter:
         if not mac or not key:
             LOGGER.error("反向控制已启用但缺少 mac / macKey / secret，跳过")
             return
-        oid = str(opts.get(CONF_VAD_OID) or DEFAULT_VAD_OID).strip().upper()
+        oid = str(opts.get(CONF_VAD_OID) or mac).strip().upper()
         entities = self.build_entities(oid)
         if not entities:
             LOGGER.error("反向控制已启用但没有可暴露的实体")

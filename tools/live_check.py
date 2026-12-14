@@ -1,8 +1,7 @@
-"""真机联通自检：直接使用集成内的连接层（不依赖 Home Assistant）。
+"""现场联通自检：直接使用集成内的连接层（不依赖 Home Assistant）。
 
 用法：
-    python live_check.py                 # 默认 192.168.1.150
-    python live_check.py 192.168.1.150
+    python live_check.py <gateway-ip>
 """
 
 from __future__ import annotations
@@ -94,5 +93,7 @@ async def main(host: str) -> int:
 
 
 if __name__ == "__main__":
-    host = sys.argv[1] if len(sys.argv) > 1 else "192.168.1.150"
-    raise SystemExit(asyncio.run(main(host)))
+    if len(sys.argv) < 2:
+        print("用法：python live_check.py <gateway-ip>")
+        raise SystemExit(64)
+    raise SystemExit(asyncio.run(main(sys.argv[1].strip())))

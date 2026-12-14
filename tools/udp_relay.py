@@ -29,7 +29,7 @@ TOPIC_REPLY = b"network_access/request_reply"
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="接入阶段的中继（UDP）")
-    ap.add_argument("--gateway", default="192.168.1.151", help="网关 IP")
+    ap.add_argument("--gateway", required=True, help="网关 IP")
     ap.add_argument("--ha", default=None, help="HA 的 IP（不给则按收到的请求来源学习）")
     ap.add_argument("--port", type=int, default=8585, help="监听端口")
     ap.add_argument("--seconds", type=int, default=0, help="运行时长，0 = 一直跑")

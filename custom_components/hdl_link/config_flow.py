@@ -32,7 +32,6 @@ from .const import (
     CONF_VAD_SECRET,
     DEFAULT_POLL_INTERVAL,
     DEFAULT_PORT,
-    DEFAULT_VAD_OID,
     DOMAIN,
     MAX_POLL_INTERVAL,
     MIN_POLL_INTERVAL,
@@ -399,7 +398,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     return await self.async_step_entities()
         return self.async_show_form(
             step_id="manual",
-            data_schema=vol.Schema({vol.Required(CONF_HOST, default="192.168.1.150"): str}),
+            data_schema=vol.Schema({vol.Required(CONF_HOST, default=""): str}),
             errors=errors,
         )
 
@@ -895,7 +894,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=vol.Schema({vol.Required(CONF_HOST, default=old_host or "192.168.1.150"): str}),
+            data_schema=vol.Schema({vol.Required(CONF_HOST, default=old_host or ""): str}),
             errors=errors,
             description_placeholders={
                 "host": old_host,
@@ -1403,7 +1402,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         if user_input is not None:
             enabled = bool(user_input.get(CONF_VAD_ENABLED, False))
             mac = _norm_hex(user_input.get(CONF_VAD_MAC) or "")
-            oid = _norm_hex(user_input.get(CONF_VAD_OID) or DEFAULT_VAD_OID)
+            oid = _norm_hex(user_input.get(CONF_VAD_OID) or mac)
             secret = str(user_input.get(CONF_VAD_SECRET) or "").strip()
             mac_key = str(user_input.get(CONF_VAD_MAC_KEY) or "").strip()
             entities = [str(e) for e in (user_input.get(CONF_VAD_ENTITIES) or [])]
@@ -1412,7 +1411,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
             # 填了就必须合法，避免关着开关时把错值静默存进 options
             if mac and len(mac) != 16:
                 errors[CONF_VAD_MAC] = "vad_mac"
-            if len(oid) != 16:
+            if oid and len(oid) != 16:
                 errors[CONF_VAD_OID] = "vad_oid"
             if enabled:
                 if not mac:
@@ -1457,7 +1456,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
                         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                     ),
                 vol.Optional(CONF_VAD_OID,
-                             default=str(merged.get(CONF_VAD_OID) or DEFAULT_VAD_OID)):
+                             default=str(merged.get(CONF_VAD_OID) or "")):
                     selector.TextSelector(),
                 vol.Optional(CONF_VAD_ENTITIES, default=list(merged.get(CONF_VAD_ENTITIES) or [])):
                     selector.EntitySelector(

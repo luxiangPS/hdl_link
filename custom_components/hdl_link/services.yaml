@@ -6,13 +6,13 @@ bind:
       name: HDL SID
       description: 功能点/场景/逻辑的 SID，可从日志里的「HDL 场景/逻辑事件未绑定」看到。
       required: true
-      example: "0201036AFD43B20A0A0100011100"
+      example: "<功能点 / 场景 / 逻辑的 SID>"
       selector:
         text:
     entity_id:
       name: HA 实体
       description: 目标实体；传空值表示删除该 SID 的绑定。
-      example: "light.keting"
+      example: "light.living_room"
       selector:
         entity:
     mode:
@@ -55,7 +55,7 @@ scene_bridge:
   fields:
     entity_id:
       name: HA 实体
-      description: 要被 HDL 场景控制的实体，例如 light.keting。
+      description: 要被 HDL 场景控制的实体，例如 light.living_room。
       required: true
       selector:
         entity:

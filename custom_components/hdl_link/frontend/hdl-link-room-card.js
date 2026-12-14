@@ -4570,7 +4570,7 @@ function pickLang(hass) {
 function translateText(s, names) {
   if (!s || !/[\u4e00-\u9fa5]/.test(s)) return s;
   let out = s;
-  // 设备名先占位：像「色温-床头灯」这种名字里带「色温」的，整名翻掉就成了乱码
+  // 设备名先占位：名字里含词表词汇时，整名翻掉会变成半中半英的乱码
   const bag = [];
   if (names && names.length) {
     for (let i = 0; i < names.length; i += 1) {
@@ -4874,7 +4874,7 @@ class RoomView {
     const out = [];
     (this._devices || []).forEach((d) => d && d.name && out.push(String(d.name)));
     (this._unplaced || []).forEach((d) => d && d.name && out.push(String(d.name)));
-    // 长的先占位，「色温-床头灯」要抢在「色温」前面
+    // 长的先占位，短词抢不到长名里的片段
     return Array.from(new Set(out)).sort((a, b) => b.length - a.length);
   }
 

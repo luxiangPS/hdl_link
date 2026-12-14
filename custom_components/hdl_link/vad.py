@@ -250,7 +250,7 @@ class VadBridge:
     async def async_onboard(self, timeout: float = 6.0) -> dict[str, Any]:
         """完成设备接入：先按原值当设备密钥，被拒再退回推导值。
 
-        平台登记的设备密钥通常就是原值，直接原样发送即可（实测 MGWIP.430 接受）。
+        平台登记的设备密钥通常就是原值，直接原样发送即可。
         老平台若只给 secret，则需要按默认方式推导，故先原值、后推导，避免让用户猜。
         """
         keys: list[str] = []

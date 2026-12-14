@@ -52,7 +52,7 @@
       },
       "gateway": {
         "title": "Step 2 of 3 - Choose a gateway",
-        "description": "{account_note}\n\nSearched your LAN automatically: {count} HDL gateway(s) found.\nPick the one to connect and submit; the next step is choosing functions and scenes.\nAn empty list usually means Home Assistant is on another subnet (for example a VM behind NAT): enter the gateway IP below, such as 192.168.1.150, or a subnet such as 192.168.1.0/24 to probe.",
+        "description": "{account_note}\n\nSearched your LAN automatically: {count} HDL gateway(s) found.\nPick the one to connect and submit; the next step is choosing functions and scenes.\nAn empty list usually means Home Assistant is on another subnet (for example a VM behind NAT): enter the gateway IP below, such as 192.168.1.10, or a subnet such as 192.168.1.0/24 to probe.",
         "data": {
           "gateway": "Discovered gateways",
           "manual_host": "Gateway IP or subnet (optional)"
@@ -80,7 +80,7 @@
       "no_functions": "Connected, but no function was returned. Make sure the gateway project has devices configured.",
       "no_selection": "Select at least one function.",
       "need_host": "Pick a gateway from the list, or fill in the gateway IP / subnet.",
-      "invalid_host": "Unrecognized address. Use an IP (e.g. 192.168.1.150) or a subnet (e.g. 192.168.1.0/24).",
+      "invalid_host": "Unrecognized address. Use an IP (e.g. 192.168.1.10) or a subnet (e.g. 192.168.1.0/24).",
       "wrong_gateway": "A different HDL gateway answered on this address (gateway id mismatch). Enter the new address of the original gateway, or add this gateway as a new hub.",
       "cloud_need_credentials": "Enter both the HDL account and password",
       "cloud_auth_failed": "Wrong HDL account or password",
@@ -154,7 +154,7 @@
           "vad_mac": "Device MAC (registered)",
           "vad_secret": "Platform secret (either this or macKey, used as auth.mac_key)",
           "vad_mac_key": "macKey (takes priority when both filled)",
-          "vad_oid": "Device oid (16 hex)",
+          "vad_oid": "Device oid (16 hex, derived from MAC when empty)",
           "vad_entities": "HA entities to expose to HDL"
         }
       },

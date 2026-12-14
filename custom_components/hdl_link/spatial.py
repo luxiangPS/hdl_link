@@ -26,7 +26,6 @@ STORAGE_VERSION = 1
 STORAGE_KEY = "hdl_link.spatial"
 
 DEFAULT_ROOM_HEIGHT = 2.8
-DEFAULT_ROOM_ID = "living"
 DEFAULT_FLOOR_ID = "f1"
 ROOM_GAP = 0.18
 
@@ -332,13 +331,25 @@ class SpatialStore:
     # ---- 初始化 / 迁移 ----
 
     async def async_ensure(self, entity_ids: list[str]) -> dict:
-        """保证至少有一层一房，并把没落位的实体分进去。"""
+        """保证至少有一层。房间不预置：由用户自己加，或主动套用户型模板。"""
         await self.async_load()
 
         if not self.floors:
-            await self.async_apply_template("2b1l", 1, entity_ids, save=False)
-        if self.floor() is None:
-            await self.async_apply_template("2b1l", 1, entity_ids, save=False)
+            # 首次使用只建一层空楼层。以前的版本会自动铺一套「两房一厅」，
+            # 把写死的房间名和尺寸当成用户家的真实布局写进存储——
+            # 用户看到的客厅/主卧并不是他家，所以这里不再预置任何房间。
+            fid = DEFAULT_FLOOR_ID
+            self._data = {
+                "floors": {fid: {"id": fid, "name": "1 层", "rooms": {}}},
+                "order": [fid],
+                "active": fid,
+                "parked": [],
+            }
+        elif self.floor() is None:
+            # 已有楼层但 active 指向了不存在的层：只把当前层指回第一层，不动已有房间
+            order = self.floor_order
+            if order:
+                self._data["active"] = order[0]
 
         await self._distribute(entity_ids)
         await self._drop_stale(entity_ids)
@@ -470,19 +481,8 @@ class SpatialStore:
                         "devices": {},
                     }
             if not rooms:
-                for i, spec in enumerate(build_rooms(TEMPLATES["custom"]["rows"], DEFAULT_ROOM_HEIGHT)):
-                    rid = f"{fid}-r{i + 1}"
-                    rooms[rid] = {
-                        "id": rid,
-                        "name": spec["name"],
-                        "type": spec["type"],
-                        "w": spec["w"],
-                        "d": spec["d"],
-                        "h": spec["h"],
-                        "x": spec["x"],
-                        "z": spec["z"],
-                        "devices": {},
-                    }
+                # 当前层没有房间时，新层也不预置任何房间，保持两层结构一致
+                rooms = {}
             self.floors[fid] = {"id": fid, "name": name or f"{index} 层", "rooms": rooms}
             # 直接写 _data["order"]：floor_order 属性带补写副作用，用它 append 会重复
             self._data.setdefault("order", []).append(fid)
