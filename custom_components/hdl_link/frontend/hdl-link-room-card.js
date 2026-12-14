@@ -1774,7 +1774,8 @@ class RoomScene {
 
     // 地板：木地板为主，厨房卫生间铺瓷砖
     const type0 = String(room.type || '').toLowerCase();
-    const useTile = type0 === 'kitchen' || type0 === 'bath';
+    const storageRoom = type0 === 'storage';
+    const useTile = type0 === 'kitchen' || type0 === 'bath' || storageRoom;
     // 以前每个房间 texture.clone() 一份来设 repeat：clone 出来的是各自独立的显存贴图，
     // 7 个房间等于把 512² 的木纹在地上传了 7 遍（约 10MB）。现在共用同一张贴图，
     // 把重复次数烘进这块地板的 UV——画面完全一样，显存只留一份
@@ -1787,7 +1788,7 @@ class RoomScene {
     uv.needsUpdate = true;
     const floor = new THREE.Mesh(
       floorGeo,
-      std(neon ? (useTile ? NEON_SCENE.tile : NEON_SCENE.floor) : 0xffffff, {
+      std(neon ? (storageRoom ? 0x565d64 : useTile ? NEON_SCENE.tile : NEON_SCENE.floor) : 0xffffff, {
         map: useTile ? TILE_TEX : FLOOR_TEX,
         // 霓虹皮肤下地面当抛光面处理：粗糙度压低才有灯光的反光，木纹不再抢戏
         roughness: neon ? 0.42 : 0.6,
@@ -4479,6 +4480,46 @@ function buildFurniture(room) {
       g.add(furnLine([[w / 2 - 0.3, 1.5, 0], [w / 2 - 0.3, 0, 0]], 0xb9bec2, 0.5));
     });
 
+  } else if (type === 'storage') {
+    // 储物间：两侧各一组通顶柜，靠里一个三层货架，地上两个纸箱
+    [-1, 1].forEach((sx) => {
+      furnPiece(group, sx < 0 ? 'cab-l' : 'cab-r', sx * (X1 - 0.3 - gap), 0, (g) => {
+        const cw = 0.42;
+        const ch = 2.05;
+        const cd = Math.min(1.9, d - 0.5);
+        g.add(furnBox(cw, ch, cd, 0, 0.01, 0, 0xb3aa9c, { r: 0.01, rough: 0.72 }));
+        g.add(furnBox(cw + 0.03, 0.03, cd + 0.02, 0, ch, 0, 0xa79e90, { r: 0.008, rough: 0.6 }));
+        const doors = Math.max(2, Math.round(cd / 0.5));
+        for (let i = 0; i < doors; i += 1) {
+          const zz = -cd / 2 + (i + 0.5) * (cd / doors);
+          g.add(furnBox(0.012, ch * 0.9, 0.012, sx * (cw / 2 + 0.004), ch * 0.05, zz, 0xa09889, { r: 0.002 }));
+          g.add(furnCyl(0.009, 0.009, 0.11, sx * (cw / 2 + 0.022), ch * 0.56, zz, 0x9a9384, { seg: 8, rough: 0.4, metal: 0.2 }));
+        }
+      });
+    });
+    furnPiece(group, 'shelf', 0, Z1 - 0.34 - gap, (g) => {
+      const sw = Math.min(1.5, w * 0.55);
+      const sh = 1.62;
+      const sd = 0.36;
+      [-1, 1].forEach((sx) => {
+        [-1, 1].forEach((sz) => {
+          g.add(furnCyl(0.016, 0.018, sh, sx * (sw / 2 - 0.04), 0, sz * (sd / 2 - 0.03), 0x9aa1a6, { seg: 10, rough: 0.35, metal: 0.5 }));
+        });
+      });
+      [0.42, 0.94, 1.44].forEach((by, idx) => {
+        g.add(furnTop(sw, 0.03, sd, 0, by, 0, 0xaba294, 0xb3aa9c, { r: 0.008 }));
+        const bw = 0.26 - idx * 0.04;
+        [-1, 1].forEach((sx) => {
+          g.add(furnBox(bw, 0.16 - idx * 0.02, 0.24, sx * (sw / 4), by + 0.02, 0, 0xa89a83, { r: 0.006, rough: 0.8 }));
+        });
+      });
+    });
+    furnPiece(group, 'cartons', X0 + 0.9, Z1 - 0.62 - gap, (g) => {
+      g.add(furnBox(0.34, 0.28, 0.32, 0, 0.02, 0, 0xb59973, { r: 0.004, rough: 0.85 }));
+      g.add(furnBox(0.34, 0.02, 0.06, 0, 0.29, 0, 0x9d7f5c, { r: 0.002, rough: 0.85 }));
+      g.add(furnBox(0.28, 0.22, 0.26, 0.06, 0.32, -0.02, 0xab8f68, { r: 0.004, rough: 0.85 }));
+    });
+
   } else {
     // 其他房型：一条矮柜兜底，免得太空
     furnPiece(group, 'low', 0, Z1 - 0.26 - gap, (g) => {
@@ -4700,6 +4741,7 @@ const EN_PHRASES = [
   ['厨房', 'Kitchen'],
   ['卫生间', 'Bathroom'],
   ['阳台', 'Balcony'],
+  ['储物间', 'Storage room'],
   ['过道', 'Hallway'],
   ['其他', 'Other'],
   ['全部房间', 'All rooms'],
@@ -5351,6 +5393,7 @@ class RoomView {
               <option value="dining">餐厅</option>
               <option value="study">书房</option>
               <option value="balcony">阳台</option>
+              <option value="storage">储物间</option>
               <option value="hallway">过道</option>
             </select>
           </label>

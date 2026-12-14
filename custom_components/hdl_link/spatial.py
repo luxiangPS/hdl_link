@@ -68,6 +68,7 @@ ROOM_KEYWORDS: dict[str, tuple[str, ...]] = {
     "bath": ("卫生间", "浴室", "洗手间", "主卫", "客卫", "bath"),
     "balcony": ("阳台", "balcony"),
     "hall": ("走廊", "通道", "玄关", "过道", "hall"),
+    "storage": ("储物", "储藏", "杂物", "衣帽间", "设备间", "工具间", "storage"),
 }
 
 # 户型模板：每一行是从左到右的房间 (名称, 类型, 宽, 深)
@@ -239,24 +240,26 @@ def build_cloud_space(rows: list[dict]) -> dict[str, Any]:
         name = str(row.get("roomName") or "").strip() or f"{index} 层"
         floors[fid] = {"id": fid, "name": name, "rooms": {}}
         order.append(fid)
-        parent_to_floor[str(row.get("uid") or "")] = fid
+        # 下级房间的 parentId 可能填楼层的 uid，也可能填楼层的 roomId，两种都认
+        for key in ("uid", "roomId"):
+            parent = str(row.get(key) or "").strip()
+            if parent:
+                parent_to_floor[parent] = fid
 
     counters = {fid: 0 for fid in order}
     for row in rooms_raw:
-        name = str(row.get("roomName") or "").strip()
-        if not name:
-            continue
-        # parentId 指向楼层 uid；对不上就落到第一层，宁可位置不准也不丢房间
-        fid = parent_to_floor.get(str(row.get("parentId") or "")) or order[0]
+        # parentId 指向楼层；对不上就落到第一层，宁可位置不准也不丢房间
+        fid = parent_to_floor.get(str(row.get("parentId") or "").strip()) or order[0]
         counters[fid] += 1
         seq = counters[fid]
         rid = f"{fid}-r{seq}"
+        name = str(row.get("roomName") or "").strip() or f"房间 {seq}"
         col = (seq - 1) % CLOUD_ROW_COLS
         line = (seq - 1) // CLOUD_ROW_COLS
         floors[fid]["rooms"][rid] = {
             "id": rid,
             "name": name,
-            "type": "room",
+            "type": _guess_type(name) or "room",
             "w": CLOUD_ROOM_W,
             "d": CLOUD_ROOM_D,
             "h": DEFAULT_ROOM_HEIGHT,
@@ -279,29 +282,58 @@ def _guess_type(name: str) -> str:
 
 
 def _overlaps(x: float, z: float, w: float, d: float, room: dict) -> bool:
-    """新房间摆在这一格会不会压到已有房间。"""
+    """新房间摆在这一格会不会压到已有房间（刚好挨着不算压，留一条缝即可）。"""
+    limit = ROOM_GAP - 0.002
     return abs(float(room.get("x") or 0.0) - x) < (
         float(room.get("w") or 0.0) + w
-    ) / 2 + ROOM_GAP and abs(float(room.get("z") or 0.0) - z) < (
+    ) / 2 + limit and abs(float(room.get("z") or 0.0) - z) < (
         float(room.get("d") or 0.0) + d
-    ) / 2 + ROOM_GAP
+    ) / 2 + limit
 
 
-def _free_slot(rooms: list[dict]) -> tuple[float, float]:
-    """按 3 个一行的网格找一格没被占的空位；都占满就接在最下面一行之下。"""
-    for line in range(24):
-        for col in range(CLOUD_ROW_COLS):
-            x = col * (CLOUD_ROOM_W + ROOM_GAP) + CLOUD_ROOM_W / 2
-            z = line * (CLOUD_ROOM_D + ROOM_GAP)
+def _pack_slots(rooms: list[dict], count: int) -> list[tuple[float, float]]:
+    """给一批新房间统一排位置：贴着现有布局右侧竖直成列，一列排满再换下一列。
+
+    成批排位而不是一间一间塞空当，新房间才会排成整齐的一条、边线对齐，
+    不会零散地围绕在主体四周，看着像两块飞地。
+    """
+    if count <= 0:
+        return []
+    if not rooms:
+        return [
+            (
+                _r((i % CLOUD_ROW_COLS) * (CLOUD_ROOM_W + ROOM_GAP) + CLOUD_ROOM_W / 2),
+                _r((i // CLOUD_ROW_COLS) * (CLOUD_ROOM_D + ROOM_GAP)),
+            )
+            for i in range(count)
+        ]
+
+    min_x = min(float(r.get("x") or 0.0) - float(r.get("w") or 0.0) / 2 for r in rooms)
+    max_x = max(float(r.get("x") or 0.0) + float(r.get("w") or 0.0) / 2 for r in rooms)
+    max_z = max(float(r.get("z") or 0.0) + float(r.get("d") or 0.0) / 2 for r in rooms)
+
+    slots: list[tuple[float, float]] = []
+    occupied: list[dict] = list(rooms)
+    span = max_x - min_x
+    # 一行最多放几间：按主体宽度算，放不下就换到下面一行
+    per_line = max(1, int((span + ROOM_GAP) // (CLOUD_ROOM_W + ROOM_GAP)))
+    center_x = (min_x + max_x) / 2
+    z = max_z + ROOM_GAP + CLOUD_ROOM_D / 2
+    guard = 0
+    while len(slots) < count and guard < 40:
+        guard += 1
+        n = min(count - len(slots), per_line)
+        total_w = n * (CLOUD_ROOM_W + ROOM_GAP) - ROOM_GAP
+        x = center_x - total_w / 2 + CLOUD_ROOM_W / 2
+        for _ in range(n):
             if all(
-                not _overlaps(x, z, CLOUD_ROOM_W, CLOUD_ROOM_D, room) for room in rooms
+                not _overlaps(x, z, CLOUD_ROOM_W, CLOUD_ROOM_D, room) for room in occupied
             ):
-                return _r(x), _r(z)
-    bottom = max(
-        (float(r.get("z") or 0.0) + float(r.get("d") or 0.0) / 2 for r in rooms),
-        default=0.0,
-    )
-    return _r(CLOUD_ROOM_W / 2), _r(bottom + ROOM_GAP + CLOUD_ROOM_D / 2)
+                slots.append((_r(x), _r(z)))
+                occupied.append({"x": x, "z": z, "w": CLOUD_ROOM_W, "d": CLOUD_ROOM_D})
+            x += CLOUD_ROOM_W + ROOM_GAP
+        z += CLOUD_ROOM_D + ROOM_GAP
+    return slots
 
 
 def merge_cloud_space(
@@ -371,6 +403,7 @@ def merge_cloud_space(
             floor["name"] = cloud_name
             renamed += 1
         taken: set[str] = set()
+        pending: list[dict] = []
         for cloud_room in skeleton["floors"][fid]["rooms"].values():
             name = cloud_room["name"]
             local = next(
@@ -399,16 +432,22 @@ def merge_cloud_space(
                     local["name"] = name
                     renamed += 1
                 continue
+            pending.append(cloud_room)
+
+        # 这一层新来的房间统一排位，排成整齐的一列，再逐个建出来
+        if not pending:
+            continue
+        slots = _pack_slots(list(floor["rooms"].values()), len(pending))
+        for cloud_room, (x, z) in zip(pending, slots):
             seq = len(floor["rooms"]) + 1
             rid = f"{mapping[fid]}-r{seq}"
             while rid in floor["rooms"]:
                 seq += 1
                 rid = f"{mapping[fid]}-r{seq}"
-            x, z = _free_slot(list(floor["rooms"].values()))
             floor["rooms"][rid] = {
                 "id": rid,
-                "name": name,
-                "type": _guess_type(name) or "room",
+                "name": cloud_room["name"],
+                "type": _guess_type(cloud_room["name"]) or "room",
                 "w": CLOUD_ROOM_W,
                 "d": CLOUD_ROOM_D,
                 "h": DEFAULT_ROOM_HEIGHT,
@@ -590,6 +629,8 @@ class SpatialStore:
         房间名称跟着云端走，尺寸、坐标、已摆的设备都保留。
         """
         await self.async_load()
+        if not rows:
+            return 0
         synced = self._data.get("cloud")
         if isinstance(synced, dict) and str(synced.get("home_id") or "") == str(home_id):
             return 0
