@@ -29,6 +29,11 @@ DEFAULT_ROOM_HEIGHT = 2.8
 DEFAULT_FLOOR_ID = "f1"
 ROOM_GAP = 0.18
 
+# 云端空间只给名称和层级，不给尺寸：首次同步按这套默认值先铺开，用户在空间视图里再改
+CLOUD_ROOM_W = 3.6
+CLOUD_ROOM_D = 3.2
+CLOUD_ROW_COLS = 3
+
 # 实体域 → 默认贴附面。灯和风扇挂天花板，空调/开关上新墙，窗帘挂左墙。
 SURFACE_BY_DOMAIN: dict[str, str] = {
     "light": "ceiling",
@@ -214,6 +219,215 @@ def build_rooms(rows: list[list[tuple[str, str, float, float]]], height: float) 
     return rooms
 
 
+def build_cloud_space(rows: list[dict]) -> dict[str, Any]:
+    """云端空间表（FLOOR / ROOM + parentId）→ 本地楼层与房间。
+
+    平台只给名称和层级，不给房间尺寸，所以每间房用同一套默认尺寸，
+    按 3 个一行铺开；房间名与楼层名直接沿用云端，用户在空间视图里可以再改。
+    """
+    floors_raw = [row for row in rows if str(row.get("roomType") or "").upper() == "FLOOR"]
+    rooms_raw = [row for row in rows if str(row.get("roomType") or "").upper() != "FLOOR"]
+    # 住宅里没有楼层这一级时，所有房间都归到唯一的 1 层
+    if not floors_raw:
+        floors_raw = [{"uid": "", "roomName": "1 层"}]
+
+    floors: dict[str, dict] = {}
+    order: list[str] = []
+    parent_to_floor: dict[str, str] = {}
+    for index, row in enumerate(floors_raw, 1):
+        fid = f"f{index}"
+        name = str(row.get("roomName") or "").strip() or f"{index} 层"
+        floors[fid] = {"id": fid, "name": name, "rooms": {}}
+        order.append(fid)
+        parent_to_floor[str(row.get("uid") or "")] = fid
+
+    counters = {fid: 0 for fid in order}
+    for row in rooms_raw:
+        name = str(row.get("roomName") or "").strip()
+        if not name:
+            continue
+        # parentId 指向楼层 uid；对不上就落到第一层，宁可位置不准也不丢房间
+        fid = parent_to_floor.get(str(row.get("parentId") or "")) or order[0]
+        counters[fid] += 1
+        seq = counters[fid]
+        rid = f"{fid}-r{seq}"
+        col = (seq - 1) % CLOUD_ROW_COLS
+        line = (seq - 1) // CLOUD_ROW_COLS
+        floors[fid]["rooms"][rid] = {
+            "id": rid,
+            "name": name,
+            "type": "room",
+            "w": CLOUD_ROOM_W,
+            "d": CLOUD_ROOM_D,
+            "h": DEFAULT_ROOM_HEIGHT,
+            "x": _r(col * (CLOUD_ROOM_W + ROOM_GAP) + CLOUD_ROOM_W / 2),
+            "z": _r(line * (CLOUD_ROOM_D + ROOM_GAP)),
+            "devices": {},
+        }
+
+    return {"floors": floors, "order": order, "active": order[0] if order else None}
+
+
+def _guess_type(name: str) -> str:
+    """按名字里的关键词猜房间类型，用来把云端房间对上本地同类房间。"""
+    low = name.lower()
+    for room_type, words in ROOM_KEYWORDS.items():
+        for word in words:
+            if word and word.lower() in low:
+                return room_type
+    return ""
+
+
+def _overlaps(x: float, z: float, w: float, d: float, room: dict) -> bool:
+    """新房间摆在这一格会不会压到已有房间。"""
+    return abs(float(room.get("x") or 0.0) - x) < (
+        float(room.get("w") or 0.0) + w
+    ) / 2 + ROOM_GAP and abs(float(room.get("z") or 0.0) - z) < (
+        float(room.get("d") or 0.0) + d
+    ) / 2 + ROOM_GAP
+
+
+def _free_slot(rooms: list[dict]) -> tuple[float, float]:
+    """按 3 个一行的网格找一格没被占的空位；都占满就接在最下面一行之下。"""
+    for line in range(24):
+        for col in range(CLOUD_ROW_COLS):
+            x = col * (CLOUD_ROOM_W + ROOM_GAP) + CLOUD_ROOM_W / 2
+            z = line * (CLOUD_ROOM_D + ROOM_GAP)
+            if all(
+                not _overlaps(x, z, CLOUD_ROOM_W, CLOUD_ROOM_D, room) for room in rooms
+            ):
+                return _r(x), _r(z)
+    bottom = max(
+        (float(r.get("z") or 0.0) + float(r.get("d") or 0.0) / 2 for r in rooms),
+        default=0.0,
+    )
+    return _r(CLOUD_ROOM_W / 2), _r(bottom + ROOM_GAP + CLOUD_ROOM_D / 2)
+
+
+def merge_cloud_space(
+    rows: list[dict], current: dict[str, Any]
+) -> tuple[dict[str, Any], int, int]:
+    """把云端空间并进现有布局，返回 (空间, 新增房间数, 改名房间数)。
+
+    合并而不是覆盖：同名（或同类）房间沿用本地的尺寸、坐标和已摆的设备，
+    只把名字同步成云端的；云端多出来的房间按默认尺寸补到空位上；
+    本地独有的房间保留，不因为云端没有就删。用户精心调过的户型因此不会被打乱。
+    """
+    floors_now: dict[str, dict] = current.get("floors") or {}
+    if not any((floor or {}).get("rooms") for floor in floors_now.values()):
+        space = build_cloud_space(rows)
+        total = sum(len(f.get("rooms") or {}) for f in space["floors"].values())
+        return space, total, 0
+
+    skeleton = build_cloud_space(rows)
+    cloud_order = list(skeleton["order"])
+    local_order = [fid for fid in (current.get("order") or []) if fid in floors_now]
+    for fid in floors_now:
+        if fid not in local_order:
+            local_order.append(fid)
+
+    # 楼层对楼层：先按名字认，再按顺序补；云端多出来的楼层新建
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for fid in cloud_order:
+        name = skeleton["floors"][fid]["name"]
+        target = next(
+            (
+                lid
+                for lid in local_order
+                if lid not in used and str(floors_now[lid].get("name") or "") == name
+            ),
+            None,
+        )
+        if target is None:
+            target = next((lid for lid in local_order if lid not in used), None)
+        if target is not None:
+            mapping[fid] = target
+            used.add(target)
+    counter = len(floors_now)
+    for fid in cloud_order:
+        if fid in mapping:
+            continue
+        counter += 1
+        new_id = f"f{counter}"
+        while new_id in floors_now:
+            counter += 1
+            new_id = f"f{counter}"
+        floors_now[new_id] = {
+            "id": new_id,
+            "name": skeleton["floors"][fid]["name"],
+            "rooms": {},
+        }
+        mapping[fid] = new_id
+        used.add(new_id)
+
+    added = 0
+    renamed = 0
+    for fid in cloud_order:
+        floor = floors_now[mapping[fid]]
+        floor["rooms"] = floor.get("rooms") or {}
+        cloud_name = skeleton["floors"][fid]["name"]
+        if str(floor.get("name") or "") != cloud_name:
+            floor["name"] = cloud_name
+            renamed += 1
+        taken: set[str] = set()
+        for cloud_room in skeleton["floors"][fid]["rooms"].values():
+            name = cloud_room["name"]
+            local = next(
+                (
+                    room
+                    for room in floor["rooms"].values()
+                    if room["id"] not in taken and str(room.get("name") or "") == name
+                ),
+                None,
+            )
+            if local is None:
+                guess = _guess_type(name)
+                if guess:
+                    local = next(
+                        (
+                            room
+                            for room in floor["rooms"].values()
+                            if room["id"] not in taken
+                            and str(room.get("type") or "") == guess
+                        ),
+                        None,
+                    )
+            if local is not None:
+                taken.add(local["id"])
+                if str(local.get("name") or "") != name:
+                    local["name"] = name
+                    renamed += 1
+                continue
+            seq = len(floor["rooms"]) + 1
+            rid = f"{mapping[fid]}-r{seq}"
+            while rid in floor["rooms"]:
+                seq += 1
+                rid = f"{mapping[fid]}-r{seq}"
+            x, z = _free_slot(list(floor["rooms"].values()))
+            floor["rooms"][rid] = {
+                "id": rid,
+                "name": name,
+                "type": _guess_type(name) or "room",
+                "w": CLOUD_ROOM_W,
+                "d": CLOUD_ROOM_D,
+                "h": DEFAULT_ROOM_HEIGHT,
+                "x": x,
+                "z": z,
+                "devices": {},
+            }
+            added += 1
+
+    order = [lid for lid in local_order if lid in floors_now]
+    for lid in floors_now:
+        if lid not in order:
+            order.append(lid)
+    active = current.get("active")
+    if active not in floors_now:
+        active = order[0] if order else None
+    return {"floors": floors_now, "order": order, "active": active}, added, renamed
+
+
 def _match_room(name: str, rooms: list[dict]) -> str | None:
     """按名字里的房间关键词挑房间，挑不到返回 None。"""
     for room in rooms:
@@ -255,11 +469,14 @@ class SpatialStore:
                 if fid not in order:
                     order.append(fid)
             active = data.get("active") if data.get("active") in floors else order[0]
+            cloud = data.get("cloud")
             return {
                 "floors": floors,
                 "order": order,
                 "active": active,
                 "parked": [e for e in (data.get("parked") or []) if isinstance(e, str)],
+                # 云端空间同步过一次就记住是哪个住宅，重装/重启不再重复拉
+                "cloud": cloud if isinstance(cloud, dict) else {},
             }
 
         rooms = data.get("rooms")
@@ -287,9 +504,10 @@ class SpatialStore:
                 "order": [DEFAULT_FLOOR_ID],
                 "active": DEFAULT_FLOOR_ID,
                 "parked": [e for e in (data.get("parked") or []) if isinstance(e, str)],
+                "cloud": data.get("cloud") if isinstance(data.get("cloud"), dict) else {},
             }
 
-        return {"floors": {}, "order": [], "active": None, "parked": []}
+        return {"floors": {}, "order": [], "active": None, "parked": [], "cloud": {}}
 
     async def async_save(self) -> None:
         await self._store.async_save(self._data)
@@ -364,6 +582,33 @@ class SpatialStore:
                 for eid, pos in (room.get("devices") or {}).items():
                     found[eid] = (room["id"], pos)
         return found
+
+    async def async_sync_cloud(self, home_id: Any, rows: list[dict]) -> int:
+        """按住宅把云端空间并进本地，只做一次，返回改动条数（0 表示没有变化）。
+
+        同一住宅同步过就不再拉；第一次同步是合并而不是覆盖：
+        房间名称跟着云端走，尺寸、坐标、已摆的设备都保留。
+        """
+        await self.async_load()
+        synced = self._data.get("cloud")
+        if isinstance(synced, dict) and str(synced.get("home_id") or "") == str(home_id):
+            return 0
+        space, added, renamed = merge_cloud_space(rows, self._data)
+        if not space["floors"]:
+            return 0
+        self._data["floors"] = space["floors"]
+        self._data["order"] = space["order"]
+        self._data["active"] = space["active"]
+        self._data.setdefault("parked", [])
+        total = sum(len(floor.get("rooms") or {}) for floor in space["floors"].values())
+        self._data["cloud"] = {
+            "home_id": str(home_id),
+            "rooms": total,
+            "added": added,
+            "renamed": renamed,
+        }
+        await self.async_save()
+        return added + renamed
 
     async def _distribute(self, entity_ids: list[str]) -> None:
         """把还没落位的实体按名字分到对应房间，再按面均分。"""

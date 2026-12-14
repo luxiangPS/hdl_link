@@ -31,6 +31,10 @@ REGION_PATH = "/smart-footstone/region/regionByUserAccount"
 LOGIN_PATH = "/basis-footstone/mgmt/user/oauth/login"
 HOME_LIST_PATH = "/home-wisdom/program/home/list"
 APPLY_SECRET_PATH = "/iot-cloud/mgmt/community/houseExtend/applyLocalSecret"
+#: 住宅下的空间表：楼层（FLOOR）与房间（ROOM）同在这张表里，靠 parentId 串
+ROOM_LIST_PATH = "/home-wisdom/program/room/list"
+#: 一次拉满，正常住宅不会超过这个数；真超了按 totalPage 继续翻
+ROOM_PAGE_SIZE = 200
 
 TIMEOUT = aiohttp.ClientTimeout(total=25)
 
@@ -157,10 +161,30 @@ def house_options(data: Any) -> list[dict[str, Any]]:
     return result
 
 
+def room_rows(data: Any) -> list[dict[str, Any]]:
+    """房间表的响应体 → 原始行数组。"""
+    items = data
+    if isinstance(data, dict):
+        for key in ("list", "records", "rows"):
+            if isinstance(data.get(key), list):
+                items = data[key]
+                break
+    if not isinstance(items, list):
+        return []
+    return [row for row in items if isinstance(row, dict)]
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return 0
+
+
 class HdlCloud:
     """云端会话：令牌有效期内复用，过期才需要重新登录。"""
 
-    def __init__(self, hass: HomeAssistant | None = None) -> None:
+    def __init__(self, hass: HomeAssistant | None = None, *, read_creds: bool = True) -> None:
         # hass 允许为空：纯逻辑（令牌/住宅匹配）不需要 HTTP 会话
         self._hass = hass
         self._session = async_get_clientsession(hass) if hass is not None else None
@@ -168,7 +192,9 @@ class HdlCloud:
         self._region = DEFAULT_REGION_URL
         self._app_key = ""
         self._app_secret = ""
-        if hass is not None:
+        # 只读令牌（from_state）时先不碰磁盘：文件读取是阻塞调用，
+        # 在事件循环里 open 会被 HA 记一条 blocking call，真正需要签名时再懒加载
+        if hass is not None and read_creds:
             self._app_key, self._app_secret = load_credentials(hass.config.config_dir)
         self._token = ""
         self._account = ""
@@ -197,7 +223,7 @@ class HdlCloud:
 
     @classmethod
     def from_state(cls, hass: HomeAssistant | None, state: dict[str, Any]) -> "HdlCloud":
-        client = cls(hass)
+        client = cls(hass, read_creds=False)
         client._account = str(state.get("account") or "")
         client._token = str(state.get("token") or "")
         client._expires_at = float(state.get("expires_at") or 0)
@@ -263,7 +289,18 @@ class HdlCloud:
         self._require_credentials()
         return signed(params, self._app_secret, self._app_key)
 
+    async def async_prepare(self) -> None:
+        """把签名凭据先读进内存（走 executor），后面签名时就不用在事件循环里读文件。"""
+        if self._app_key and self._app_secret:
+            return
+        if self._hass is None:
+            return
+        self._app_key, self._app_secret = await self._hass.async_add_executor_job(
+            load_credentials, self._hass.config.config_dir
+        )
+
     async def async_region(self, account: str) -> str:
+        await self.async_prepare()
         body = self._signed({"account": account})
         data = await self._post(CENTRE_URL + REGION_PATH, body)
         if isinstance(data, dict) and data.get("regionUrl"):
@@ -297,6 +334,27 @@ class HdlCloud:
     async def async_houses(self) -> list[dict[str, Any]]:
         data = await self._post(self._region + HOME_LIST_PATH, {"homeType": "ALL"}, auth=True)
         return house_options(data)
+
+    async def async_rooms(self, home_id: Any) -> list[dict[str, Any]]:
+        """按住宅 id 拉空间表：楼层与房间都在里面，靠 parentId 认层级。"""
+        rows: list[dict[str, Any]] = []
+        page = 1
+        while page <= 20:
+            body = {
+                "homeId": home_id,
+                "pageNo": page,
+                "pageSize": ROOM_PAGE_SIZE,
+                "sort": "id",
+                "order": "ascending",
+            }
+            data = await self._post(self._region + ROOM_LIST_PATH, body, auth=True)
+            page_rows = room_rows(data)
+            rows.extend(page_rows)
+            total_page = _as_int(data.get("totalPage")) if isinstance(data, dict) else 0
+            if not page_rows or page >= max(1, total_page) or len(page_rows) < ROOM_PAGE_SIZE:
+                break
+            page += 1
+        return rows
 
     async def async_apply_secret(self, house_id: Any) -> str:
         body = self._signed({"houseId": house_id})

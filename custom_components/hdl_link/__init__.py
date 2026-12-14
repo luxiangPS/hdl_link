@@ -26,7 +26,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 
 from . import websocket_api as hdl_ws
-from .const import CONF_ENTITIES, CONF_GW_ID, CONF_SCENES, DOMAIN, MANUFACTURER
+from .const import CONF_ENTITIES, CONF_GW_ID, CONF_HOME_ID, CONF_SCENES, DOMAIN, MANUFACTURER
 from .coordinator import HdlCoordinator
 from .protocol import LinkError
 from .vad_export import VadExporter
@@ -172,6 +172,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_prune_orphan_entities(hass, entry)
     await _async_purge_spatial(hass)
+    await _async_sync_cloud_space(hass, entry)
     await _async_sync_areas(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
@@ -287,6 +288,51 @@ async def _async_purge_spatial(hass: HomeAssistant) -> int:
     if removed:
         LOGGER.info("空间视图清理了 %d 个已移除的设备", removed)
     return removed
+
+
+async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """首次接入：按网关所属住宅把云端空间名称同步成本地楼层与房间。
+
+    云端只有名称和层级，没有房间尺寸，所以每间房先按默认尺寸铺开，
+    用户之后在空间视图里调宽深、摆家具。
+    - 没登录云端 / 没有 homeId：直接跳过，不影响接入
+    - 本地已经有房间：只记录住宅，不覆盖用户自己的布局
+    - 任何失败只记日志，绝不阻断网关连接
+    """
+    from .cloud import HdlCloudError, async_load_session
+    from .spatial import SpatialStore
+
+    home_id = str(entry.data.get(CONF_HOME_ID) or "").strip()
+    if not home_id:
+        LOGGER.debug("条目没有 homeId，跳过云端空间同步")
+        return
+
+    client = await async_load_session(hass)
+    if client is None:
+        LOGGER.debug("没有可用的云端登录会话，跳过云端空间同步")
+        return
+
+    try:
+        rows = await client.async_rooms(home_id)
+    except HdlCloudError as err:
+        LOGGER.warning("拉取住宅 %s 的空间失败: %s %s", home_id, err.code, err.message)
+        return
+    if not rows:
+        LOGGER.debug("住宅 %s 在云端没有房间记录", home_id)
+        return
+
+    store = SpatialStore(hass)
+    try:
+        written = await store.async_sync_cloud(home_id, rows)
+    except Exception as err:  # noqa: BLE001 - 存储异常不能连累集成
+        LOGGER.warning("写入云端空间失败: %s", err)
+        return
+    if written:
+        LOGGER.info(
+            "已按住宅 %s 同步云端空间：云端 %d 条记录，本地改动 %d 处", home_id, len(rows), written
+        )
+    else:
+        LOGGER.debug("住宅 %s 的空间与本地一致，无需改动", home_id)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
