@@ -84,6 +84,13 @@ const CSS = `
   }
   .scene { position: absolute; inset: 0; }
   .scene canvas { display: block; width: 100% !important; height: 100% !important; }
+  /* 暗场四周的径向渐隐：屏幕边缘压到近黑，视线自然收到房子上，
+     这一层是 CSS 画的，不吃 GPU 也不进渲染管线 */
+  .wrap.neon .scene::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    background:
+      radial-gradient(115% 85% at 50% 45%, transparent 34%, rgba(4,8,14,.42) 72%, rgba(2,4,9,.78) 100%);
+  }
   .labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
   /* 拖动视角时名字先淡出：跟着 60 帧重排几十个标签比渲染本身还贵 */
   .labels.dragging .lbl { opacity: 0 !important; transition: opacity .08s; }
@@ -530,6 +537,24 @@ function tileTex() {
 }
 
 const HALO_TEX = radialTex('rgba(255,255,255,.95)', 'rgba(200,235,255,.28)');
+// 暗场背景：上深蓝、下近黑的竖向渐变。纯色背景会把房子压成一张贴纸，
+// 有渐变才有"站在夜空里看一栋楼"的空间感
+function bgGradientTex() {
+  const c = document.createElement('canvas');
+  c.width = 2;
+  c.height = 256;
+  const g = c.getContext('2d');
+  const lg = g.createLinearGradient(0, 0, 0, 256);
+  lg.addColorStop(0, '#13233f');
+  lg.addColorStop(0.42, '#0a1324');
+  lg.addColorStop(1, '#04070d');
+  g.fillStyle = lg;
+  g.fillRect(0, 0, 2, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const NEON_BG = bgGradientTex();
 const GLOW_TEX = radialTex('rgba(255,255,255,1)', 'rgba(170,235,255,.35)');
 const RING_TEX = ringTex();
 const FLOOR_TEX = floorTex();
@@ -727,15 +752,22 @@ const UI_NEON = [
 
 // 霓虹皮肤下的场景配色：墙是深蓝灰，地板压暗到能反光，描边交给青色
 const NEON_SCENE = {
-  bg: 0x05080d,
+  bg: 0x070c16,
   wallIn: 0x1b2634,
   wallOut: 0x121a24,
   wallSide: 0x0e1520,
   wallTop: 0x27384a,
-  floor: 0x59646f,
-  tile: 0x414a55,
+  floor: 0x8a97a7,
+  tile: 0x7c8898,
   edge: 0x4fe3ff,
   planFill: 0x0a1017,
+  // 墙体当成"玻璃盒子"：极低不透明度 + 只留棱线，整栋楼能一眼看穿，
+  // 这是数字孪生观感和"实心小房子"的分水岭
+  wallAlpha: 0.14,
+  // 场地网格与远端雾化的地面
+  gridColor: 0x2f9fd6,
+  gridFade: 0.3,
+  ground: 0x060a12,
 };
 
 // 当前钟点落在哪两个关键帧之间
@@ -949,7 +981,7 @@ class RoomScene {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xe4e7e9);
+    this.scene.background = NEON_BG;
     // 注意：正交相机的机位离场景很远，任何雾都会把整栋房子染成背景灰，写实场景不要雾
 
     this.camera = new THREE.OrthographicCamera(-5, 5, 3, -3, 0.1, 300);
@@ -1200,22 +1232,21 @@ class RoomScene {
 
     if (neon) {
       // 霓虹皮肤不吃钟点：固定一套冷光，灯亮起来才有对比，也才像 NeonPlan
-      if (this.scene.background && this.scene.background.isColor) {
-        this.scene.background.set(NEON_SCENE.bg);
-      } else {
-        this.scene.background = new THREE.Color(NEON_SCENE.bg);
-      }
-      this.renderer.toneMappingExposure = plan ? 1.0 : 1.05;
+      // 背景用渐变贴图而不是纯色，切换楼层/换皮肤来回切也不会闪白
+      if (this.scene.background !== NEON_BG) this.scene.background = NEON_BG;
+      this.renderer.toneMappingExposure = plan ? 1.08 : 1.2;
       if (this.keyLight) {
-        this.keyLight.color.set(0xbcd6ff);
-        this.keyLight.intensity = plan ? 1.9 : 1.35;
+        this.keyLight.color.set(0xd6e6ff);
+        this.keyLight.intensity = plan ? 2.1 : 2.05;
         this.keyLight.castShadow = !plan;
       }
-      if (this.hemiLight) this.hemiLight.intensity = plan ? 0.85 : 0.6;
-      if (this.ambLight) this.ambLight.intensity = plan ? 0.45 : 0.34;
+      // 墙做成玻璃之后不再挡光，室内亮度全靠这三盏：环境光托底、半球光给上下色差、
+      // 冷补光勾家具的背光面。数值比实心墙时代整体抬高，否则屋里是一团黑
+      if (this.hemiLight) this.hemiLight.intensity = plan ? 1.05 : 1.1;
+      if (this.ambLight) this.ambLight.intensity = plan ? 0.7 : 0.78;
       if (this.fillLight) {
-        this.fillLight.intensity = plan ? 0.4 : 0.5;
-        this.fillLight.color.set(0x5aa0ff);
+        this.fillLight.intensity = plan ? 0.5 : 0.8;
+        this.fillLight.color.set(0x7fb6ff);
       }
       if (this.hooks.onSky) this.hooks.onSky(sky);
       const planChangedN = this._planShadow !== plan;
@@ -1538,7 +1569,127 @@ class RoomScene {
     this._clearShell();
     this.rooms.forEach((room) => this._buildRoom(room));
     this._buildPlanFill();
+    this._buildSite();
     this._dirtyShadow();
+  }
+
+  /* ---- 场地：发光网格地平线，让房子"落"在一片无边暗场里 ---- */
+  _buildSite() {
+    if (this._site) {
+      this.scene.remove(this._site);
+      this._site.traverse((o) => {
+        if (o.isMesh) {
+          o.geometry.dispose();
+          o.material.dispose();
+        }
+      });
+      this._site = null;
+    }
+    if (this.skin !== 'neon' || this.viewMode === 'plan' || !this.rooms.length) return;
+
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let z0 = Infinity;
+    let z1 = -Infinity;
+    this.rooms.forEach((r) => {
+      x0 = Math.min(x0, r.x - r.w / 2);
+      x1 = Math.max(x1, r.x + r.w / 2);
+      z0 = Math.min(z0, r.z - r.d / 2);
+      z1 = Math.max(z1, r.z + r.d / 2);
+    });
+    const cx = (x0 + x1) / 2;
+    const cz = (z0 + z1) / 2;
+    const span = Math.max(x1 - x0, z1 - z0) * 2.3;
+    const group = new THREE.Group();
+
+    // 建筑底板：比全部房间外扩 0.55 m 的托盘。房间之间那 0.2~0.6 m 的缝、
+    // 走道、门口都落在它上面——没有它，7 间房就是 7 块漂浮的板子
+    const pad = 0.55;
+    const bw = x1 - x0 + pad * 2;
+    const bd = z1 - z0 + pad * 2;
+    const tray = new THREE.Mesh(
+      new THREE.BoxGeometry(bw, 0.05, bd),
+      new THREE.MeshStandardMaterial({ color: 0x1c2836, roughness: 0.9, metalness: 0.06 })
+    );
+    tray.position.set(cx, -0.065, cz);
+    tray.receiveShadow = true;
+    group.add(tray);
+    // 底板外沿一圈亮线，整栋楼在暗场里有了"轮廓线"
+    const trayEdge = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(cx - bw / 2, -0.038, cz - bd / 2),
+        new THREE.Vector3(cx + bw / 2, -0.038, cz - bd / 2),
+        new THREE.Vector3(cx + bw / 2, -0.038, cz + bd / 2),
+        new THREE.Vector3(cx - bw / 2, -0.038, cz + bd / 2),
+      ]),
+      new THREE.LineBasicMaterial({
+        color: NEON_SCENE.edge,
+        transparent: true,
+        opacity: 0.4,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    group.add(trayEdge);
+
+    // 托底：压到近黑的一块面，网格线才有东西可叠
+    const base = new THREE.Mesh(
+      new THREE.PlaneGeometry(span, span),
+      new THREE.MeshBasicMaterial({
+        color: NEON_SCENE.ground,
+        transparent: true,
+        opacity: 0.94,
+        depthWrite: false,
+      })
+    );
+    base.rotation.x = -Math.PI / 2;
+    base.position.set(cx, -0.2, cz);
+    group.add(base);
+
+    // 网格：片元里 fract + fwidth 画等距细线，越靠外越淡，边缘自然消融进背景
+    const grid = new THREE.Mesh(
+      new THREE.PlaneGeometry(span, span),
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+          uColor: { value: new THREE.Color(NEON_SCENE.gridColor) },
+          uFade: { value: NEON_SCENE.gridFade },
+          uCells: { value: 150 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          precision highp float;
+          uniform vec3 uColor;
+          uniform float uFade;
+          uniform float uCells;
+          varying vec2 vUv;
+          void main() {
+            vec2 p = vUv * uCells;
+            vec2 g = abs(fract(p) - 0.5) / max(fwidth(p), vec2(1e-4));
+            float line = 1.0 - min(min(g.x, g.y), 1.0);
+            float d = length(vUv - 0.5) * 2.0;
+            float fade = smoothstep(1.0, 0.12, d);
+            float a = line * fade * uFade;
+            if (a < 0.002) discard;
+            gl_FragColor = vec4(uColor * a, a);
+          }
+        `,
+      })
+    );
+    grid.rotation.x = -Math.PI / 2;
+    grid.position.set(cx, -0.185, cz);
+    group.add(grid);
+
+    this.scene.add(group);
+    this._site = group;
   }
 
   // 房间之间留了 0.2~0.6 m 的间距（3D 里正好被墙体填满），俯视成平面图时会露出白缝。
@@ -1638,8 +1789,9 @@ class RoomScene {
       floorGeo,
       std(neon ? (useTile ? NEON_SCENE.tile : NEON_SCENE.floor) : 0xffffff, {
         map: useTile ? TILE_TEX : FLOOR_TEX,
+        // 霓虹皮肤下地面当抛光面处理：粗糙度压低才有灯光的反光，木纹不再抢戏
         roughness: neon ? 0.42 : 0.6,
-        metalness: neon ? 0.12 : 0,
+        metalness: neon ? 0.06 : 0,
       })
     );
     floor.rotation.x = -Math.PI / 2;
@@ -1709,18 +1861,40 @@ class RoomScene {
       geo.setAttribute('uv', new THREE.BufferAttribute(catF(U), 2));
       geo.setAttribute('color', new THREE.BufferAttribute(catF(C), 3));
       geo.computeBoundingSphere();
-      const mesh = new THREE.Mesh(
-        geo,
-        new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          map: neon ? null : WALL_TEX,
-          roughness: neon ? 0.62 : 0.93,
-          metalness: neon ? 0.18 : 0.03,
-        })
-      );
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      const wallMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        map: neon ? null : WALL_TEX,
+        roughness: neon ? 0.34 : 0.93,
+        metalness: neon ? 0.24 : 0.03,
+      });
+      // 霓虹皮肤下墙是玻璃盒子：几乎透明，只剩棱线和一点表面反光，
+      // 这样从任何角度看过去，屋里的灯、家具、气流都透出来
+      if (neon) {
+        wallMat.transparent = true;
+        wallMat.opacity = NEON_SCENE.wallAlpha;
+        wallMat.depthWrite = false;
+        wallMat.side = THREE.DoubleSide;
+      }
+      const mesh = new THREE.Mesh(geo, wallMat);
+      // 玻璃墙不投影：0.14 不透明度的墙投出来是一整块实心黑影，比不投影更脏
+      mesh.castShadow = !neon;
+      mesh.receiveShadow = !neon;
       g.add(mesh);
+      // 每块墙体的棱边补一道细亮线，透明面才有轮廓，否则整栋楼糊成一团雾
+      if (neon) {
+        const edgeGeo = new THREE.EdgesGeometry(geo, 24);
+        const edgeLine = new THREE.LineSegments(
+          edgeGeo,
+          new THREE.LineBasicMaterial({
+            color: NEON_SCENE.edge,
+            transparent: true,
+            opacity: 0.26,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        g.add(edgeLine);
+      }
       return mesh;
     };
 
@@ -1803,6 +1977,11 @@ class RoomScene {
         [X0 + 0.02, h - 0.014, Z0], [X0 + 0.02, h - 0.014, Z1],
         [X0, nearH + 0.004, Z1 - 0.02], [X1, nearH + 0.004, Z1 - 0.02],
         [X1 - 0.02, nearH + 0.004, Z0 + 0.02], [X1 - 0.02, nearH + 0.004, Z1 - 0.02],
+        // 四个墙角竖线：玻璃墙的"立体感"就靠这四条立起来的亮线撑着
+        [X0 + 0.02, 0, Z0 + 0.02], [X0 + 0.02, h - 0.014, Z0 + 0.02],
+        [X1 - 0.02, 0, Z0 + 0.02], [X1 - 0.02, h - 0.014, Z0 + 0.02],
+        [X0 + 0.02, 0, Z1 - 0.02], [X0 + 0.02, nearH + 0.004, Z1 - 0.02],
+        [X1 - 0.02, 0, Z1 - 0.02], [X1 - 0.02, nearH + 0.004, Z1 - 0.02],
       ];
       const rimGeo = new THREE.BufferGeometry().setFromPoints(
         seg.map((p) => new THREE.Vector3(p[0], p[1], p[2]))
@@ -1810,7 +1989,7 @@ class RoomScene {
       const rim = new THREE.LineSegments(
         rimGeo,
         new THREE.LineBasicMaterial({
-          color: NEON_SCENE.edge, transparent: true, opacity: 0.2,
+          color: NEON_SCENE.edge, transparent: true, opacity: 0.42,
           blending: THREE.AdditiveBlending, depthWrite: false,
         })
       );
@@ -1829,14 +2008,14 @@ class RoomScene {
           o.castShadow = true;
           o.receiveShadow = true;
         }
-        // 霓虹皮肤下家具不能是白模：白床垫在近黑场景里跟灯一样亮，会把整间房抢掉。
-        // 保留木/布原来的色相差，整体压到深蓝灰，靠金属度接一点环境光勾出轮廓
+        // 霓虹皮肤下家具不能是白模，但也不能压成一团黑：保留原来的色相差，
+        // 整体偏冷、略压暗，靠金属度和灯光勾轮廓——压太狠就只剩剪影了
         if (neon && o.isMesh && o.material?.color) {
           const m = o.material;
           const { r, g, b } = m.color;
-          m.color.setRGB(r * 0.24 + 0.022, g * 0.29 + 0.028, b * 0.4 + 0.048);
-          m.roughness = Math.min(1, (m.roughness ?? 0.8) * 0.85 + 0.12);
-          m.metalness = Math.max(m.metalness || 0, 0.16);
+          m.color.setRGB(r * 0.5 + 0.03, g * 0.54 + 0.035, b * 0.66 + 0.05);
+          m.roughness = Math.min(1, (m.roughness ?? 0.8) * 0.98 + 0.04);
+          m.metalness = Math.max(m.metalness || 0, 0.12);
         }
       });
     });
