@@ -733,7 +733,7 @@ const UI_TOKENS = [
   ['--ui-cool-soft', 'rgba(234,246,250,.95)', 'rgba(120,190,215,.16)'],
 ];
 
-// NeonPlan 那套深色霓虹：底色近黑、面板是薄薄的冷玻璃，唯一的高饱和留给青色描边
+// 霓虹皮肤：底色近黑、面板是薄薄的冷玻璃，唯一的高饱和留给青色描边
 const UI_NEON = [
   ['--ui-bg1', '#0b1118'],
   ['--ui-bg2', '#070c12'],
@@ -1291,7 +1291,7 @@ class RoomScene {
     this.sky = sky;
 
     if (neon) {
-      // 霓虹皮肤不吃钟点：固定一套冷光，灯亮起来才有对比，也才像 NeonPlan
+      // 霓虹皮肤不吃钟点：固定一套冷光，灯亮起来才有对比，才像一张发光的图纸
       // 背景用渐变贴图而不是纯色，切换楼层/换皮肤来回切也不会闪白
       if (this.scene.background !== NEON_BG) this.scene.background = NEON_BG;
       this.renderer.toneMappingExposure = plan ? 1.08 : 1.2;
@@ -2175,7 +2175,7 @@ class RoomScene {
       if (isTop) topLines.push(obj);
     };
     // 房间边界交给墙体和阴影，写实场景里不再描亮线
-    // 霓虹皮肤反过来：房间脚下一圈青色描边，才是 NeonPlan 那个"发光图纸"的味道
+    // 霓虹皮肤反过来：房间脚下一圈青色描边，才有"发光图纸"的味道
     let edge = null;
     if (neon) {
       const y = 0.025;
@@ -2194,7 +2194,7 @@ class RoomScene {
       );
       g.add(edge);
 
-      // 墙顶再压一道更淡的轮廓：NeonPlan 那种"整体是个发光盒子"的感觉全靠这几条线
+      // 墙顶再压一道更淡的轮廓："整体是个发光盒子"的感觉全靠这几条线
       const seg = [
         [X0, h - 0.014, Z0 + 0.02], [X1, h - 0.014, Z0 + 0.02],
         [X0 + 0.02, h - 0.014, Z0], [X0 + 0.02, h - 0.014, Z1],
@@ -5147,7 +5147,7 @@ const EN_PHRASES = [
   ['加一层', 'Add floor'],
   ['搜索设备名', 'Search devices'],
   ['搜索房间', 'Search rooms'],
-  ['霓虹 · NeonPlan', 'Neon · NeonPlan'],
+  ['霓虹 · 冷光', 'Neon · Cool'],
   ['白昼 · 跟随钟点', 'Daylight · follows the hour'],
   ['近黑底 + 青色描边，灯一开就发光', 'Near-black with cyan edges, glows with the lights'],
   ['玻璃随天亮天黑换明暗，偏写实', 'Glass dims with daylight, more lifelike'],
@@ -5275,7 +5275,7 @@ class RoomView {
       this.onlyNamed = true;
     }
 
-    // 外观：neon（NeonPlan 那套暗色霓虹）/ day（跟钟点走的白昼玻璃）
+    // 外观：neon（暗色霓虹）/ day（跟钟点走的白昼玻璃）
     try {
       this.skin = localStorage.getItem('hdl_link_skin') === 'day' ? 'day' : 'neon';
     } catch (_e) {
@@ -5476,7 +5476,7 @@ class RoomView {
     if (!this.el.skins) return;
     this.el.skins.innerHTML = '';
     [
-      ['neon', '霓虹 · NeonPlan', '近黑底 + 青色描边，灯一开就发光'],
+      ['neon', '霓虹 · 冷光', '近黑底 + 青色描边，灯一开就发光'],
       ['day', '白昼 · 跟随钟点', '玻璃随天亮天黑换明暗，偏写实'],
     ].forEach(([id, label, hint]) => {
       const opt = document.createElement('div');
