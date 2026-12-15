@@ -14,6 +14,8 @@ CONF_PORT: Final = "port"
 CONF_HOME_ID: Final = "home_id"      # 云端住宅 id，网关自己被分配的住宅
 CONF_GW_ID: Final = "gw_id"          # 网关 oid，LINK topic 中的 ${gw_id}
 CONF_GW_NAME: Final = "gw_name"
+#: 用户自己起的备注名，用来在同网段多台网关里区分（不影响实体命名）
+CONF_GW_NOTE: Final = "gw_note"
 CONF_ENTITIES: Final = "entities"    # [{"sid","spk","oid","name"}]
 CONF_SCENES: Final = "scenes"        # [{"sid","name"}]
 CONF_POLL_INTERVAL: Final = "poll_interval"
