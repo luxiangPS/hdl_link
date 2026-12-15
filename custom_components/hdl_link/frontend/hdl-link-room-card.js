@@ -1057,9 +1057,14 @@ class RoomScene {
     // 平移量按屏幕像素记，_fitCamera 自己换算成世界偏移，
     // 这样转视角/改窗口大小之后平移位置不会被自动居中算回去
     this.panOff = { x: 0, y: 0 };
+    // 松手后的角速度（rad/s），衰减到 0 就停
+    this._yawVel = 0;
+    this._pitchVel = 0;
     // 旋转轴心（世界坐标 x/z）。点中家具或墙体后镜头绕着它转，
     // 空着就是绕房子中心转
     this.pivot = null;
+    // 滚轮缩放：拟合算出来的是"刚好装下整层"的基准视锥，zoom 在此基础上叠倍数
+    this.zoom = 1;
     this._wpp = 0.01;
     this._groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     this._skyAcc = 99;
@@ -1282,8 +1287,17 @@ class RoomScene {
       fov: this._fitVals ? Math.round(this._fitVals.viewH * 1000) / 1000 : null,
       // 拟合次数：只有换层/改尺寸/换轴心才该涨，转动视角不该涨
       fits: this._fitN || 0,
+      // 滚轮缩放倍数（1 = 刚好装下整层）
+      zoom: Math.round((this.zoom || 1) * 1000) / 1000,
       // 现在的旋转轴心（空=绕房子中心）
       pivot: this.pivot ? [Math.round(this.pivot.x * 100) / 100, Math.round(this.pivot.z * 100) / 100] : null,
+      // 视角与手势状态：调手感时用来判断"到底转了多少、有没有卡在拖动里"
+      view: [
+        Math.round(this.viewYaw * 100) / 100,
+        Math.round(this.viewPitch * 100) / 100,
+        this._interacting ? 1 : 0,
+        Math.round((this._yawVel || 0) * 100) / 100,
+      ],
       anim: this._animWhy || null,
       // 3D 这一块自己占多少：几何 / 贴图 / 绘制缓冲 / 阴影图（MB）
       mem: this._memEstimate(),
@@ -1515,13 +1529,16 @@ class RoomScene {
     center.set(at.x, f.cy, at.z);
     cam.position.copy(center).addScaledVector(dir, 40);
     cam.lookAt(center);
-    cam.left = -f.viewW / 2;
-    cam.right = f.viewW / 2;
-    cam.top = f.viewH / 2;
-    cam.bottom = -f.viewH / 2;
+    const zoom = this.zoom || 1;
+    const vw = f.viewW * zoom;
+    const vh = f.viewH * zoom;
+    cam.left = -vw / 2;
+    cam.right = vw / 2;
+    cam.top = vh / 2;
+    cam.bottom = -vh / 2;
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
-    this._wpp = f.viewH / H;
+    this._wpp = vh / H;
     const px = this.panOff?.x || 0;
     const py = this.panOff?.y || 0;
     if (f.sx || f.sy || px || py) {
@@ -1556,9 +1573,9 @@ class RoomScene {
       this._cornerKey = ckey;
       const cs = [];
       if (pv) {
-        // 3.2 米见方正好框住一件家具加它旁边半间房：凑得够近看细节，
-        // 又不至于一格一格全是墙、黑天顶压掉小半个画面
-        const r = this.viewMode === 'plan' ? 3.0 : 3.2;
+        // 3.8 米见方：框住一件家具加它左右半间房。再近（3 米上下）就只剩家具本身，
+        // 看不出它挨着哪面墙、旁边是什么；再远又跟看整层没区别
+        const r = this.viewMode === 'plan' ? 3.4 : 3.8;
         const xs = [pv.x - r, pv.x + r];
         const zs = [pv.z - r, pv.z + r];
         for (const x of xs) for (const y of [0, topY]) for (const z of zs) {
@@ -1601,8 +1618,9 @@ class RoomScene {
     const padBottom = Math.min(62, H * 0.15);
     // 面板在右侧：平面图的取景区域从右边收进来，房间才不会被压在面板底下
     const padSide = this.viewMode === 'plan' ? Math.min(this.insetLeft || 0, W * 0.42) : 0;
-    // 整宅是把好几层拼在一张图上，边角贴死在画布边会显挤，左右各让出一点
-    const padEdge = this.allFloors ? Math.min(30, W * 0.035) : 0;
+    // 整宅是把好几层拼在一张图上，边角贴死在画布边会显挤，左右各让出一点；
+    // 单层 3D 也留同样一点点呼吸，转到侧向时房子不会死死顶在画布边上
+    const padEdge = this.allFloors ? Math.min(30, W * 0.035) : Math.min(22, W * 0.028);
     const regionLeft = -1 + (2 * padEdge) / W;
     const regionRight = 0.90 - (2 * padSide) / W - (2 * padEdge) / W;
     const regionTop = 1 - (2 * padTop) / H;
@@ -1673,9 +1691,39 @@ class RoomScene {
     this._placeCamera(this._fitVals);
   }
 
+  // 转完视角收工：按当前朝向重算一次取景。拖动过程中视锥是固定的（边转边缩放会晕），
+  // 但转到侧向难免裁掉一角，收工时补一次，既不晃又始终装得下。
+  // 用 zoom 从"现在的画面大小"滑到"刚好装下"，所以看不到硬切
+  _refitView() {
+    if (this._interacting || this.viewMode === 'plan' || this.layoutMode || this.allFloors) return;
+    const oldH = this._fitVals ? this._fitVals.viewH : 0;
+    if (!(oldH > 0)) return;
+    this.zoom = 1;
+    this._fitCamera();
+    const newH = this._fitVals ? this._fitVals.viewH : 0;
+    const ratio = newH > 0 ? oldH / newH : 1;
+    if (Math.abs(ratio - 1) > 0.012) {
+      this.zoom = ratio;
+      this._zoomTo = 1;
+      this._placeCamera(this._fitVals);
+      this._kick();
+    }
+  }
+
+  // 松手后等一下再收景：滑行就几十毫秒，等它走完再收，避免"边滑边缩"发晕。
+  // 只看有没有又开始新的拖动，不管滑行速度——速度衰减不到 0 也不该让收景丢掉
+  _queueRefit(tries) {
+    const n = tries || 0;
+    if (n > 20) return;
+    if (this._interacting) {
+      setTimeout(() => this._queueRefit(n + 1), 60);
+      return;
+    }
+    this._refitView();
+  }
+
   // 允许把图纸拖到视野边上，但不允许拖丢：留一屏多的余量
-  _clampPan() {
-    const lim = Math.max(this.width, this.height) * 1.2;
+  _clampPan() {    const lim = Math.max(this.width, this.height) * 1.2;
     this.panOff.x = Math.max(-lim, Math.min(lim, this.panOff.x));
     this.panOff.y = Math.max(-lim, Math.min(lim, this.panOff.y));
   }
@@ -1710,6 +1758,8 @@ class RoomScene {
       this._paintPivot();
     }
     this._camAt = null;
+    // 换层重新按"刚好装下这一层"取景，别把上一层的缩放带过来
+    this.zoom = 1;
     this._roomVer = (this._roomVer || 0) + 1;
     if (this._selRoomId) this.selRoom = rooms.find((r) => r.id === this._selRoomId) || null;
     const tA = performance.now();
@@ -3072,7 +3122,9 @@ class RoomScene {
     };
 
     el.addEventListener('pointermove', (ev) => {
-      setPointer(ev);
+      // 这里不无条件 setPointer、也不无条件做射线拾取：真实鼠标每秒几十到上千条
+      // move，每条都量一次 boundingRect（强制同步布局）再拿射线打一遍家具和墙，
+      // 主线程排不出帧，手就跟不上画面了。拖动分支只做算术，悬停拾取走节流
       if (this._interacting) this._interactAt = performance.now();
       // 画面静止时渲染循环是停着的，手一动立刻接管
       this._kick();
@@ -3084,6 +3136,7 @@ class RoomScene {
         swallowClick = true;
         el.style.cursor = 'grabbing';
         this._beginInteract();
+        setPointer(ev);
         this.ray.setFromCamera(this.pointer, this.camera);
         const hit = new THREE.Vector3();
         if (this.ray.ray.intersectPlane(furnDrag.plane, hit)) {
@@ -3100,6 +3153,7 @@ class RoomScene {
         swallowClick = true;
         el.style.cursor = 'grabbing';
         this._beginInteract();
+        setPointer(ev);
         this.ray.setFromCamera(this.pointer, this.camera);
         const hit = new THREE.Vector3();
         if (this.ray.ray.intersectPlane(roomDrag.plane, hit)) {
@@ -3116,6 +3170,7 @@ class RoomScene {
         swallowClick = true;
         el.style.cursor = 'grabbing';
         this._beginInteract();
+        setPointer(ev);
         const p = this._projectDevice(drag.dev, this.pointer);
         if (p) {
           drag.dev.targetPos.copy(p);
@@ -3153,15 +3208,33 @@ class RoomScene {
         }
         // 墙是实心的，转到背面就只剩一堵墙：角度收在正面斜视这一段
         // 方向：抓住房子拖，离手最近的一侧跟着鼠标走（往右拖，近端往右滑、远端往左滑 = 整体顺时针/往右转）
-        this.targetYaw = THREE.MathUtils.clamp(orbit.yaw - dx * 0.0052, 0.12, 1.45);
+        // 灵敏度按"全屏横扫约 160°"调：原来 0.0052 一扫就是 300°，
+        // 手一抖房子就甩到背面，只能来回找角度
+        const prevYaw = this.targetYaw;
+        const prevPitch = this.targetPitch;
+        // 角度放到两侧各 100° 上下：原来只留 76°，拖两下就顶死、看着像"转不动"。
+        // 灵敏度按"全屏横扫约 175°"调，手一抖不会把房子甩没
+        this.targetYaw = THREE.MathUtils.clamp(orbit.yaw - dx * 0.0030, -0.35, 2.35);
         // 俯角下限留在 30° 左右：再往下压就只剩一面实心墙和一圈黑天，
         // 视锥又是按上一次拟合固定的，画面会突然空掉一大半
-        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0042, 0.52, 1.32);
+        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0032, 0.52, 1.32);
+        // 记住最后一段的角速度：松手后按这个速度再滑一小段（几十毫秒就开始衰减，
+        // 约 0.3 秒停住），比"手一松画面当场定格"顺得多，也不至于收不住
+        const nowT = performance.now();
+        const span = Math.max(8, nowT - (orbit.t || nowT));
+        orbit.t = nowT;
+        this._yawVel = THREE.MathUtils.clamp(((this.targetYaw - prevYaw) / span) * 1000, -3, 3);
+        this._pitchVel = THREE.MathUtils.clamp(((this.targetPitch - prevPitch) / span) * 1000, -2, 2);
         return;
       }
 
+      // 悬停拾取是这条事件里唯一的重活：45ms 一次足够跟手，其余时间全留给渲染
+      const hovNow = performance.now();
+      if (hovNow - (this._hoverAt || 0) < 45) return;
+      this._hoverAt = hovNow;
+      setPointer(ev);
       const dev = this._pick(ev);
-      // 名字默认不常驻，悬停就是唯一入口：鼠标一进一出必须立刻刷新标签，
+      // 名字默认不常驻，悬停就是唯一入口：一进一出必须立刻刷新标签，
       // 不能等静态帧循环（静止 1.2 秒后 rAF 已经停了）
       const wasHover = this.hover;
       this.hover = dev;
@@ -3179,12 +3252,8 @@ class RoomScene {
               : 'default';
         return;
       }
-      // 房间外的空白是平移区，给个抓手光标，用户才知道那里能拖
-      el.style.cursor = dev
-        ? 'pointer'
-        : this._overHouse(ev.clientX, ev.clientY)
-          ? 'grab'
-          : 'move';
+      // 3D 里左键到哪都能转，所以整块画布都是兼容的抓取光标，只有设备是手型
+      el.style.cursor = dev ? 'pointer' : 'grab';
     });
 
     // 双击：退出"凑近看某件家具"，回到看整层的默认视角（转累了有个一键复位）
@@ -3209,14 +3278,21 @@ class RoomScene {
     });
 
     el.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0 && ev.button !== 1 && ev.button !== 2) return;
+      // 平移键：右键 / 中键 / Shift+左键。左键单纯转视角——
+      // 之前"只有房子外那圈空白能拖平移"在整层铺满屏幕时根本没有落点，
+      // 这就是"平移难用"的根源：平移感觉得靠撞运气找空隙
+      const panKey = ev.button !== 0 || ev.shiftKey;
       setPointer(ev);
       moved = false;
       pendFocus = undefined;
+      // 重新按下就掐掉上一次的滑行，别让两个动作叠在一起
+      this._yawVel = 0;
+      this._pitchVel = 0;
       this._kick();
 
       // 平面视图才可以摆东西：设备 → 家具 → 房间，都没打到就平移图纸
-      if (this.layoutMode) {
+      if (this.layoutMode && !panKey) {
         const dev0 = this._pick(ev);
         if (dev0) {
           this.select(dev0);
@@ -3266,7 +3342,7 @@ class RoomScene {
 
       // 整宅总览是只读图纸：点一下能认出是哪间房、哪台设备，但位置不能改
       if (this.allFloors) {
-        const dev0 = this._pick(ev);
+        const dev0 = panKey ? null : this._pick(ev);
         const hitRoom = dev0 ? null : this._pickRoom(ev.clientX, ev.clientY);
         pendSel = { dev: dev0 || null, room: hitRoom ? hitRoom.room : null };
         drag = null;
@@ -3275,36 +3351,84 @@ class RoomScene {
         return;
       }
 
-      // 3D 视图只负责看状态：点设备就控制，点家具/墙体就绕它转，
-      // 拖在房子上转视角，拖房子外的空白平移
-      const dev = this._pick(ev);
+      // 3D 视图只负责看状态：左键拖转视角（点房子上也能转，不必找空白），
+      // 右键/Shift 拖平移，滚轮缩放；点设备弹面板，点家具/墙绕它转
       drag = null;
+      if (panKey) {
+        // 平移不拾取：省一次射线，按下去立刻就能拖
+        orbit = { x: ev.clientX, y: ev.clientY, pan: true };
+        capture(ev.pointerId);
+        return;
+      }
+      const dev = this._pick(ev);
       const focus = dev ? null : this._pickFocus(ev.clientX, ev.clientY);
-      // 点设备只弹面板、不动镜头（开关灯是最高频的操作，镜头跟着跑会很烦）；
-      // 点家具/墙先记下来，松手没拖动才换轴心
-      pendFocus = dev ? undefined : focus;
-      if (dev) this.select(dev);
-      // 打在家具、墙体、地板上都算"在房子上"，一律转视角；
-      // 只有真打在房子外的空地才平移
-      const overRoom = dev || !!focus || this._overHouse(ev.clientX, ev.clientY);
+      // 设备也只记、不当场选中：手指从开关上划过去拖视角时，面板不该跳出来。
+      // 家具/墙同理，松手没拖动才换轴心
+      pendFocus = dev ? { dev } : focus;
       orbit = {
         x: ev.clientX,
         y: ev.clientY,
         yaw: this.targetYaw,
         pitch: this.targetPitch,
-        pan: !overRoom && !dev,
+        pan: false,
       };
       capture(ev.pointerId);
     });
+
+    // 右键拖要能拖，得先吃掉浏览器的右键菜单；顺便拦掉页面滚动的默认行为
+    el.addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+    // 滚轮缩放：以屏幕中心为准，0.35~3 倍。没有它，"想凑近看这张桌子"
+    // 就只能先点中它再转，等于把缩放这件小事也绑在拾取上
+    el.addEventListener(
+      'wheel',
+      (ev) => {
+        ev.preventDefault();
+        const next = THREE.MathUtils.clamp(
+          (this.zoom || 1) * Math.exp(ev.deltaY * 0.0013),
+          0.35,
+          3
+        );
+        if (Math.abs(next - this.zoom) < 0.001) return;
+        const k = next / (this.zoom || 1);
+        // 手动缩放了就别再让收工时的自动收景插一脚
+        this._zoomTo = null;
+        // 缩放本身一定要生效，锚点补偿是"更好看"的部分：任何一步算不出来都不能
+        // 把整次缩放一起吞掉（否则滚轮就像没接上）
+        this.zoom = next;
+        try {
+          // 以光标为锚点：鼠标指着哪张床、哪个开关，放大后它还该在那儿。
+          // 只绕屏幕中心缩放的话，想看清的那件东西会被推出画面，得再拖回来。
+          // panOff 存的是"像素"，而它乘的是缩放后的每像素米数，所以先除 k 换回
+          // 旧尺度，再按 (1-k) 沿右/上方向补回光标偏离中心的那一段
+          const rect = el.getBoundingClientRect();
+          const nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+          const ny = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+          const gain = (1 - k) / k;
+          this.panOff.x += nx * gain * this.width * 0.5;
+          this.panOff.y += ny * gain * this.height * 0.5;
+          this._clampPan();
+        } catch (err) {
+          /* 补偿失败就按中心缩放 */
+        }
+        this._placeCamera(this._fitVals);
+        this._kick();
+      },
+      { passive: false }
+    );
 
     el.addEventListener('pointerup', (ev) => {
       el.style.cursor = this.layoutMode ? 'move' : '';
       release(ev.pointerId);
       // 松手立刻回到满画质，别让用户看到低分辨率的画面停在原地
       this._endInteract();
-      // 3D 里轻点家具/墙才换轴心；按住拖动是绕当前轴心转，轴心不搬家
+      // 3D 里轻点家具/墙才换轴心，轻点设备才弹面板；按住拖动是绕当前轴心转，
+      // 轴心和面板都不跟着手指跑
       if (pendFocus !== undefined) {
-        if (!moved) this._setPivot(pendFocus);
+        if (!moved) {
+          if (pendFocus && pendFocus.dev) this.select(pendFocus.dev);
+          else this._setPivot(pendFocus);
+        }
         pendFocus = undefined;
       }
       if (this.allFloors && pendSel) {
@@ -3346,15 +3470,13 @@ class RoomScene {
         setTimeout(() => { swallowClick = false; }, 0);
         return;
       }
-      // 转完松手：按当前朝向再拟合一次，房子自己回到画面中间、铺满该占的地方。
-      // 只在松手这一刻做——转动过程中每帧重拟合，画面会一边转一边自己缩放，看着晕
-      if (orbit && moved && !this._plan && !this.allFloors) {
-        this._fitCamera();
-        this._kick();
-      }
+      // 松手不重拟合：一松手视锥突变 = 画面"啪"地跳一下，手感上就是不流畅。
+      // 构图偏了用右键拖 / 滚轮找回来，比自动摆正更可预期
       if (drag && moved) {
         this.hooks.onDrop?.(drag.dev, drag.dev.targetPos);
       }
+      // 转视角收工：等滑行停了按当前朝向补一次取景（平滑收，不跳）
+      if (orbit && !orbit.pan && moved) setTimeout(() => this._queueRefit(0), 50);
       drag = null;
       orbit = null;
       setTimeout(() => { swallowClick = false; }, 0);
@@ -3538,6 +3660,7 @@ class RoomScene {
     // 切视图等于换一张图纸，上一张拖到哪儿不要带过来
     this.panOff.x = 0;
     this.panOff.y = 0;
+    this.zoom = 1;
     // 取景中心直接到位，别从上一张图纸那里滑过来
     this._camAt = null;
     if (plan) {
@@ -3770,10 +3893,19 @@ class RoomScene {
   // 换轴心：踩在同一个对象上就不重复重拟合（点一下开关灯，镜头不该动）
   _setPivot(focus) {
     const cur = this.pivot;
-    const same =
-      (!cur && !focus) ||
-      (cur && focus && Math.abs(cur.x - focus.x) < 0.05 && Math.abs(cur.z - focus.z) < 0.05);
-    if (same) return;
+    const sameSpot =
+      cur && focus && Math.abs(cur.x - focus.x) < 0.05 && Math.abs(cur.z - focus.z) < 0.05;
+    if (sameSpot) return;
+    if (!cur && !focus) {
+      // 本来就没聚焦任何东西时点空地，仍然是"回全景"：这时候手上可能是平移过、
+      // 转歪过的画面，什么都不做会让人以为点了没反应
+      const atBase =
+        Math.abs(this.panOff.x) < 0.5 &&
+        Math.abs(this.panOff.y) < 0.5 &&
+        Math.abs(this.targetYaw - Math.PI / 4) < 0.002 &&
+        Math.abs(this.targetPitch - 1.1) < 0.002;
+      if (atBase) return;
+    }
     this.pivot = focus ? { x: focus.x, z: focus.z, kind: focus.kind } : null;
     this._paintPivot();
     if (!this.pivot) {
@@ -3781,13 +3913,24 @@ class RoomScene {
       // 否则只是"松了轴心"，镜头还歪在刚才那个斜角上，用户会以为没反应
       this.panOff.x = 0;
       this.panOff.y = 0;
+      this._yawVel = 0;
+      this._pitchVel = 0;
       this.viewYaw = this.targetYaw = Math.PI / 4;
       this.viewPitch = this.targetPitch = 1.1;
       this._cornerKey = null;
       this._camAt = null;
     }
-    // 取景要按新中心重算一次：之后转视角就绕着它转
+    // 取景要按新中心重算：点家具是"推近看"、点空地是"退回来"，都用 zoom 过渡一次，
+    // 免得画面硬切。zoom 只影响最终摆位，不影响拟合结果
+    const oldH = this._fitVals ? this._fitVals.viewH : 0;
+    this.zoom = 1;
     this._fitCamera();
+    const newH = this._fitVals ? this._fitVals.viewH : 0;
+    if (oldH > 0 && newH > 0 && Math.abs(oldH / newH - 1) > 0.015) {
+      this.zoom = oldH / newH;
+      this._zoomTo = 1;
+      this._placeCamera(this._fitVals);
+    }
     this._pushPerf(0, true);
     this._kick();
   }
@@ -4132,6 +4275,9 @@ class RoomScene {
         Math.abs(this.targetYaw - this.viewYaw) > 1e-4 ||
         Math.abs(this.targetPitch - this.viewPitch) > 1e-4 ||
         this.camMoving ||
+        !!this._zoomTo ||
+        !!this._yawVel ||
+        !!this._pitchVel ||
         this.shocks.length > 0 ||
         this.devices.some(
           (d) => Math.abs(d.target - d.level) > 0.004 || d.flash > 0 || (d.air && d.level > 0.02)
@@ -4162,8 +4308,9 @@ class RoomScene {
         }
       }
       // 手没在动的时候 30 帧就够：亮度过渡、风感这类动画看不出差别，CPU 直接减半。
-      // 空调一直开着时风感粒子会无限地动，单独压到 12 帧，别为一缕小气流养满帧循环
-      if (!this._interacting) {
+      // 空调一直开着时风感粒子会无限地动，单独压到 12 帧，别为一缕小气流养满帧循环。
+      // 松手滑行是相机运动，必须满帧，否则那几十毫秒会一顿一顿
+      if (!this._interacting && !this._yawVel && !this._pitchVel) {
         const why = this._animWhy;
         const windOnly = !!why && why.wind > 0 && !why.cam && why.fade === 0 && why.shocks === 0;
         this._stepAcc = (this._stepAcc || 0) + dt;
@@ -4182,6 +4329,25 @@ class RoomScene {
       // 点按钮切视角那种才用阻尼，让它滑过去
       const ease = this._interacting ? 1 : Math.min(1, dt * 13);
       let refit = false;
+      // 松手后的滑行：速度指数衰减，0.3 秒左右自己停住。它只改目标角度，
+      // 画面仍走上面那套插值，所以不会出现"手一松跳一下"
+      if (!this._interacting && (this._yawVel || this._pitchVel)) {
+        const dv = Math.exp(-dt * 7);
+        if (this._yawVel) {
+          this.targetYaw = THREE.MathUtils.clamp(this.targetYaw + this._yawVel * dt, -0.35, 2.35);
+          this._yawVel *= dv;
+          if (Math.abs(this._yawVel) < 0.04) this._yawVel = 0;
+        }
+        if (this._pitchVel) {
+          this.targetPitch = THREE.MathUtils.clamp(
+            this.targetPitch + this._pitchVel * dt,
+            0.52,
+            1.32
+          );
+          this._pitchVel *= dv;
+          if (Math.abs(this._pitchVel) < 0.04) this._pitchVel = 0;
+        }
+      }
       if (Math.abs(this.targetYaw - this.viewYaw) > 1e-4) {
         this.viewYaw += (this.targetYaw - this.viewYaw) * ease;
         refit = true;
@@ -4192,6 +4358,20 @@ class RoomScene {
       }
       // 转视角不重新拟合：视锥沿用上一次的结果，画面不会跟着一起缩放
       if (refit || this.camMoving) this._placeCamera(this._fitVals);
+
+      // 收工时补的那次取景见 _refitView()：它自己会等滑行停下再算，
+      // 这里只负责把 zoom 平滑滑到目标值，所以看不到"啪"地一缩
+      if (this._zoomTo) {
+        const dz = this._zoomTo - (this.zoom || 1);
+        if (Math.abs(dz) > 0.004) {
+          this.zoom = (this.zoom || 1) + dz * Math.min(1, dt * 9);
+          this._placeCamera(this._fitVals);
+        } else {
+          this.zoom = this._zoomTo;
+          this._zoomTo = null;
+          this._placeCamera(this._fitVals);
+        }
+      }
 
       this.devices.forEach((dev) => {
         dev.level += (dev.target - dev.level) * Math.min(1, dt * 5.2);
@@ -5274,6 +5454,9 @@ const EN_PHRASES = [
   ['控制失败：', 'Control failed: '],
   ['加房间失败：', 'Add room failed: '],
   ['拖设备/家具/房间改位置 · 拖空白平移图纸', 'Drag devices/furniture/rooms to move · drag blank to pan'],
+  ['拖设备/家具/房间改位置 · 右键拖平移 · 滚轮缩放', 'Drag devices/furniture/rooms to move · right-drag to pan · wheel to zoom'],
+  ['点家具或墙 = 绕它转 · 拖房子外地板平移 · 点空地回全景', 'Click furniture or a wall to orbit it · drag outside to pan · click empty space to reset'],
+  ['拖 = 转视角 · 右键或 Shift 拖 = 平移 · 滚轮缩放 · 点家具/墙绕它转', 'Drag to orbit · right-drag or Shift-drag to pan · wheel to zoom · click furniture or a wall to orbit it'],
   ['拖空白处转视角', 'Drag blank space to orbit'],
   ['拖房子转视角 · 拖房子外的地板平移', 'Drag the house to orbit · drag the floor outside to pan'],
   ['点家具或墙 = 绕它转 · 拖房子外地板平移 · 点空地回全景', 'Click furniture or a wall to orbit it · drag outside to pan · click empty space to reset'],
@@ -6040,8 +6223,8 @@ class RoomView {
     this.el.hint.textContent = this._allFloors
       ? '整宅总览 · 点房间看详情 · 切回楼层可编辑'
       : this._plan
-        ? '拖设备/家具/房间改位置 · 拖空白平移图纸'
-        : '点家具或墙 = 绕它转 · 拖房子外地板平移 · 点空地回全景';
+        ? '拖设备/家具/房间改位置 · 右键拖平移 · 滚轮缩放'
+        : '拖 = 转视角 · 右键或 Shift 拖 = 平移 · 滚轮缩放 · 点家具/墙绕它转';
   }
 
   _selectRoom(room) {
