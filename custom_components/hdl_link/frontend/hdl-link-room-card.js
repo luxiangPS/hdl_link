@@ -94,6 +94,15 @@ const CSS = `
   .labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
   /* 拖动视角时名字先淡出：跟着 60 帧重排几十个标签比渲染本身还贵 */
   .labels.dragging .lbl { opacity: 0 !important; transition: opacity .08s; }
+  /* 平面图里房名兼作"搬整间"的把手：只有它恢复指针事件，其余名字照旧穿透。
+     房间里常被家具和设备占满，靠点地板抓不到整间房，抓名字才找得到落点 */
+  .labels.plan .lbl.room { pointer-events: auto; cursor: grab; }
+  .labels.plan .lbl.room:hover {
+    background: color-mix(in srgb, var(--ui-cool) 26%, var(--ui-glass-strong));
+    border-color: color-mix(in srgb, var(--ui-cool) 60%, transparent);
+    color: var(--ui-ink-strong);
+  }
+  .labels.plan .lbl.room:active { cursor: grabbing; }
 
   .lbl {
     position: absolute; left: 0; top: 0; padding: 3px 9px; border-radius: 999px;
@@ -2387,6 +2396,47 @@ class RoomScene {
     const label = document.createElement('div');
     label.className = 'lbl room';
     label.textContent = room.name;
+    // 房名就是"搬整间"的把手：按住名字拖，房间连家具设备一起走。
+    // 名字在 DOM 层，指针事件本来到不了画布，所以这里把它转发给画布；
+    // 捕获成功时后续 move/up 会被浏览器直接送到画布，就不再重复转发
+    label.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || !this.layoutMode || this.allFloors) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const cv = this.renderer.domElement;
+      const fwd = (type, e) =>
+        cv.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            pointerId: e.pointerId,
+            pointerType: 'mouse',
+            isPrimary: true,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+          })
+        );
+      this._grabRoom = room;
+      fwd('pointerdown', ev);
+      let captured = false;
+      try {
+        captured = !!cv.hasPointerCapture?.(ev.pointerId);
+      } catch (err) {
+        captured = false;
+      }
+      if (captured) return;
+      const onMove = (e) => fwd('pointermove', e);
+      const onUp = (e) => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onUp, true);
+        fwd('pointerup', e);
+      };
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onUp, true);
+    });
     this.labelHost.appendChild(label);
 
     // 尺寸标注：只在选中房间时出现
@@ -3291,16 +3341,43 @@ class RoomScene {
       this._pitchVel = 0;
       this._kick();
 
-      // 平面视图才可以摆东西：设备 → 家具 → 房间，都没打到就平移图纸
+      // 平面视图才可以摆东西：设备 → 家具 → 房间，都没打到就平移图纸。
+      // 房间里几乎被家具和开关占满，想整间搬走就按住 Alt：这时候不管下面压着什么，
+      // 抓到的都是房间本身
       if (this.layoutMode && !panKey) {
-        const dev0 = this._pick(ev);
+        // 从房名按下来的：不用再猜下面压着什么，就是要搬这间房
+        const forced = this._grabRoom;
+        this._grabRoom = null;
+        if (forced) {
+          setPointer(ev);
+          this.ray.setFromCamera(this.pointer, this.camera);
+          const hit = new THREE.Vector3();
+          const ok = this.ray.ray.intersectPlane(this._groundPlane, hit);
+          this.selectRoom(forced);
+          roomDrag = {
+            room: forced,
+            x: ev.clientX,
+            y: ev.clientY,
+            // 按下点相对房间中心的偏移：抓的是名字而不是正中心，
+            // 不补这一下，房间会在按下的瞬间"跳"到指针底下
+            dx: ok ? hit.x - forced.x : 0,
+            dz: ok ? hit.z - forced.z : 0,
+            plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.0),
+          };
+          drag = null;
+          orbit = null;
+          capture(ev.pointerId);
+          return;
+        }
+        const grabRoom = !!ev.altKey;
+        const dev0 = grabRoom ? null : this._pick(ev);
         if (dev0) {
           this.select(dev0);
           drag = { dev: dev0, x: ev.clientX, y: ev.clientY };
           capture(ev.pointerId);
           return;
         }
-        const piece = this._pickFurn(ev.clientX, ev.clientY);
+        const piece = grabRoom ? null : this._pickFurn(ev.clientX, ev.clientY);
         if (piece) {
           const room = this.roomById(piece.userData.roomId);
           this.selectRoom(room);
@@ -3960,12 +4037,27 @@ class RoomScene {
     if (this.pivot) ring.position.set(this.pivot.x, 0.04, this.pivot.z);
   }
 
-  // 拖家具：只在房间范围内走，存相对房间中心的坐标
+  // 拖家具：整件都要留在房间里（按它自己的占地算，不是只看原点），
+  // 存相对房间中心的坐标
   _moveFurn(piece, x, z) {
     const room = this.roomById(piece.userData.roomId);
     if (!room) return null;
-    const lx = THREE.MathUtils.clamp(x, -room.w / 2 + 0.12, room.w / 2 - 0.12);
-    const lz = THREE.MathUtils.clamp(z, -room.d / 2 + 0.12, room.d / 2 - 0.12);
+    const u = piece.userData;
+    const bx0 = Number.isFinite(u.bx0) ? u.bx0 : -0.12;
+    const bx1 = Number.isFinite(u.bx1) ? u.bx1 : 0.12;
+    const bz0 = Number.isFinite(u.bz0) ? u.bz0 : -0.12;
+    const bz1 = Number.isFinite(u.bz1) ? u.bz1 : 0.12;
+    const gap = 0.06;
+    const lx = THREE.MathUtils.clamp(
+      x,
+      -room.w / 2 + gap - bx0,
+      room.w / 2 - gap - bx1
+    );
+    const lz = THREE.MathUtils.clamp(
+      z,
+      -room.d / 2 + gap - bz0,
+      room.d / 2 - gap - bz1
+    );
     piece.position.set(lx, 0, lz);
     return { room, x: lx, z: lz };
   }
@@ -3994,11 +4086,12 @@ class RoomScene {
     this._paintRooms();
   }
 
-  // 网格 0.1 m + 与相邻房间的边/中心对齐（差 0.22 m 以内自动贴齐）
+  // 网格 0.1 m + 与相邻房间贴边（差 0.23 m 以内自动靠齐）。
+  // 原来候选里还有"对齐到邻居中心"，手一靠近就对穿到人家屋里，看着像"拖不动/乱跳"，去掉了
   _snapRoom(room, x, z) {
     const grid = (v) => Math.round(v / 0.1) * 0.1;
     const snapAxis = (v, half, other, otherHalf) => {
-      const cands = [grid(v), other, other - otherHalf - half, other + otherHalf + half];
+      const cands = [grid(v), other - otherHalf - half, other + otherHalf + half];
       let best = cands[0];
       let bestD = 0.23;
       cands.forEach((c) => {
@@ -4056,6 +4149,11 @@ class RoomScene {
 
   /* ---- 标签 ---- */
   _updateLabels() {
+    // 平面图里房名要能接住拖拽（搬整间房），所以它得单独拿到指针事件；
+    // 整宅总览是只读图纸，房名照旧穿透
+    if (this.labelHost) {
+      this.labelHost.classList.toggle('plan', this.viewMode === 'plan' && !this.allFloors);
+    }
     // 拖动时标签整层淡出（看不见），这时候再去投影、写几十个 transform 只是白白占着
     // 主线程，正好和转视角抢帧。松手时 _endInteract 会补一次完整定位
     if (this._interacting) return;
@@ -4959,6 +5057,12 @@ function furnPiece(host, key, x, z, build) {
   // setFromObject 得到的是世界坐标（g 已经被摆到位），转回本组局部坐标再挂
   const cx = (box.min.x + box.max.x) / 2 - g.position.x;
   const cz = (box.min.z + box.max.z) / 2 - g.position.z;
+  // 家具实际占地（相对自己原点）：拖动时要用它来卡边界，
+  // 只按"原点别出墙"来卡的话，床这种大件会半个身子悬在墙外
+  g.userData.bx0 = box.min.x - g.position.x;
+  g.userData.bx1 = box.max.x - g.position.x;
+  g.userData.bz0 = box.min.z - g.position.z;
+  g.userData.bz1 = box.max.z - g.position.z;
   const shadow = new THREE.Mesh(
     new THREE.CircleGeometry(0.5, 28),
     new THREE.MeshBasicMaterial({
@@ -5455,6 +5559,9 @@ const EN_PHRASES = [
   ['加房间失败：', 'Add room failed: '],
   ['拖设备/家具/房间改位置 · 拖空白平移图纸', 'Drag devices/furniture/rooms to move · drag blank to pan'],
   ['拖设备/家具/房间改位置 · 右键拖平移 · 滚轮缩放', 'Drag devices/furniture/rooms to move · right-drag to pan · wheel to zoom'],
+  ['拖设备/家具改位置 · 按住房名拖 = 搬整间房（或 Alt+拖）· 右键拖平移 · 滚轮缩放', 'Drag devices/furniture to move · drag the room name to move a whole room (or Alt-drag) · right-drag to pan · wheel to zoom'],
+  ['位置 X', 'Pos X'],
+  ['位置 Z', 'Pos Z'],
   ['点家具或墙 = 绕它转 · 拖房子外地板平移 · 点空地回全景', 'Click furniture or a wall to orbit it · drag outside to pan · click empty space to reset'],
   ['拖 = 转视角 · 右键或 Shift 拖 = 平移 · 滚轮缩放 · 点家具/墙绕它转', 'Drag to orbit · right-drag or Shift-drag to pan · wheel to zoom · click furniture or a wall to orbit it'],
   ['拖空白处转视角', 'Drag blank space to orbit'],
@@ -6223,7 +6330,7 @@ class RoomView {
     this.el.hint.textContent = this._allFloors
       ? '整宅总览 · 点房间看详情 · 切回楼层可编辑'
       : this._plan
-        ? '拖设备/家具/房间改位置 · 右键拖平移 · 滚轮缩放'
+        ? '拖设备/家具改位置 · 按住房名拖 = 搬整间房（或 Alt+拖）· 右键拖平移 · 滚轮缩放'
         : '拖 = 转视角 · 右键或 Shift 拖 = 平移 · 滚轮缩放 · 点家具/墙绕它转';
   }
 
@@ -6281,6 +6388,10 @@ class RoomView {
             <label>深<input class="f-d" type="number" step="0.1" min="1.5" max="20"></label>
             <label>高<input class="f-h" type="number" step="0.1" min="2" max="6"></label>
           </div>
+          <div class="fr f-pos">
+            <label>位置 X<input class="f-x" type="number" step="0.1"></label>
+            <label>位置 Z<input class="f-z" type="number" step="0.1"></label>
+          </div>
           <div class="rclear">移出房间内所有设备 · 退回设备库</div>
           <div class="rdel">删除房间 · 设备退回设备库</div>
         </div>`;
@@ -6320,6 +6431,22 @@ class RoomView {
       fw.addEventListener('change', sizeSave);
       fd.addEventListener('change', sizeSave);
       fh.addEventListener('change', sizeSave);
+
+      // 位置也能直接填数：拖拽找不齐 1 厘米的手感，但坐标一定要给得出来——
+      // 整宅总览里的坐标是摊平后的偏移，不能往回写，那种情况把这两格藏掉
+      const posRow = item.querySelector('.f-pos');
+      const fx = item.querySelector('.f-x');
+      const fz = item.querySelector('.f-z');
+      if (this._allFloors || !posRow || !fx || !fz) {
+        posRow?.remove();
+      } else {
+        fx.value = Number(room.x).toFixed(1);
+        fz.value = Number(room.z).toFixed(1);
+        const posSave = () =>
+          save({ x: Number(fx.value) || 0, z: Number(fz.value) || 0 });
+        fx.addEventListener('change', posSave);
+        fz.addEventListener('change', posSave);
+      }
 
       const del = item.querySelector('.rdel');
       if (this._delArmed && this.scene.selRoom?.id === room.id) {
