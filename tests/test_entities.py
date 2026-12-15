@@ -40,7 +40,7 @@ def make(cls, spk, sid, values):
 
 def test_ac():
     print("[hvac.ac]")
-    ent, coord = make(cli.HdlClimate, "hvac.ac", "010105021773F700000100010000",
+    ent, coord = make(cli.HdlClimate, "hvac.ac", "0A1B2C3D4E5F6071000100010000",
                       {"on_off": "on", "mode": "cool", "fan": "high",
                        "set_temp": "24", "room_temp": "27"})
     check("hvac_mode", ent.hvac_mode, "cool")
@@ -65,7 +65,7 @@ def test_ac():
 
 def test_floor():
     print("[hvac.floorHeat]")
-    ent, coord = make(cli.HdlClimate, "hvac.floorHeat", "010105021773F700000200010000",
+    ent, coord = make(cli.HdlClimate, "hvac.floorHeat", "0A1B2C3D4E5F6071000200010000",
                       {"on_off": "on", "mode_work": "heat", "mode": "day",
                        "set_temp": "22", "room_temp": "20"})
     check("hvac_mode", ent.hvac_mode, "heat")
@@ -81,7 +81,7 @@ def test_floor():
 
 def test_cac():
     print("[hvac.cac]")
-    ent, coord = make(cli.HdlClimate, "hvac.cac", "010105021773F700000300010000",
+    ent, coord = make(cli.HdlClimate, "hvac.cac", "0A1B2C3D4E5F6071000300010000",
                       {"on_off": "on", "mode": "fan", "set_temp": "26", "room_temp": "26"})
     check("hvac_mode", ent.hvac_mode, "fan_only")
     check("hvac_modes", [str(m) for m in ent._attr_hvac_modes], ["off", "cool", "heat", "fan_only"])
@@ -90,7 +90,7 @@ def test_cac():
 
 def test_fan():
     print("[hvac.fan]")
-    ent, coord = make(fan_mod.HdlFan, "hvac.fan", "010105021773F700000400010000",
+    ent, coord = make(fan_mod.HdlFan, "hvac.fan", "0A1B2C3D4E5F6071000400010000",
                       {"on_off": "on", "fan_speed_percent": "4"})
     check("is_on", ent.is_on, True)
     check("percentage", ent.percentage, 50)
@@ -102,7 +102,7 @@ def test_fan():
 
 def test_airfresh():
     print("[hvac.airFresh]")
-    ent, coord = make(fan_mod.HdlFan, "hvac.airFresh", "010105021773F700000500010000",
+    ent, coord = make(fan_mod.HdlFan, "hvac.airFresh", "0A1B2C3D4E5F6071000500010000",
                       {"on_off": "on", "mode": "fresh", "fan": "medium"})
     check("percentage", ent.percentage, 66)
     check("preset", ent.preset_mode, "fresh")
@@ -116,7 +116,7 @@ def test_airfresh():
 
 def test_tuya_fan():
     print("[hvac.fan.tuya_ef101]")
-    ent, coord = make(fan_mod.HdlFan, "hvac.fan.tuya_ef101", "010105021773F700000600010000",
+    ent, coord = make(fan_mod.HdlFan, "hvac.fan.tuya_ef101", "0A1B2C3D4E5F6071000600010000",
                       {"on_off": "on", "fan_speed_percent": "15"})
     check("percentage", ent.percentage, 100)
     asyncio.run(ent.async_set_percentage(50))
@@ -133,7 +133,7 @@ test_tuya_fan()
 
 def test_ac_no_onoff():
     print("[hvac.ac 只回 fan/set_temp]")
-    ent, coord = make(cli.HdlClimate, "hvac.ac", "010105021773F700000700010000",
+    ent, coord = make(cli.HdlClimate, "hvac.ac", "0A1B2C3D4E5F6071000700010000",
                       {"fan": "auto", "set_temp": "0.0", "room_temp": "0.0", "swing": "stop"})
     check("可用", ent.available, True)
     check("模式不猜成 off", ent.hvac_mode, None)

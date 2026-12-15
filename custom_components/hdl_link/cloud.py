@@ -195,21 +195,48 @@ def normalize_mac(mac: Any) -> str:
     return text if len(text) >= 6 and all(ch in "0123456789ABCDEF" for ch in text) else ""
 
 
-def bindings_from_devices(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def room_refs(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """空间表 → {房间内部 id: 房间 uid}。
+
+    设备的房间引用可能是 uid，也可能是内部 id，统一换回 uid 再和空间对齐。
+    """
+    refs: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        uid = str(row.get("uid") or "").strip()
+        if not uid:
+            continue
+        refs[uid] = uid
+        for key in ("roomId", "id"):
+            value = str(row.get(key) or "").strip()
+            if value:
+                refs[value] = uid
+    return refs
+
+
+def bindings_from_devices(
+    items: list[dict[str, Any]], refs: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
     """平台设备列表 → 与网关一致的「房间绑定关系」形状。
 
-    每台设备带 uids（所属房间）；同一台设备可以属于多个房间，
-    这里原样保留，由空间层决定最终归属。
+    每台设备带所属房间（roomIds / uids），同一台设备可能属于多个房间，
+    这里原样保留，由空间层决定最终归属。房间引用先用 refs 换成房间 uid。
     """
+    lookup = refs or {}
     out: list[dict[str, Any]] = []
     for item in items:
         sid = str(item.get("sid") or "").strip()
         if not sid:
             continue
-        for uid in item.get("uids") or []:
-            uid_text = str(uid or "").strip()
-            if uid_text:
-                out.append({"uId": uid_text, "functions": [{"sid": sid}]})
+        owners = item.get("roomIds") or item.get("uids") or []
+        if isinstance(owners, str):
+            owners = [owners]
+        for owner in owners:
+            text = str(owner or "").strip()
+            if not text:
+                continue
+            out.append({"uId": lookup.get(text, text), "functions": [{"sid": sid}]})
     return out
 
 
@@ -372,13 +399,15 @@ class HdlCloud:
         rows: list[dict[str, Any]] = []
         page = 1
         while page <= 20:
-            body = {
-                "homeId": home_id,
-                "pageNo": page,
-                "pageSize": ROOM_PAGE_SIZE,
-                "sort": "id",
-                "order": "ascending",
-            }
+            body = self._signed(
+                {
+                    "homeId": home_id,
+                    "pageNo": page,
+                    "pageSize": ROOM_PAGE_SIZE,
+                    "sort": "id",
+                    "order": "ascending",
+                }
+            )
             data = await self._post(self._region + ROOM_LIST_PATH, body, auth=True)
             page_rows = room_rows(data)
             rows.extend(page_rows)
@@ -394,7 +423,7 @@ class HdlCloud:
         if not target:
             raise HdlCloudError("cloud_no_home", "网关没有上报 mac")
         data = await self._post(
-            self._region + HOME_BY_MAC_PATH, {"mac": target}, auth=True
+            self._region + HOME_BY_MAC_PATH, self._signed({"mac": target}), auth=True
         )
         if not isinstance(data, dict) or not data.get("homeId"):
             raise HdlCloudError("cloud_no_home", "该网关未绑定住宅，或当前账号不是业主")
@@ -403,7 +432,7 @@ class HdlCloud:
     async def async_gateways(self, home_id: Any) -> list[dict[str, Any]]:
         """住宅下的网关列表（选网关时用云端结果，比扫局域网更准）。"""
         data = await self._post(
-            self._region + GATEWAY_LIST_PATH, {"homeId": home_id}, auth=True
+            self._region + GATEWAY_LIST_PATH, self._signed({"homeId": home_id}), auth=True
         )
         items = data.get("list") if isinstance(data, dict) else data
         if not isinstance(items, list):
@@ -415,7 +444,7 @@ class HdlCloud:
         body: dict[str, Any] = {"homeId": home_id, "searchType": "ALL"}
         if gateway_id not in (None, "", 0, "0"):
             body["gatewayId"] = str(gateway_id)
-        data = await self._post(self._region + DEVICE_LIST_PATH, body, auth=True)
+        data = await self._post(self._region + DEVICE_LIST_PATH, self._signed(body), auth=True)
         items = data.get("list") if isinstance(data, dict) else data
         if not isinstance(items, list):
             return []

@@ -347,13 +347,13 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             self._found = await async_scan([])
         found = self._found
 
-        options = [
-            selector.SelectOptionDict(
-                value=g.host,
-                label=f"{g.name} · {g.host}" + (f" · {g.model}" if g.model else ""),
-            )
-            for g in found
-        ]
+        options = []
+        for gateway in found:
+            label = f"{gateway.name} · {gateway.host}"
+            # 型号与名字相同时不重复显示（同一台网关常是这样）
+            if gateway.model and gateway.model != gateway.name:
+                label += f" · {gateway.model}"
+            options.append(selector.SelectOptionDict(value=gateway.host, label=label))
         options.append(selector.SelectOptionDict(value=MANUAL_HOST, label="手动输入网关 IP / 网段"))
 
         schema = vol.Schema(

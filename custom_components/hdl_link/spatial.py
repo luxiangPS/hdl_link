@@ -511,10 +511,26 @@ def merge_cloud_space(
 
 
 def _match_room(name: str, rooms: list[dict]) -> str | None:
-    """按名字里的房间关键词挑房间，挑不到返回 None。"""
+    """按名字挑房间，挑不到返回 None。
+
+    先认「设备名里直接出现房间名」（女儿房全关、地下室明亮），取最长的那个；
+    一个都对不上再看类别关键词（明亮、窗帘、温度…）。
+    """
+    text = str(name or "").lower()
+    if not text:
+        return None
+    direct = [
+        room
+        for room in rooms
+        if len(str(room.get("name") or "").strip()) >= 2
+        and str(room.get("name")).strip().lower() in text
+    ]
+    if direct:
+        direct.sort(key=lambda room: len(str(room.get("name") or "")), reverse=True)
+        return direct[0]["id"]
     for room in rooms:
         for word in ROOM_KEYWORDS.get(room.get("type", ""), ()):
-            if word and word.lower() in name.lower():
+            if word and word.lower() in text:
                 return room["id"]
     return None
 
@@ -741,13 +757,16 @@ class SpatialStore:
         rows: list[dict],
         bindings: list[dict],
         sid_map: dict[str, list[str]],
+        entity_ids: list[str] | None = None,
+        groups: dict[str, str] | None = None,
     ) -> dict[str, int]:
         """按住宅把空间与设备一次同步到位，同一住宅只做一次。
 
         第一次同步是合并而不是覆盖：房间名称与层级跟着平台走，尺寸、坐标、
         用户已经摆好的设备都保留；平台多出来的房间成排补到空位上。
         随后按「房间 ↔ 功能」的绑定关系把设备放进对应房间——已经摆过的设备
-        不会被搬动，用户拖过的位置优先。
+        不会被搬动，用户拖过的位置优先；剩下没对上房间的设备按名字分一次房，
+        免得接入后一堆设备堆在设备库里。
         """
         await self.async_load()
         result = {"added": 0, "renamed": 0, "placed": 0}
@@ -764,6 +783,8 @@ class SpatialStore:
         self._data["active"] = space["active"]
         self._data.setdefault("parked", [])
         placed = self._apply_bindings(bindings, sid_map)
+        if entity_ids:
+            placed += await self._distribute(entity_ids, groups)
         total = sum(len(floor.get("rooms") or {}) for floor in space["floors"].values())
         self._data["cloud"] = {
             "home_id": str(home_id),
@@ -818,35 +839,61 @@ class SpatialStore:
                 placed += 1
         return placed
 
-    async def _distribute(self, entity_ids: list[str]) -> None:
-        """把还没落位的实体按名字分到对应房间，再按面均分。"""
+    async def _distribute(
+        self, entity_ids: list[str], groups: dict[str, str] | None = None
+    ) -> int:
+        """把还没落位的实体按名字分到对应房间，再按面均分；返回本次落位数。
+
+        groups 是「同一台模块上的一组功能」（entity_id → 模块标识）：
+        分房时整组认作一台设备，免得一个模块的灯、传感器、按键被拆到
+        不同房间去。
+        """
         placed = self.all_devices()
         # 用户主动收进设备库的（删房间时退回来的）不再自动分房
         parked = set(self._data.get("parked") or [])
         missing = [eid for eid in entity_ids if eid not in placed and eid not in parked]
         if not missing:
-            return
+            return 0
 
-        floor = self.floor()
-        rooms = list((floor or {}).get("rooms", {}).values())
+        # 多层都有房间：设备按名字对得上哪间就进哪间，跨层也算
+        rooms: list[dict] = []
+        for fid in self.floor_order:
+            rooms.extend(list(((self.floors.get(fid) or {}).get("rooms") or {}).values()))
         if not rooms:
-            return
+            return 0
 
         states = self._hass.states
         buckets: dict[str, list[str]] = {room["id"]: [] for room in rooms}
-        # 名字里看不出房间的（HDL 的「通道 01」这种）按房间轮流摊开，
-        # 全塞进第一个房间会让 3D 视图一个房间挤上百个设备
-        cursor = 0
+        # 已经在房间里的设备也算负载：名字看不出位置的按「房间已经有多少设备」摊开，
+        # 全塞进第一间会让 3D 视图一个房间挤上百个设备
+        load = {room["id"]: len(room.get("devices") or {}) for room in rooms}
+        done: set[str] = set()
         for eid in missing:
-            state = states.get(eid)
-            name = str(state.attributes.get("friendly_name") or "") if state else ""
-            if not name:
-                name = eid.split(".", 1)[-1]
-            target = _match_room(name, rooms)
+            if eid in done:
+                continue
+            group = str((groups or {}).get(eid) or "")
+            members = [item for item in missing if group and (groups or {}).get(item) == group]
+            if not members:
+                members = [eid]
+            done.update(members)
+            target = ""
+            for member in members:
+                state = states.get(member)
+                name = str(state.attributes.get("friendly_name") or "") if state else ""
+                if not name:
+                    name = member.split(".", 1)[-1]
+                target = _match_room(name, rooms)
+                if target:
+                    break
             if not target:
-                target = rooms[cursor % len(rooms)]["id"]
-                cursor += 1
-            buckets[target].append(eid)
+                # 看不出位置的，放到当前设备最少的那间，避免一间房堆满、其余空着
+                target = rooms[0]["id"]
+                least = load[target] + len(buckets[target])
+                for room in rooms[1:]:
+                    size = load[room["id"]] + len(buckets[room["id"]])
+                    if size < least:
+                        least, target = size, room["id"]
+            buckets[target].extend(members)
 
         for room in rooms:
             eids = buckets.get(room["id"]) or []
@@ -855,6 +902,7 @@ class SpatialStore:
             room.setdefault("devices", {}).update(
                 auto_layout(eids, room["w"], room["d"], room["h"])
             )
+        return len(missing)
 
     async def _drop_stale(self, entity_ids: list[str]) -> None:
         alive = set(entity_ids)

@@ -3430,9 +3430,9 @@ class RoomScene {
     const visible = new Set(list.map((c) => c.dev));
 
     // 平面标签更窄，避让间距要跟着缩小，不然会被推得太远
-    const gapX = plan ? 88 : 92;
-    const gapY = plan ? 15 : 24;
-    const stepY = plan ? 15 : 26;
+    const gapX = plan ? 88 : 104;
+    const gapY = plan ? 15 : 32;
+    const stepY = plan ? 15 : 30;
 
     const free = (px, py) =>
       !placed.some((p) => Math.abs(p.x - px) < gapX && Math.abs(p.y - py) < gapY);
@@ -3451,8 +3451,8 @@ class RoomScene {
       let y = Math.min(Math.max(y0, 18), Math.max(this.height - 18, 18));
       if (!free(x, y)) {
         // 挪位只在小范围内找：挪太远会跑到别的房间甚至画布外，宁可稍挤一点
-        const tries = plan ? 4 : 8;
-        const reach = plan ? 62 : 130;
+        const tries = plan ? 4 : 12;
+        const reach = plan ? 62 : 210;
         let found = false;
         for (let i = 1; i <= tries && !found; i += 1) {
           const spots = [
@@ -3460,6 +3460,11 @@ class RoomScene {
             [x, y0 - i * stepY],
             [x + i * gapX, y0],
             [x - i * gapX, y0],
+            // 斜向补几个：房间角落塞满一排设备时，纯上下左右会先撞墙
+            [x + i * gapX * 0.82, y0 + i * stepY * 1.8],
+            [x - i * gapX * 0.82, y0 - i * stepY * 1.8],
+            [x + i * gapX * 0.82, y0 - i * stepY * 1.8],
+            [x - i * gapX * 0.82, y0 + i * stepY * 1.8],
           ];
           for (const s of spots) {
             if (Math.hypot(s[0] - xv, s[1] - y0) > reach) continue;
@@ -3470,6 +3475,11 @@ class RoomScene {
               break;
             }
           }
+        }
+        // 实在排不开就不画：叠成一团字比少显示几个更难认，悬停/选中的除外
+        if (!found && !hot) {
+          dev.label.style.opacity = '0';
+          return;
         }
         if (!found) y = y0;
       }

@@ -30,7 +30,7 @@ class StubCoordinator:
         self.entities = {}
 
 
-SID = "010105021773F700000900010000"
+SID = "0A1B2C3D4E5F6071000900010000"
 
 # ---------------- 一体式空气质量
 print("[sensor.environment.hailin]")
@@ -50,7 +50,7 @@ check("unique_id 唯一", len({e.unique_id for e in ents}), 5)
 
 # ---------------- 毫米波人体存在 + 照度
 print("[sensor.hdl_mmw_pose]")
-mmw_sid = "010105021773F700000A00010000"
+mmw_sid = "0A1B2C3D4E5F6071000A00010000"
 coord2 = StubCoordinator({mmw_sid: {"people_status": "true", "lux": "180"}})
 cfg = {"sid": mmw_sid, "spk": "sensor.hdl_mmw_pose", "platform": "binary_sensor", "name": "走道"}
 bin_ent = bs_mod.HdlBinarySensor(coord2, cfg)
@@ -61,7 +61,7 @@ check("照度实体", (len(lux), lux[0].name, lux[0].native_value), (1, "走道 
 
 # ---------------- 人数型 people_status
 print("[sensor.megahealth]")
-mh_sid = "010105021773F700000B00010000"
+mh_sid = "0A1B2C3D4E5F6071000B00010000"
 coord3 = StubCoordinator({mh_sid: {"people_status": "3"}})
 mh = bs_mod.HdlBinarySensor(coord3, {"sid": mh_sid, "spk": "sensor.megahealth",
                                      "platform": "binary_sensor", "name": ""})
