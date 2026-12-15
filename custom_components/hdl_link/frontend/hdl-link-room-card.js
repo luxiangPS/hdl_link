@@ -974,6 +974,8 @@ class RoomScene {
     this.renderer.toneMappingExposure = 0.95;
     // 写实风格靠的是光：没有阴影，再准的配色也像塑料模型
     this.renderer.shadowMap.enabled = true;
+    // 软阴影（9 次采样）只在画面静止时才真的被采到：一转视角整张阴影就关掉了
+    // （见 _beginInteract），所以这里保留最软的那档，帧率不受影响
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // 房子是静止的：阴影只在户型/设备/灯光骨架变化时重算，不再每帧重画 2048 阴影图
     this.renderer.shadowMap.autoUpdate = false;
@@ -1086,10 +1088,45 @@ class RoomScene {
     if (!this.container) return;
     if (now - (this._perfAt || 0) < 3000) return;
     this._perfAt = now;
+    let snap = null;
     try {
-      this.container.dataset.hdlPerf = JSON.stringify(this._perf());
+      snap = this._perf();
+      this.container.dataset.hdlPerf = JSON.stringify(snap);
     } catch (err) {
       /* ignore */
+    }
+    this._autoQuality(snap);
+  }
+
+  // 显卡吃不住时自动降一点渲染分辨率（场景动起来时最容易掉帧：
+  // 集显 + 150% 缩放 + 半透明叠加，一屏要填两千多万像素）。
+  // 只在"没在拖动、也没静置停机"的时候换档，换档就是一次绘制缓冲重建，
+  // 放在拖动手势里会正好卡在按下那一刻。
+  _autoQuality(snap) {
+    if (!snap || !snap.fps || snap.idle || this._interacting) return;
+    const fps = snap.fps;
+    if (fps < 50) {
+      this._slowStreak = (this._slowStreak || 0) + 1;
+      this._fastStreak = 0;
+    } else if (fps >= 58) {
+      this._fastStreak = (this._fastStreak || 0) + 1;
+      this._slowStreak = 0;
+    }
+    const scale = this._perfScale || 1;
+    // 降档到 0.85 就收手（约 1.15 倍像素比）：再往下画面会明显发软，
+    // 而这一档已经把大部分填充开销让出去了
+    if (this._slowStreak >= 2 && scale > 0.85) {
+      this._slowStreak = 0;
+      this._perfScale = Math.max(0.85, scale * 0.85);
+      this._resize(true);
+      this._kick();
+    } else if (this._fastStreak >= 4 && scale < 1) {
+      // 升档更保守：要连续 4 个窗口（12 秒）都在 58 帧以上才往回加，
+      // 否则会在两档之间来回抖，看着像闪
+      this._fastStreak = 0;
+      this._perfScale = Math.min(1, scale * 1.12);
+      this._resize(true);
+      this._kick();
     }
   }
 
@@ -1215,6 +1252,8 @@ class RoomScene {
       // 每秒实际绘制的帧数：静止时应该掉到 1 左右
       fps: this._fpsVal ? Math.round(this._fpsVal * 10) / 10 : null,
       idle: !!this._idleStopped,
+      shadow: this.renderer?.shadowMap?.enabled ?? null,
+      shadowPending: !!this._shadowPending,
       anim: this._animWhy || null,
       // 3D 这一块自己占多少：几何 / 贴图 / 绘制缓冲 / 阴影图（MB）
       mem: this._memEstimate(),
@@ -1285,7 +1324,27 @@ class RoomScene {
 
   /* ---- 阴影只在几何/光照骨架变化时重算 ---- */
   _dirtyShadow() {
-    if (this.renderer && this.renderer.shadowMap) this.renderer.shadowMap.needsUpdate = true;
+    if (!this.renderer || !this.renderer.shadowMap) return;
+    const sm = this.renderer.shadowMap;
+    // 重算一次要把整层一百多个网格重画进 2048² 阴影图，是切楼层里最贵的一步
+    // （实测 160~390ms）。几何变了先用"无影"的画面立刻顶上去，
+    // 等 200ms 后的空档再把影子补齐——用户先看到的是画面，不是转圈
+    sm.enabled = false;
+    this._shadowPending = true;
+    if (this._shadowTimer) clearTimeout(this._shadowTimer);
+    this._shadowTimer = setTimeout(() => {
+      this._shadowTimer = null;
+      this._shadowPending = false;
+      if (!this.renderer) return;
+      if (this._interacting) {
+        // 正拖着就别在这时候重算，等松手
+        this._dirtyShadow();
+        return;
+      }
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.needsUpdate = true;
+      this._kick();
+    }, 200);
   }
 
   /* ---- 尺寸自适应 ---- */
@@ -1311,16 +1370,17 @@ class RoomScene {
     this.width = w;
     this.height = h;
     // 像素比按「总像素预算」封顶：绘制缓冲本身就是显存，深度缓冲也按同尺寸走
-    const dprCap = Math.min(window.devicePixelRatio || 1, 1.75);
+    const dprCap = Math.min(window.devicePixelRatio || 1, 1.35);
     // 用「超采样」代替 MSAA：MSAA 的 4 倍采样按 4 倍显存算，而按像素比提分辨率是线性的，
     // 同样的显存能换来更细的边（贴图/高光一起被平滑）。预算必须让人眼看得过去：
     // 1879×1035 的窗口 → 约 1.36 倍；小窗再靠 max(1,…) 兜底，绝不低于 1:1，否则细边框会糊出锯齿
-    const budget = 3.2e6;
+    const budget = 2.4e6;
     const base = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
     // 拖动期间不再换档：setPixelRatio 会重建整个绘制缓冲，一次 3.6M 像素的重分配
     // 就是几十毫秒白帧——手感上正是"一按下去卡一下"。缓冲尺寸保持不动，
     // 拖动时只关叠加光层（见 _beginInteract），画质和帧率都稳
-    const ratio = base;
+    // _perfScale 是运行期自适应系数：掉帧到 50 以下会自动往下压（见 _autoQuality）
+    const ratio = Math.max(1, base * (this._perfScale || 1));
     if (!this._ratio || Math.abs(ratio - this._ratio) > 0.02 || force) {
       this._ratio = ratio;
       this.renderer.setPixelRatio(ratio);
@@ -1349,6 +1409,9 @@ class RoomScene {
       });
     });
     this._hiddenForDrag = hidden;
+    // 阴影每像素都要多采一次阴影图（2048² 一张）；视角在动的时候这层几乎看不出，
+    // 却是集显最贵的一项。松手立刻开回来，静态画面一样软阴影、一样有影子
+    if (this.renderer) this.renderer.shadowMap.enabled = false;
     // 名字是 DOM，拖的时候每 66ms 重排几十个标签最费 CPU；淡出更跟手
     if (this.labelHost) this.labelHost.classList.add('dragging');
     this._kick();
@@ -1358,6 +1421,9 @@ class RoomScene {
   _endInteract() {
     if (!this._interacting) return;
     this._interacting = false;
+    // 阴影还在等重算（刚切过楼层/搬过设备）就先别开回来，否则会拿上一层楼的
+    // 旧阴影图先糊一帧；等定时器到点自己开回来
+    if (this.renderer && !this._shadowPending) this.renderer.shadowMap.enabled = true;
     (this._hiddenForDrag || []).forEach((m) => (m.visible = true));
     this._hiddenForDrag = null;
     if (this.labelHost) this.labelHost.classList.remove('dragging');
@@ -1525,14 +1591,31 @@ class RoomScene {
       rooms.map((r) => [r.id, r.w, r.d, r.h, r.x, r.z, r.name, r.type, r.furn])
     );
     if (key === this._floorKey) return;
+    const prevKey = this._floorKey;
     this._floorKey = key;
     this.rooms = rooms;
     this._roomVer = (this._roomVer || 0) + 1;
     if (this._selRoomId) this.selRoom = rooms.find((r) => r.id === this._selRoomId) || null;
-    this._buildShell();
+    const tA = performance.now();
+    // 这一层之前建过就直接挂回去（来回切层是最常见的操作）
+    const cached = this._shellCache?.get(key);
+    if (cached) {
+      this._shellCache.delete(key);
+      this._stashShell(prevKey);
+      this._restoreShell(cached);
+    } else {
+      this._stashShell(prevKey);
+      this._buildShell();
+    }
+    const tB = performance.now();
     this._applyViewVisuals();
     this._fitCamera();
     this._paintRooms();
+    const tC = performance.now();
+    if (this._tParts) {
+      this._tParts.shell = Math.round(tB - tA);
+      this._tParts.paint = Math.round(tC - tB);
+    }
   }
 
   _clearShell() {
@@ -1571,6 +1654,85 @@ class RoomScene {
     this._buildPlanFill();
     this._buildSite();
     this._dirtyShadow();
+  }
+
+  /* ---- 楼层外壳缓存 ----
+     切层原来是"整层拆了重建"：墙体、地板、二十来件家具，几何要新建、要重新上传
+     GPU，光这一步就能卡半秒。房间和家具是死的，切走时把它们从场景上摘下来收着，
+     切回来原样挂回去，成本只剩几个数组操作 */
+  _stashShell(key) {
+    if (!key) return;
+    if (!this._shellCache) this._shellCache = new Map();
+    const children = [];
+    while (this.shell.children.length) {
+      const c = this.shell.children[0];
+      this.shell.remove(c);
+      children.push(c);
+    }
+    this._pointPool?.forEach((pl) => {
+      pl.intensity = 0;
+      if (pl.parent !== this.scene) this.scene.add(pl);
+    });
+    const shells = this.roomShells;
+    shells.forEach((s) => {
+      if (s.label) s.label.style.display = 'none';
+      if (s.dim) s.dim.style.display = 'none';
+    });
+    if (this._site) this.scene.remove(this._site);
+    const snap = { children, roomShells: shells, site: this._site || null, planFill: this._planFill || null };
+    this.roomShells = new Map();
+    this._site = null;
+    this._planFill = null;
+    const prev = this._shellCache.get(key);
+    if (prev) this._disposeShellSnap(prev);
+    this._shellCache.set(key, snap);
+    // 只留最近几层：常见住宅 5 层，留 6 层刚好全覆盖
+    while (this._shellCache.size > 6) {
+      const firstKey = this._shellCache.keys().next().value;
+      if (firstKey === key) break;
+      const old = this._shellCache.get(firstKey);
+      this._shellCache.delete(firstKey);
+      this._disposeShellSnap(old);
+    }
+  }
+
+  _restoreShell(snap) {
+    snap.children.forEach((c) => this.shell.add(c));
+    this.roomShells = snap.roomShells;
+    snap.roomShells.forEach((s) => {
+      if (s.label) s.label.style.display = '';
+      if (s.dim) s.dim.style.display = '';
+    });
+    this._site = snap.site;
+    if (this._site) this.scene.add(this._site);
+    this._planFill = snap.planFill;
+    // 外壳是缓存来的，阴影图还是上一层那张，得让它在空闲时补一次
+    this._dirtyShadow();
+  }
+
+  _disposeShellSnap(snap) {
+    snap.children.forEach((child) => {
+      child.traverse?.((o) => {
+        o.geometry?.dispose?.();
+        if (o.material) {
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          mats.forEach((m) => m.dispose?.());
+        }
+      });
+    });
+    snap.roomShells.forEach((s) => {
+      s.label?.remove();
+      s.dim?.remove();
+    });
+    if (snap.site) {
+      this.scene.remove(snap.site);
+      snap.site.traverse?.((o) => {
+        if (o.isMesh) {
+          o.geometry?.dispose?.();
+          o.material?.dispose?.();
+        }
+      });
+    }
   }
 
   /* ---- 场地：发光网格地平线，让房子"落"在一片无边暗场里 ---- */
@@ -2066,6 +2228,7 @@ class RoomScene {
   }
 
   setDevices(list) {
+    const tDev = performance.now();
     const keep = new Map(this.devices.map((d) => [d.entity_id, d]));
     const next = [];
 
@@ -2111,14 +2274,50 @@ class RoomScene {
     });
 
     this.devices.forEach((d) => {
-      if (!next.includes(d)) this._removeDevice(d);
+      if (!next.includes(d)) this._retireDevice(d);
     });
     this.devices = next;
     this._applyViewVisuals();
     this._dirtyShadow();
+    if (this._tParts) this._tParts.dev = Math.round(performance.now() - tDev);
+  }
+
+  _shortNameOf(name) {
+    const bare = String(name || '').replace(/[（(][^)）]*[)）]/g, '').trim() || String(name || '');
+    let s = bare;
+    if (bare.length > 11) {
+      const cut = bare.slice(0, 11);
+      const sp = cut.lastIndexOf(' ');
+      s = (sp >= 5 ? cut.slice(0, sp) : cut) + '…';
+    }
+    return s;
   }
 
   _createDevice(item, room) {
+    // 楼间来回切时同一台设备会反复"移除再创建"：销毁几何/材质是毫秒级的大头
+    // （一层 20 台能吃掉半秒）。这里按 entity 留着，下一层切回来直接挂回场景
+    const pooled = this._devPool?.get(item.entity_id);
+    if (pooled) {
+      this._devPool.delete(item.entity_id);
+      pooled.room = room;
+      if (pooled.label) {
+        pooled.label.style.display = '';
+        if (pooled.label.textContent !== item.name) pooled.label.textContent = item.name;
+      }
+      pooled.name = item.name;
+      pooled.short = this._shortNameOf(item.name);
+      pooled.surface = item.surface;
+      // 和新建时一样从暗处亮起：不然会把上一层残留的亮度带进来，看着像错色
+      pooled.level = 0;
+      pooled.flash = 0;
+      pooled.group.visible = true;
+      pooled.hit.visible = true;
+      this.scene.add(pooled.group);
+      this.scene.add(pooled.hit);
+      if (pooled.airWorld && pooled.air) this.scene.add(pooled.air);
+      if (pooled.airPadWorld && pooled.airPad) this.scene.add(pooled.airPad);
+      return pooled;
+    }
     const group = new THREE.Group();
     this.scene.add(group);
 
@@ -2129,13 +2328,7 @@ class RoomScene {
     this.labelHost.appendChild(label);
 
     // 平面图里名字要短：去掉「(通用开关号 17)」这类后缀，太长截到词边界上
-    const bare = String(item.name || '').replace(/[（(][^)）]*[)）]/g, '').trim() || String(item.name || '');
-    let shortName = bare;
-    if (bare.length > 11) {
-      const cut = bare.slice(0, 11);
-      const sp = cut.lastIndexOf(' ');
-      shortName = (sp >= 5 ? cut.slice(0, sp) : cut) + '…';
-    }
+    const shortName = this._shortNameOf(item.name);
 
     const dev = {
       entity_id: item.entity_id,
@@ -2543,6 +2736,21 @@ class RoomScene {
     return m;
   }
 
+  // 离开当前楼层：只把对象从场景摘下来收进池子，几何/材质/标签都留着。
+  // 真销毁要 traverse + dispose 一整套，一层二十来台就是半秒的卡顿；
+  // 而这些对象下一层再切回来时一模一样还能用
+  _retireDevice(dev) {
+    this.scene.remove(dev.group);
+    this.scene.remove(dev.hit);
+    if (dev.airWorld && dev.air) this.scene.remove(dev.air);
+    if (dev.airPadWorld && dev.airPad) this.scene.remove(dev.airPad);
+    if (dev.label) dev.label.style.display = 'none';
+    if (this.selected === dev) this.selected = null;
+    if (!this._devPool) this._devPool = new Map();
+    this._devPool.set(dev.entity_id, dev);
+  }
+
+  // 设备真的不在了（被删/改名换了实体）才走这里：连对象一起还给 GPU
   _removeDevice(dev) {
     this.scene.remove(dev.group);
     this.scene.remove(dev.hit);
@@ -2569,6 +2777,17 @@ class RoomScene {
       }
     });
     if (this.selected === dev) this.selected = null;
+  }
+
+  // 池子只留"整个住宅里确实还有"的设备：真被删掉的那些顺手清干净
+  pruneDevicePool(aliveIds) {
+    if (!this._devPool?.size) return;
+    const alive = new Set(aliveIds);
+    for (const [eid, dev] of Array.from(this._devPool)) {
+      if (alive.has(eid)) continue;
+      this._devPool.delete(eid);
+      this._removeDevice(dev);
+    }
   }
 
   /* ---- 状态同步 ---- */
@@ -3150,6 +3369,8 @@ class RoomScene {
       if (shell.edge) shell.edge.material.opacity = plan ? 0.85 : 0.5;
     });
     if (this._planFill) this._planFill.visible = plan;
+    // 场地网格是 3D 的地平线，图纸上不该出现（外壳走缓存后要自己控制显隐）
+    if (this._site) this._site.visible = !plan;
     // 平面图是"图纸"：关掉投影，否则家具拖影会把地面弄得脏兮兮
     this._applySky();
     // 改完位置立刻刷新矩阵，否则紧随其后的点击会用旧坐标做射线检测
@@ -3809,20 +4030,48 @@ class RoomScene {
     }
   }
 
+  // 拖动时会把阴影整体关掉（见 _beginInteract），那是一套不同的着色器变体。
+  // 第一次切换要现场编译所有材质，能卡小半秒——所以趁"这一帧还要接着重画"时
+  // 先编好：同一 tick 里画完立刻被满画质那一帧覆盖，用户看不到中间这一帧
+  _prewarmShadowOff() {
+    if (this._shadowWarmed || !this.renderer || !this.scene) return;
+    const was = this.renderer.shadowMap.enabled;
+    if (!was) return;
+    this._shadowWarmed = true;
+    try {
+      this.renderer.shadowMap.enabled = false;
+      this.renderer.render(this.scene, this.camera);
+    } catch (err) {
+      /* 预热失败不影响正常显示 */
+    } finally {
+      this.renderer.shadowMap.enabled = was && !this._shadowPending;
+    }
+  }
+
   // 数据到位就立刻画一帧：不依赖 rAF 是否在跑，容器有尺寸就允许画
   wake(force = false) {
     const el = this.container;
     if (!el || !this.renderer) return;
     const box = el.getBoundingClientRect();
     if (box.width < 4 || box.height < 4) return;
+    this._wakeAt = performance.now();
     if (!this._visible) this._visible = true;
     this._lastPaint = 0;
     this._perfAt = 0;
     this._lightAt = 0;
     this._resize();
+    const wR = performance.now();
+    this._prewarmShadowOff();
     try {
       this.renderer.render(this.scene, this.camera);
+      const wG = performance.now();
       this._updateLabels();
+      if (this._tParts) {
+        this._tParts.wResize = Math.round(wR - (this._wakeAt || wR));
+        this._tParts.wDraw = Math.round(wG - wR);
+        this._tParts.wLabel = Math.round(performance.now() - wG);
+      }
+      this._wakeAt = 0;
     } catch (err) {
       this._lastError = String((err && err.stack) || err).slice(0, 300);
       try {
@@ -5687,6 +5936,7 @@ class RoomView {
   }
 
   _apply(res) {
+    if (this.scene) this.scene._tParts = {};
     this._data = res;
     this._floorsMeta = res.floors || [];
     this._floor = res.floor || { rooms: [] };
@@ -5694,8 +5944,28 @@ class RoomView {
     this._unplaced = res.unplaced || [];
     // 设备名要用来占位，加载完刷新一次
     this._rawNames = this._nameList();
+    const t0 = performance.now();
     this.scene.setFloor(this._floor);
+    const t1 = performance.now();
     this._render();
+    const t2 = performance.now();
+    this.scene.pruneDevicePool(this._devices.map((d) => d.entity_id));
+    const box = this.scene?.container;
+    // 切层/重载的分段耗时：ws 是后端往返，剩下的按场景构建、设备、渲染拆开。
+    // 觉得"点一下要等一下"时读这个就知道该往哪看，不用开 devtools 打点
+    if (box && this.scene?._tParts) {
+      try {
+        box.dataset.hdlApply = JSON.stringify({
+          ws: this._wsMs || 0,
+          floor: Math.round(t1 - t0),
+          rest: Math.round(t2 - t1),
+          ...this.scene._tParts,
+        });
+      } catch (_e) {
+        /* ignore */
+      }
+      this._wsMs = 0;
+    }
   }
 
   _activeFloorId() {
@@ -5720,8 +5990,11 @@ class RoomView {
 
     this.scene.setDevices(shown);
     this.scene.setStates((eid) => this.hass?.states?.[eid]);
+    const tW0 = performance.now();
     // 数据到位就画一帧，别等 rAF（首屏 rAF 可能压根没被唤醒）
     this.scene.wake();
+    const tW1 = performance.now();
+    if (this.scene._tParts) this.scene._tParts.wake = Math.round(tW1 - tW0);
 
     const area = rooms.reduce((sum, r) => sum + (Number(r.w) || 0) * (Number(r.d) || 0), 0);
     const devText = this.onlyNamed
@@ -5734,10 +6007,12 @@ class RoomView {
     this.el.nameBtn.classList.toggle('active', this.onlyNamed);
     this._syncNameToggle();
 
+    const tD0 = performance.now();
     this._renderFloors();
     this._renderChips(sorted, shown, hidden);
     this._renderRoomList();
     if (this.el.pDev.classList.contains('on')) this._renderDrawer();
+    if (this.scene._tParts) this.scene._tParts.dom = Math.round(performance.now() - tD0);
 
     // 网关不在时明确告诉用户：现在看到的是设计稿，不是真实状态。
     // 只统计有状态语义的域：button / scene 这类实体执行后不留状态，天然一直是 unknown，
@@ -6018,8 +6293,11 @@ class RoomView {
   }
 
   async _switchFloor(floorId) {
+    const t0 = performance.now();
     try {
       const res = await this.hass.callWS({ type: WS_FLOOR, action: 'activate', floor_id: floorId });
+      // 后端往返也算进切层耗时：卡在网络上和卡在渲染上，处理方式完全不同
+      this._wsMs = Math.round(performance.now() - t0);
       this._apply(res);
     } catch (err) {
       this._status('切换楼层失败：' + (err?.message || err), '');
