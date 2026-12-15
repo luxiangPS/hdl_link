@@ -3816,6 +3816,10 @@ class RoomScene {
       }
       this.panOff.x = 0;
       this.panOff.y = 0;
+      // 滚轮缩放也要一起复位：只回角度的话，缩到最远再双击，房子还是那一小点，
+      // 看着像"复位没生效"——复位就该回到"整层刚好装满一屏"那张构图
+      this.zoom = 1;
+      this._zoomTo = null;
       // 复位要当场到位再拟合：只改 target 的话，_fitCamera 拿到的还是上一帧的
       // 朝向，拟合出来的取景会比真实全景大一档，看着像"复位了但没完全复位"
       this.viewYaw = this.targetYaw = Math.PI / 4;
