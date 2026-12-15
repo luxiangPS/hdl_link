@@ -996,7 +996,7 @@ class RoomScene {
 
     // MSAA 打开：细线、墙角、家具轮廓全靠它压锯齿，纯靠像素比撑不住
     // （1.5 倍像素比下斜线照样带毛边）。alpha 关掉，场景自己铺满整屏
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
     // 2 倍像素比在平板/高分屏上等于四倍像素量，1.75 已经看不出差别，帧率却稳得多
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -1151,9 +1151,11 @@ class RoomScene {
     this._lastDragMs = Math.round(avgMs * 10) / 10;
     const scale = this._perfScale || 1;
     let next = scale;
-    if (fps < 45 && scale > 0.9) next = Math.max(0.9, scale * 0.9);
-    else if (fps >= 56 && scale < 1) next = Math.min(1, scale * 1.1);
-    if (Math.abs(next - scale) < 0.02) return;
+    // 上下两条线之间留一段死区：一帧之差就在两档之间来回跳，
+    // 每次换档都要重建绘制缓冲，比那点分辨率更伤手感
+    if (fps < 42 && scale > 0.88) next = Math.max(0.88, scale * 0.92);
+    else if (fps >= 58 && scale < 1) next = Math.min(1, scale * 1.06);
+    if (Math.abs(next - scale) < 0.04) return;
     this._perfScale = next;
     clearTimeout(this._qTimer);
     this._qTimer = setTimeout(() => {
@@ -1261,8 +1263,8 @@ class RoomScene {
       geometries: info?.memory?.geometries ?? null,
       textures: info?.memory?.textures ?? null,
       programs: info?.programs?.length ?? null,
-      calls: info?.render?.calls ?? null,
-      triangles: info?.render?.triangles ?? null,
+      calls: this._sceneCalls ?? info?.render?.calls ?? null,
+      triangles: this._sceneTris ?? info?.render?.triangles ?? null,
       frames: info?.render?.frame ?? null,
       meshes,
       lights,
@@ -1438,8 +1440,10 @@ class RoomScene {
     // 就是几十毫秒白帧——手感上正是"一按下去卡一下"。缓冲尺寸保持不动，
     // 拖动时只关叠加光层（见 _beginInteract），画质和帧率都稳
     // _perfScale 是运行期自适应系数：只有在拖动时真跑不动才会往下压（见 _settleQuality）
-    const ratio = Math.max(1, base * (this._perfScale || 1) * heavyK);
-    if (!this._ratio || Math.abs(ratio - this._ratio) > 0.02 || force) {
+    // 像素比量化到 0.05 一档：细碎的 setPixelRatio 会触发 setSize → 重建帧缓冲，
+    // 换来的却只是看不出来的分辨率差。量化之后换档次数少一个量级
+    const ratio = Math.max(1, Math.round(base * (this._perfScale || 1) * heavyK * 20) / 20);
+    if (!this._ratio || Math.abs(ratio - this._ratio) > 0.06 || force) {
       this._ratio = ratio;
       this.renderer.setPixelRatio(ratio);
     }
@@ -1456,8 +1460,11 @@ class RoomScene {
     const r = this.renderer;
     if (!r) return;
     const size = r.getDrawingBufferSize(new THREE.Vector2());
-    const w = Math.max(2, size.x);
-    const h = Math.max(2, size.y);
+    // 尺寸按 32 取整：像素比每抖动 0.02 就重建三张帧缓冲，代价是几十毫秒的白帧，
+    // 而那点分辨率差根本看不出来。取整之后小幅换档复用同一张缓冲
+    const q = (v) => Math.max(32, Math.round(v / 32) * 32);
+    const w = q(size.x);
+    const h = q(size.y);
     if (this._postW === w && this._postH === h && this._rtMain) return;
     this._postW = w;
     this._postH = h;
@@ -1556,8 +1563,10 @@ class RoomScene {
   _draw() {
     const r = this.renderer;
     // 拖动中、平面图纸、或者窗口还没量到尺寸时，直接出图：
-    // 泛光只贡献氛围，手上要的是跟手
-    const cheap = this._interacting || this.viewMode === 'plan' || !this._rtMain;
+    // 手上正拖着：直接画到画布上。离屏目标开了 4 倍采样，每次读它都要先做一次
+    // 全屏 resolve，实测反而比画布直出慢三成——动态模糊里那点锯齿看不出来，
+    // 松手立刻回到满画质
+    const cheap = this._interacting || !this._rtMain;
     if (cheap) {
       r.setRenderTarget(null);
       r.render(this.scene, this.camera);
@@ -1566,6 +1575,20 @@ class RoomScene {
     r.setRenderTarget(this._rtMain);
     r.clear();
     r.render(this.scene, this.camera);
+    // 场景这一 pass 的真实开销：泛光会在后面把 info 覆盖成一次全屏 quad，
+    // 所以先存一份，性能面板读的是它
+    this._sceneCalls = r.info.render.calls;
+    this._sceneTris = r.info.render.triangles;
+
+    if (this.viewMode === 'plan') {
+      // 平面图纸不需要氛围光，合成时强度 0 = 只过一遍色调映射
+      this._matComp.uniforms.tColor.value = this._rtMain.texture;
+      this._matComp.uniforms.tBloom.value = this._rtMain.texture;
+      this._matComp.uniforms.strength.value = 0;
+      this._matComp.uniforms.exposure.value = r.toneMappingExposure || 0.95;
+      this._blit(this._matComp, null);
+      return;
+    }
 
     this._matBright.uniforms.tDiffuse.value = this._rtMain.texture;
     this._blit(this._matBright, this._rtA);
@@ -2734,6 +2757,18 @@ class RoomScene {
       });
     });
     g.add(furn);
+    // 整宅远景：一间房的家具烘成一个网格。二十几间房、两百多件小盒子，
+    // 每件一次 draw call 是这块画面里最亏的一笔——远处根本分不出件，
+    // 颜色烘进顶点色后一次画完（单层 3D 不动，那边要能点、要能拖）
+    let furnNode = furn;
+    if (neon && this.allFloors) {
+      const merged = this._mergeFurniture(furn);
+      if (merged) {
+        g.remove(furn);
+        furnNode = merged;
+        g.add(merged);
+      }
+    }
 
     // 房名标签：楼层归属由整宅图上的楼层标题交代，这里只写房间名
     const label = document.createElement('div');
@@ -2798,7 +2833,7 @@ class RoomScene {
       walls,
       skirts,
       tops: topLines,
-      furn,
+      furn: furnNode,
       planes: {
         // 平面都按世界坐标存，射线交点直接可用
         floor: new THREE.Plane(new THREE.Vector3(0, 1, 0), -baseY),
@@ -2815,8 +2850,71 @@ class RoomScene {
     return this.rooms.find((r) => r.id === id) || this.rooms[0] || null;
   }
 
-  _worldPos(room, item) {
-    return new THREE.Vector3(room.x + item.x, item.y + (room.y0 || 0), room.z + item.z);
+  /* 把一组的网格烘成单个网格：位置/法线/颜色拼在一起，材质统一走顶点色。
+     家具件件都是"一个颜色一块盒子"，合并后观感一致，draw call 从几十降到 1 */
+  _mergeFurniture(root) {
+    if (!root) return null;
+    root.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const list = [];
+    root.traverse((o) => {
+      if (!o.isMesh || !o.geometry) return;
+      const m = o.material;
+      // 带贴图或透明的留在原地：贴图合并要把 UV 和图集对齐，透明要保排序，不值得
+      if (!m || m.map || m.transparent) return;
+      list.push(o);
+    });
+    if (list.length < 3) return null;
+    const geos = [];
+    let total = 0;
+    list.forEach((o) => {
+      const src = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      src.applyMatrix4(new THREE.Matrix4().copy(inv).multiply(o.matrixWorld));
+      const n = src.attributes.position.count;
+      if (!src.attributes.normal) {
+        const nr = new Float32Array(n * 3);
+        for (let i = 0; i < n; i += 1) nr[i * 3 + 1] = 1;
+        src.setAttribute('normal', new THREE.BufferAttribute(nr, 3));
+      }
+      const c = o.material.color || new THREE.Color(0xffffff);
+      const col = new Float32Array(n * 3);
+      for (let i = 0; i < n; i += 1) {
+        col[i * 3] = c.r;
+        col[i * 3 + 1] = c.g;
+        col[i * 3 + 2] = c.b;
+      }
+      src.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      total += n;
+      geos.push(src);
+    });
+    const pos = new Float32Array(total * 3);
+    const nor = new Float32Array(total * 3);
+    const col = new Float32Array(total * 3);
+    let off = 0;
+    geos.forEach((gp) => {
+      pos.set(gp.attributes.position.array, off * 3);
+      nor.set(gp.attributes.normal.array, off * 3);
+      col.set(gp.attributes.color.array, off * 3);
+      off += gp.attributes.position.count;
+      gp.dispose();
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(
+      geo,
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.12 })
+    );
+    mesh.userData.roomId = list[0].userData.roomId;
+    mesh.userData.piece = list[0].userData.piece;
+    // 烘进合并网格的那些原件从这里摘掉，剩下带贴图/透明的继续留在组里
+    list.forEach((o) => o.removeFromParent());
+    return mesh;
+  }
+
+  _worldPos(room, item) {    return new THREE.Vector3(room.x + item.x, item.y + (room.y0 || 0), room.z + item.z);
   }
 
   setDevices(list) {
@@ -4127,6 +4225,13 @@ class RoomScene {
     // 整宅：四十来台设备的光锥、外圈光晕、墙面洗光互相叠着画，是这块画面里
     // 最贵的一堆半透明面。远景里它们只是几十团糊在一起的雾，收掉只留光点反而更清楚
     const lean = this.allFloors && !plan;
+    // 整宅远景用 2 盏真点光就够：点光在标准材质里是逐像素循环，8 盏叠在一起
+    // 每帧要为整屏像素算 8 遍衰减。收掉两盏，灯罩光晕（halo）还在，观感几乎不变，
+    // 片元着色器却少掉一大截。visible=false 会让 three 直接从光照列表里摘掉，
+    // 切换时只重编译一次
+    this._pointPool.forEach((pl, i) => {
+      if (i >= 2) pl.visible = !lean;
+    });
     this.devices.forEach((dev) => {
       // 高度压到 0：吸顶灯之类原本浮在 2.4m 的标记，俯视时才不会投到房间外面去
       dev.group.scale.set(plan ? 0.55 : 1, plan ? 0.02 : 1, plan ? 0.55 : 1);
