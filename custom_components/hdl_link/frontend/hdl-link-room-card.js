@@ -1116,39 +1116,32 @@ class RoomScene {
     } catch (err) {
       /* ignore */
     }
-    this._autoQuality(snap);
   }
 
-  // 显卡吃不住时自动降一点渲染分辨率（场景动起来时最容易掉帧：
-  // 集显 + 150% 缩放 + 半透明叠加，一屏要填两千多万像素）。
-  // 只在"没在拖动、也没静置停机"的时候换档，换档就是一次绘制缓冲重建，
-  // 放在拖动手势里会正好卡在按下那一刻。
-  _autoQuality(snap) {
-    if (!snap || !snap.fps || snap.idle || this._interacting) return;
-    const fps = snap.fps;
-    if (fps < 50) {
-      this._slowStreak = (this._slowStreak || 0) + 1;
-      this._fastStreak = 0;
-    } else if (fps >= 58) {
-      this._fastStreak = (this._fastStreak || 0) + 1;
-      this._slowStreak = 0;
-    }
+  // 换档只看"手在动"的那几秒（见 _settleQuality）：待机时循环被主动压到 30 帧、
+  // 甚至停掉 rAF，那会儿的帧率是省电档，不是画不动。拿它判断性能会一路把分辨率
+  // 压到下限，画面越看越糊、锯齿越看越硬
+
+
+  // 按"这一次拖动"的表现定分辨率档位：手在动的时候才看得出拖不拖得动。
+  // 换档就是重建绘制缓冲，所以等手松开 200ms 再换，别卡在松手那一帧
+  _settleQuality(avgMs) {
+    if (!avgMs || !this.renderer) return;
+    const fps = 1000 / avgMs;
+    this._lastDragFps = Math.round(fps * 10) / 10;
+    this._lastDragMs = Math.round(avgMs * 10) / 10;
     const scale = this._perfScale || 1;
-    // 降档到 0.85 就收手（约 1.15 倍像素比）：再往下画面会明显发软，
-    // 而这一档已经把大部分填充开销让出去了
-    if (this._slowStreak >= 2 && scale > 0.85) {
-      this._slowStreak = 0;
-      this._perfScale = Math.max(0.85, scale * 0.85);
+    let next = scale;
+    if (fps < 45 && scale > 0.9) next = Math.max(0.9, scale * 0.9);
+    else if (fps >= 56 && scale < 1) next = Math.min(1, scale * 1.1);
+    if (Math.abs(next - scale) < 0.02) return;
+    this._perfScale = next;
+    clearTimeout(this._qTimer);
+    this._qTimer = setTimeout(() => {
+      if (this._interacting) return;
       this._resize(true);
       this._kick();
-    } else if (this._fastStreak >= 4 && scale < 1) {
-      // 升档更保守：要连续 4 个窗口（12 秒）都在 58 帧以上才往回加，
-      // 否则会在两档之间来回抖，看着像闪
-      this._fastStreak = 0;
-      this._perfScale = Math.min(1, scale * 1.12);
-      this._resize(true);
-      this._kick();
-    }
+    }, 220);
   }
 
   // 场景自身的显存/内存估算：几何属性、贴图像素、绘制缓冲、阴影图各算多少。
@@ -1273,6 +1266,11 @@ class RoomScene {
       // 每秒实际绘制的帧数：静止时应该掉到 1 左右
       fps: this._fpsVal ? Math.round(this._fpsVal * 10) / 10 : null,
       idle: !!this._idleStopped,
+      // 这一帧是"省电档"（待机压帧/停机）还是满帧跑的：fps 低时要能分清是哪一种
+      throttled: !!this._throttled,
+      // 上一次拖动时手在动的那几秒里，真正画出多少帧（换档就按它判断）
+      dragFps: this._lastDragFps ?? null,
+      dragMs: this._lastDragMs ?? null,
       shadow: this.renderer?.shadowMap?.enabled ?? null,
       shadowPending: !!this._shadowPending,
       anim: this._animWhy || null,
@@ -1391,16 +1389,18 @@ class RoomScene {
     this.width = w;
     this.height = h;
     // 像素比按「总像素预算」封顶：绘制缓冲本身就是显存，深度缓冲也按同尺寸走
-    const dprCap = Math.min(window.devicePixelRatio || 1, 1.35);
+    // 1.5 是这套场景在核显上还站得住的清晰度上限：再低边缘就发毛，
+    // 再高（2 倍）像素量翻四倍，转视角时反而掉帧
+    const dprCap = Math.min(window.devicePixelRatio || 1, 1.5);
     // 用「超采样」代替 MSAA：MSAA 的 4 倍采样按 4 倍显存算，而按像素比提分辨率是线性的，
     // 同样的显存能换来更细的边（贴图/高光一起被平滑）。预算必须让人眼看得过去：
     // 1879×1035 的窗口 → 约 1.36 倍；小窗再靠 max(1,…) 兜底，绝不低于 1:1，否则细边框会糊出锯齿
-    const budget = 2.4e6;
+    const budget = 3.2e6;
     const base = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
     // 拖动期间不再换档：setPixelRatio 会重建整个绘制缓冲，一次 3.6M 像素的重分配
     // 就是几十毫秒白帧——手感上正是"一按下去卡一下"。缓冲尺寸保持不动，
     // 拖动时只关叠加光层（见 _beginInteract），画质和帧率都稳
-    // _perfScale 是运行期自适应系数：掉帧到 50 以下会自动往下压（见 _autoQuality）
+    // _perfScale 是运行期自适应系数：只有在拖动时真跑不动才会往下压（见 _settleQuality）
     const ratio = Math.max(1, base * (this._perfScale || 1));
     if (!this._ratio || Math.abs(ratio - this._ratio) > 0.02 || force) {
       this._ratio = ratio;
@@ -1418,6 +1418,11 @@ class RoomScene {
     }
     this._interacting = true;
     this._interactAt = performance.now();
+    // 这次拖动跑得怎么样，松手时算总账。时钟用 performance.now 差值：
+    // clock.getDelta 会被别处的唤醒调用消费掉，拿它算出来的间隔会小到失真
+    this._dragDt = 0;
+    this._dragN = 0;
+    this._dragPrev = performance.now();
     // 光锥/光池/光晕/墙光弧都是大面积叠加混合，一层层盖下来几乎把填充率吃光；
     // 画面在动的时候没人看得见它们，先关掉
     const hidden = [];
@@ -1448,6 +1453,11 @@ class RoomScene {
     (this._hiddenForDrag || []).forEach((m) => (m.visible = true));
     this._hiddenForDrag = null;
     if (this.labelHost) this.labelHost.classList.remove('dragging');
+    // 拿这次拖动的真实帧率定档位：拖得动就保持高分辨率，拖不动才降一档
+    const dragN = this._dragN || 0;
+    if (dragN >= 12) this._settleQuality(this._dragDt / dragN);
+    this._dragDt = 0;
+    this._dragN = 0;
     this._updateLabels();
     // 松手这一帧必须是满画质、灯光全回来的那一帧，直接画掉，不等下一帧节流
     this._lastPaint = 0;
@@ -3677,6 +3687,9 @@ class RoomScene {
 
   /* ---- 标签 ---- */
   _updateLabels() {
+    // 拖动时标签整层淡出（看不见），这时候再去投影、写几十个 transform 只是白白占着
+    // 主线程，正好和转视角抢帧。松手时 _endInteract 会补一次完整定位
+    if (this._interacting) return;
     const placed = [];
 
     this.roomShells.forEach((shell, id) => {
@@ -3889,10 +3902,12 @@ class RoomScene {
       if (!animating && !this._interacting) {
         const idleFor = now - (this._lastPaint || 0);
         if (idleFor > 1200) {
+          this._throttled = true;
           this._stopLoop();
           return;
         }
         if (idleFor < 800) {
+          this._throttled = true;
           clock.getDelta();
           return;
         }
@@ -3903,9 +3918,14 @@ class RoomScene {
         const why = this._animWhy;
         const windOnly = !!why && why.wind > 0 && !why.cam && why.fade === 0 && why.shocks === 0;
         this._stepAcc = (this._stepAcc || 0) + dt;
-        if (this._stepAcc < (windOnly ? 1 / 12 : 1 / 31)) return;
+        if (this._stepAcc < (windOnly ? 1 / 12 : 1 / 31)) {
+          this._throttled = true;
+          return;
+        }
       }
       this._stepAcc = 0;
+      // 这一帧是满帧跑的：只有这种帧的帧率才代表真实性能（换档判定要用它）
+      this._throttled = false;
       // 天越黑，室内的灯光越该抢眼：光池和墙面光弧跟着时间放大一点
       const glow = 1 + (this.sky ? this.sky.night : 0) * 0.45;
 
@@ -4055,6 +4075,16 @@ class RoomScene {
       // 单帧绘制耗时的指数平滑值：判断是"帧太多"还是"每帧太贵"就看它
       const drawMs = performance.now() - drawStart;
       this._drawMs = this._drawMs ? this._drawMs * 0.85 + drawMs * 0.15 : drawMs;
+      // 拖动期间的帧间隔单独记账：松手后拿它判断"要不要降一档"，
+      // 待机时的省电帧率不能用来判断性能
+      if (this._interacting) {
+        const gap = now - (this._dragPrev || now);
+        this._dragPrev = now;
+        if (gap > 0 && gap < 200) {
+          this._dragDt = (this._dragDt || 0) + gap;
+          this._dragN = (this._dragN || 0) + 1;
+        }
+      }
       this._idleStopped = false;
       this._pushPerf(now);
       // 灯光遥测（1 秒一次）：点亮到什么程度、发什么颜色。
