@@ -132,10 +132,11 @@ const CSS = `
      让"这张图是几层拼起来的"一眼看得出来 */
   .lbl.ftag {
     display: flex; align-items: baseline; gap: 6px; white-space: nowrap;
-    background: color-mix(in srgb, var(--ui-glass-strong) 90%, transparent);
-    border: 1px solid color-mix(in srgb, var(--ui-cool) 36%, transparent);
+    background: color-mix(in srgb, var(--ui-cool) 22%, var(--ui-glass-strong));
+    border: 1px solid color-mix(in srgb, var(--ui-cool) 62%, transparent);
     border-radius: 999px; padding: 3px 12px;
-    box-shadow: 0 4px 14px var(--ui-shadow); backdrop-filter: blur(6px);
+    box-shadow: 0 4px 16px var(--ui-shadow), 0 0 0 1px color-mix(in srgb, var(--ui-cool) 18%, transparent) inset;
+    backdrop-filter: blur(6px);
     color: var(--ui-ink-strong); font-size: 11.5px; letter-spacing: .04em;
     pointer-events: none;
   }
@@ -1393,7 +1394,7 @@ class RoomScene {
         this._dirtyShadow();
         return;
       }
-      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.enabled = !this._noShadow();
       this.renderer.shadowMap.needsUpdate = true;
       this._kick();
     }, 200);
@@ -1430,11 +1431,14 @@ class RoomScene {
     // 1879×1035 的窗口 → 约 1.36 倍；小窗再靠 max(1,…) 兜底，绝不低于 1:1，否则细边框会糊出锯齿
     const budget = 3.2e6;
     const base = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
+    // 整宅一次要塞二十几间房：像素量按 0.78 压一档（约省 40% 填充率），
+    // 这块画面上是正交远景，降这点头眼几乎看不出来，转起来却稳得多
+    const heavyK = this.allFloors && this.viewMode !== 'plan' ? 0.78 : 1;
     // 拖动期间不再换档：setPixelRatio 会重建整个绘制缓冲，一次 3.6M 像素的重分配
     // 就是几十毫秒白帧——手感上正是"一按下去卡一下"。缓冲尺寸保持不动，
     // 拖动时只关叠加光层（见 _beginInteract），画质和帧率都稳
     // _perfScale 是运行期自适应系数：只有在拖动时真跑不动才会往下压（见 _settleQuality）
-    const ratio = Math.max(1, base * (this._perfScale || 1));
+    const ratio = Math.max(1, base * (this._perfScale || 1) * heavyK);
     if (!this._ratio || Math.abs(ratio - this._ratio) > 0.02 || force) {
       this._ratio = ratio;
       this.renderer.setPixelRatio(ratio);
@@ -1469,7 +1473,7 @@ class RoomScene {
     this._interacting = false;
     // 阴影还在等重算（刚切过楼层/搬过设备）就先别开回来，否则会拿上一层楼的
     // 旧阴影图先糊一帧；等定时器到点自己开回来
-    if (this.renderer && !this._shadowPending) this.renderer.shadowMap.enabled = true;
+    if (this.renderer && !this._shadowPending) this.renderer.shadowMap.enabled = !this._noShadow();
     if (this.labelHost) this.labelHost.classList.remove('dragging');
     // 拿这次拖动的真实帧率定档位：拖得动就保持高分辨率，拖不动才降一档
     const dragN = this._dragN || 0;
@@ -2066,6 +2070,88 @@ class RoomScene {
           )
         );
       });
+    }
+
+    // 屋顶：整栋封一块玻璃顶盖，才有"房子"的轮廓。
+    // 单层 3D 是剖切看屋内，头顶本来就该是敞的，这里不铺
+    {
+      const fb = (this.floorBlocks || []).filter((b) => b.by > 0.01 && b.x1 > b.x0);
+      const stacked = this.allFloors && this.viewMode !== 'plan' && fb.length > 0;
+      const R = stacked
+        ? {
+            x0: Math.min(...fb.map((b) => b.x0)) - 0.45,
+            x1: Math.max(...fb.map((b) => b.x1)) + 0.45,
+            z0: Math.min(...fb.map((b) => b.z0)) - 0.45,
+            z1: Math.max(...fb.map((b) => b.z1)) + 0.45,
+            y: Math.max(...fb.map((b) => b.by + (b.fh || 1.15))) + 0.12,
+          }
+        : null;
+      if (R) {
+        const rw = R.x1 - R.x0;
+        const rd = R.z1 - R.z0;
+        const rcx = (R.x0 + R.x1) / 2;
+        const rcz = (R.z0 + R.z1) / 2;
+        const slab = new THREE.Mesh(
+          new THREE.BoxGeometry(rw, 0.06, rd),
+          new THREE.MeshStandardMaterial({
+            color: 0x0b1520,
+            roughness: 0.28,
+            metalness: 0.55,
+            transparent: true,
+            opacity: 0.62,
+            depthWrite: false,
+          })
+        );
+        slab.position.set(rcx, R.y, rcz);
+        slab.renderOrder = 2;
+        group.add(slab);
+
+        // 顶面面板格：横平竖直的细分线，玻璃顶盖才不像一块黑板
+        const gp = [];
+        const step = 1.4;
+        for (let gx = R.x0 + step; gx < R.x1 - 0.01; gx += step) {
+          gp.push(new THREE.Vector3(gx, R.y + 0.001, R.z0), new THREE.Vector3(gx, R.y + 0.001, R.z1));
+        }
+        for (let gz = R.z0 + step; gz < R.z1 - 0.01; gz += step) {
+          gp.push(new THREE.Vector3(R.x0, R.y + 0.001, gz), new THREE.Vector3(R.x1, R.y + 0.001, gz));
+        }
+        if (gp.length) {
+          group.add(
+            new THREE.LineSegments(
+              new THREE.BufferGeometry().setFromPoints(gp),
+              new THREE.LineBasicMaterial({
+                color: 0x3f6a86,
+                transparent: true,
+                opacity: 0.55,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+              })
+            )
+          );
+        }
+        // 屋檐一圈亮线
+        const rim = [];
+        [
+          [R.x0, R.z0],
+          [R.x1, R.z0],
+          [R.x1, R.z1],
+          [R.x0, R.z1],
+        ].forEach(([px, pz]) => {
+          rim.push(new THREE.Vector3(px, R.y + 0.002, pz));
+        });
+        group.add(
+          new THREE.LineLoop(
+            new THREE.BufferGeometry().setFromPoints(rim),
+            new THREE.LineBasicMaterial({
+              color: NEON_SCENE.edge,
+              transparent: true,
+              opacity: 0.75,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+            })
+          )
+        );
+      }
     }
 
     // 托底：压到近黑的一块面，网格线才有东西可叠
@@ -3841,15 +3927,24 @@ class RoomScene {
   }
 
   // 平面视图里设备只剩一个小标记、墙裙收起：读图干净，点位仍然准
+  // 整宅 3D 不投影：二十几间房的阴影要再画一遍整个场景，
+  // 而正交远景下层层叠叠的影子根本分辨不出，纯亏帧率
+  _noShadow() {
+    return !!(this.allFloors && this.viewMode !== 'plan');
+  }
+
   _applyViewVisuals() {
     const plan = this.viewMode === 'plan';
+    // 整宅：四十来台设备的光锥、外圈光晕、墙面洗光互相叠着画，是这块画面里
+    // 最贵的一堆半透明面。远景里它们只是几十团糊在一起的雾，收掉只留光点反而更清楚
+    const lean = this.allFloors && !plan;
     this.devices.forEach((dev) => {
       // 高度压到 0：吸顶灯之类原本浮在 2.4m 的标记，俯视时才不会投到房间外面去
       dev.group.scale.set(plan ? 0.55 : 1, plan ? 0.02 : 1, plan ? 0.55 : 1);
       dev.group.position.y = plan ? 0.02 : dev.targetPos.y;
-      if (dev.cone) dev.cone.visible = !plan;
-      if (dev.outer) dev.outer.visible = !plan;
-      if (dev.wallGlow) dev.wallGlow.visible = !plan;
+      if (dev.cone) dev.cone.visible = !plan && !lean;
+      if (dev.outer) dev.outer.visible = !plan && !lean;
+      if (dev.wallGlow) dev.wallGlow.visible = !plan && !lean;
       if (dev.hit) {
         // 命中盒必须跟着一起贴地，否则平面图里点不到设备
         dev.hit.position.set(
@@ -3896,6 +3991,17 @@ class RoomScene {
     if (this._planFill) this._planFill.visible = plan;
     // 场地网格是 3D 的地平线，图纸上不该出现（外壳走缓存后要自己控制显隐）
     if (this._site) this._site.visible = !plan;
+    // 整宅一次要画二十几个房间、几百件东西：阴影那一遍等于把整个场景再画一次，
+    // 二十几层的投影叠加在正交俯视角下本来就分辨不出来，直接关掉换帧率
+    const heavy = this.allFloors && !plan;
+    if (this.renderer && !this._interacting) {
+      this.renderer.shadowMap.enabled = !heavy;
+      this._shadowPending = heavy;
+    }    // 进出整宅时缓冲档位也跟着换一次（_resize 会重算像素比）
+    if (this._heavyView !== heavy) {
+      this._heavyView = heavy;
+      if (this.renderer) this._resize(true);
+    }
     // 平面图是"图纸"：关掉投影，否则家具拖影会把地面弄得脏兮兮
     this._applySky();
     // 改完位置立刻刷新矩阵，否则紧随其后的点击会用旧坐标做射线检测
