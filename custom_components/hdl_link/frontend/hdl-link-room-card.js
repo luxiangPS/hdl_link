@@ -3403,10 +3403,10 @@ class RoomScene {
     // 平面图是布局图纸，反过来：每个设备都要能读出名字，否则只是一堆点
     const plan = this.viewMode === 'plan';
     const order = { light: 0, climate: 1, cover: 2, fan: 3, media_player: 4 };
-    // 名字模式下，一间房里挤了五六台以上时，标签别继续跟着设备原位叠成一团
+    // 一间房里挤了五六台以上时，标签别继续跟着设备原位叠成一团
     // （天花板上十几枚气泡谁也读不出）：从房间中心摊成网格，像一张设备清单
     const spreadPos = new Map();
-    if (!plan && this.showNames) {
+    if (plan || this.showNames) {
       const perRoom = new Map();
       this.devices.forEach((dev) => {
         const rid = (dev.room && dev.room.id) || '-';
@@ -3426,9 +3426,9 @@ class RoomScene {
           const nx = cols === 1 ? 0.5 : col / (cols - 1);
           const nz = rows === 1 ? 0.5 : row / (rows - 1);
           spreadPos.set(dev, {
-            x: (room.x || 0) + (nx - 0.5) * w * 0.54,
-            y: Math.min(1.15, (room.h || 2.8) * 0.42),
-            z: (room.z || 0) + (nz - 0.5) * d * 0.5,
+            x: (room.x || 0) + (nx - 0.5) * w * (plan ? 0.86 : 0.54),
+            y: plan ? 0.08 : Math.min(1.15, (room.h || 2.8) * 0.42),
+            z: (room.z || 0) + (nz - 0.5) * d * (plan ? 0.86 : 0.5),
           });
         });
       });
