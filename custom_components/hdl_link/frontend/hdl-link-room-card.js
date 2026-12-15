@@ -1142,27 +1142,23 @@ class RoomScene {
   // 压到下限，画面越看越糊、锯齿越看越硬
 
 
-  // 按"这一次拖动"的表现定分辨率档位：手在动的时候才看得出拖不拖得动。
-  // 换档就是重建绘制缓冲，所以等手松开 200ms 再换，别卡在松手那一帧
+  // 按"这一次拖动"的表现定拖动档的分辨率：手在动的时候才看得出拖不拖得动。
+  // 只动拖动档，静止时永远是满档——降档只降"手在动"的那几秒，
+  // 不会把一张静止的画面糊掉（那正是之前用 _perfScale 一路压下去的毛病）
   _settleQuality(avgMs) {
-    if (!avgMs || !this.renderer) return;
+    if (!avgMs) return;
     const fps = 1000 / avgMs;
     this._lastDragFps = Math.round(fps * 10) / 10;
     this._lastDragMs = Math.round(avgMs * 10) / 10;
-    const scale = this._perfScale || 1;
+    const scale = this._dragScale || 1;
     let next = scale;
-    // 上下两条线之间留一段死区：一帧之差就在两档之间来回跳，
-    // 每次换档都要重建绘制缓冲，比那点分辨率更伤手感
-    if (fps < 42 && scale > 0.88) next = Math.max(0.88, scale * 0.92);
-    else if (fps >= 58 && scale < 1) next = Math.min(1, scale * 1.06);
-    if (Math.abs(next - scale) < 0.04) return;
-    this._perfScale = next;
-    clearTimeout(this._qTimer);
-    this._qTimer = setTimeout(() => {
-      if (this._interacting) return;
-      this._resize(true);
-      this._kick();
-    }, 220);
+    // 这条线压在 40：这套循环自己记的帧间隔比页面 rAF 报的数偏慢几毫秒，
+    // 卡在 55~60 帧之间的正常画面也会被算成 48 帧上下；真掉到 40 才是真跑不动，
+    // 那时候再降档才有意义，否则只会把一张已经满帧的画面越压越糊
+    if (fps < 40) next = Math.max(0.75, scale * 0.9);
+    else if (fps >= 58 && scale < 1) next = Math.min(1, scale * 1.05);
+    if (Math.abs(next - scale) < 0.03) return;
+    this._dragScale = next;
   }
 
   // 场景自身的显存/内存估算：几何属性、贴图像素、绘制缓冲、阴影图各算多少。
@@ -1292,6 +1288,10 @@ class RoomScene {
       // 上一次拖动时手在动的那几秒里，真正画出多少帧（换档就按它判断）
       dragFps: this._lastDragFps ?? null,
       dragMs: this._lastDragMs ?? null,
+      // 拖动档的分辨率系数（1 = 没降档）与上一次换缓冲的耗时（毫秒）
+      dragK: Math.round((this._dragScale || 1) * 100) / 100,
+      dragN: this._dragN || null,
+      rsz: this._rszMs ?? null,
       shadow: this.renderer?.shadowMap?.enabled ?? null,
       shadowPending: !!this._shadowPending,
       // 视锥高度：转视角时它应该一动不动（变了就说明又在重新拟合，画面会跟着缩放）
@@ -1437,20 +1437,53 @@ class RoomScene {
     // （约省 55% 填充率）。0.78 起步实测 40 帧、手一转就掉，得等自适应降档才回到 60，
     // 开头那几秒正是用户第一次拖的时候；直接给到能满帧的档，跑得动再让自适应往上抬
     const heavyK = this.allFloors && this.viewMode !== 'plan' ? 0.68 : 1;
-    // 拖动期间不再换档：setPixelRatio 会重建整个绘制缓冲，一次 3.6M 像素的重分配
-    // 就是几十毫秒白帧——手感上正是"一按下去卡一下"。缓冲尺寸保持不动，
-    // 拖动时只关叠加光层（见 _beginInteract），画质和帧率都稳
-    // _perfScale 是运行期自适应系数：只有在拖动时真跑不动才会往下压（见 _settleQuality）
+    // 分辨率分两档：静止看的是清晰度，手在动要的是帧率。
+    // 停手时永远给满档（heavyK），只有拖动的那几秒乘 _dragScale 往下压
+    // （_settleQuality 按上一次拖动的表现学出来，见 _applyDragRatio）。
+    // 拖动时允许压到 1 以下：画面在动，人眼看的是轨迹不是像素，
+    // 这一档能把这台核显的填充率省下三到四成，换来的正是"转起来跟手"
+    this._baseRatio = base;
+    this._heavyK = heavyK;
+    const dragK = this._interacting ? this._dragK() : 1;
+    const lo = this._interacting ? 0.6 : 1;
     // 像素比量化到 0.05 一档：细碎的 setPixelRatio 会触发 setSize → 重建帧缓冲，
     // 换来的却只是看不出来的分辨率差。量化之后换档次数少一个量级
-    const ratio = Math.max(1, Math.round(base * (this._perfScale || 1) * heavyK * 20) / 20);
+    const ratio = Math.max(lo, Math.round(base * heavyK * dragK * 20) / 20);
     if (!this._ratio || Math.abs(ratio - this._ratio) > 0.06 || force) {
       this._ratio = ratio;
       this.renderer.setPixelRatio(ratio);
     }
+    // 现在这份缓冲到底是不是"拖动档"：松手后要按它决定什么时候换回满档
+    const full = Math.round(base * heavyK * 20) / 20;
+    this._dragScaled = !!this._interacting && ratio < full - 0.03;
     this.renderer.setSize(w, h, false);
     this._initPost();
     this._fitCamera();
+  }
+
+  /* ---- 拖动档的分辨率：按下即降、松手复原 ----
+     只重建画布缓冲，不碰泛光那几张（拖动期间本来就直接出到画布，不走泛光）。
+     重建实测 3~5 ms，不是之前设想的"几十毫秒白帧"，按一下不会顿。
+     档位只在整宅 3D 上生效：单层本来就满帧，没必要拿清晰度换手感 */
+  _dragK() {
+    if (!this.allFloors || this.viewMode === 'plan') return 1;
+    return this._dragScale || 1;
+  }
+
+  _applyDragRatio() {
+    const r = this.renderer;
+    if (!r || !this._baseRatio || !this.width) return;
+    const want = Math.max(
+      0.6,
+      Math.round(this._baseRatio * (this._heavyK || 1) * (this._interacting ? this._dragK() : 1) * 20) / 20
+    );
+    if (Math.abs(want - this._ratio) < 0.06) return;
+    const t0 = performance.now();
+    this._ratio = want;
+    r.setPixelRatio(want);
+    this._rszMs = Math.round((performance.now() - t0) * 10) / 10;
+    const full = Math.round(this._baseRatio * (this._heavyK || 1) * 20) / 20;
+    if (this._interacting && want < full - 0.03) this._dragScaled = true;
   }
 
   /* ---- 泛光（bloom）----
@@ -1632,6 +1665,14 @@ class RoomScene {
     // 画面连续比省那几毫秒值钱。唯一收起来的是名字标签：
     // 几十个 DOM 每帧重新投影、重排，那才是真正吃主线程的部分
     if (this.labelHost) this.labelHost.classList.add('dragging');
+    // 按下就把分辨率换到拖动档：这一步只是重建画布缓冲（几十毫秒级，_rszMs 里量着），
+    // 泛光那几张缓冲不碰——拖动本来就不走泛光。
+    // 整宅先给一个保守档（手在动时那点柔化看不出来），拖得动再由
+    // _settleQuality 一步步抬回满档；单层本身轻，不降
+    if (this.allFloors && this.viewMode !== 'plan' && (this._dragScale || 1) > 0.86) {
+      this._dragScale = 0.86;
+    }
+    this._applyDragRatio();
     this._kick();
   }
 
@@ -1644,9 +1685,20 @@ class RoomScene {
     if (this.labelHost) this.labelHost.classList.remove('dragging');
     // 拿这次拖动的真实帧率定档位：拖得动就保持高分辨率，拖不动才降一档
     const dragN = this._dragN || 0;
-    if (dragN >= 12) this._settleQuality(this._dragDt / dragN);
+    if (dragN >= 12) this._settleQuality(this._dragDt / (dragN - 4));
     this._dragDt = 0;
     this._dragN = 0;
+    // 松手这一帧先按当前（拖动档）尺寸把满画质画出来：绘制缓冲的一次重建
+    // 十几毫秒，撞在"松开手"那一下最容易被看出来，等画面稳住再换回满档
+    if (this._dragScaled) {
+      clearTimeout(this._restoreTimer);
+      this._restoreTimer = setTimeout(() => {
+        if (this._interacting || !this.renderer) return;
+        this._dragScaled = false;
+        this._resize(true);
+        this._kick();
+      }, 170);
+    }
     this._pushPerf(0, true);
     this._updateLabels();
     // 松手这一帧必须是满画质、灯光全回来的那一帧，直接画掉，不等下一帧节流
@@ -5122,8 +5174,10 @@ class RoomScene {
         const gap = now - (this._dragPrev || now);
         this._dragPrev = now;
         if (gap > 0 && gap < 200) {
-          this._dragDt = (this._dragDt || 0) + gap;
+          // 前几帧是"按下"那一帧的尾巴：缓冲刚换过尺寸、标签刚淡出，
+          // 把它们算进去会让每一次拖动都显得比实际慢（换档就会越降越低）
           this._dragN = (this._dragN || 0) + 1;
+          if (this._dragN > 4) this._dragDt = (this._dragDt || 0) + gap;
         }
       }
       this._idleStopped = false;
