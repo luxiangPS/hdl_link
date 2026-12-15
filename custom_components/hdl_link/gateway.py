@@ -18,6 +18,7 @@ from .const import (
     TOPIC_PROPERTY_DOWN,
     TOPIC_PROPERTY_READ,
     TOPIC_ROOM_LIST,
+    TOPIC_ROOM_BIND,
     TOPIC_SCENE_EXECUTE,
     TOPIC_SCENE_LIST,
     TOPIC_SCENE_ADD,
@@ -180,6 +181,30 @@ class HdlGateway:
         resp = await self.client.async_request(TOPIC_ROOM_LIST.format(gw=self.oid))
         objs = resp.get("objects") or []
         return objs if isinstance(objs, list) else []
+
+    async def async_room_bindings(self, room_uids: list[str]) -> list[dict[str, Any]]:
+        """按房间 uid 批量取绑定关系：每间房挂了哪些功能、哪些场景。
+
+        网关要求 objects 就是房间 uid 数组；一次问全量，避免逐房间请求。
+        任何异常都返回空列表：拿不到绑定关系时退化成按名字分房，不影响接入。
+        """
+        uids = [str(uid) for uid in room_uids if str(uid or "").strip()]
+        if not uids:
+            return []
+        try:
+            resp = await self.client.async_request(
+                TOPIC_ROOM_BIND.format(gw=self.oid), {"objects": uids}, timeout=20
+            )
+        except LinkError as err:
+            LOGGER.debug("读取房间绑定关系失败: %s", err)
+            return []
+        if resp.get("code") not in ("0", "200", 0, 200):
+            LOGGER.debug("读取房间绑定关系返回 %s %s", resp.get("code"), resp.get("msg"))
+            return []
+        objs = resp.get("objects")
+        if isinstance(objs, dict):
+            objs = [objs]
+        return [o for o in (objs or []) if isinstance(o, dict)]
 
     async def async_scenes(self) -> list[dict[str, Any]]:
         resp = await self.client.async_request(TOPIC_SCENE_LIST.format(gw=self.oid))

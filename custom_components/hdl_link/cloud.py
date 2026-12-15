@@ -33,6 +33,12 @@ HOME_LIST_PATH = "/home-wisdom/program/home/list"
 APPLY_SECRET_PATH = "/iot-cloud/mgmt/community/houseExtend/applyLocalSecret"
 #: 住宅下的空间表：楼层（FLOOR）与房间（ROOM）同在这张表里，靠 parentId 串
 ROOM_LIST_PATH = "/home-wisdom/program/room/list"
+#: 网关 mac → 它所属的住宅（当前账号是业主时才有结果）
+HOME_BY_MAC_PATH = "/home-wisdom/program/gateway/bindPlaceHome"
+#: 住宅下的网关列表
+GATEWAY_LIST_PATH = "/home-wisdom/program/gateway/getGatewayList"
+#: 住宅下的设备（功能）列表，带所属房间 uid
+DEVICE_LIST_PATH = "/home-wisdom/program/device/list"
 #: 一次拉满，正常住宅不会超过这个数；真超了按 totalPage 继续翻
 ROOM_PAGE_SIZE = 200
 
@@ -179,6 +185,32 @@ def _as_int(value: Any) -> int:
         return int(str(value))
     except (TypeError, ValueError):
         return 0
+
+
+def normalize_mac(mac: Any) -> str:
+    """把各种写法的 mac 收敛成平台认的纯大写十六进制。"""
+    text = str(mac or "").strip().upper()
+    for sep in (":", "-", " ", "."):
+        text = text.replace(sep, "")
+    return text if len(text) >= 6 and all(ch in "0123456789ABCDEF" for ch in text) else ""
+
+
+def bindings_from_devices(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """平台设备列表 → 与网关一致的「房间绑定关系」形状。
+
+    每台设备带 uids（所属房间）；同一台设备可以属于多个房间，
+    这里原样保留，由空间层决定最终归属。
+    """
+    out: list[dict[str, Any]] = []
+    for item in items:
+        sid = str(item.get("sid") or "").strip()
+        if not sid:
+            continue
+        for uid in item.get("uids") or []:
+            uid_text = str(uid or "").strip()
+            if uid_text:
+                out.append({"uId": uid_text, "functions": [{"sid": sid}]})
+    return out
 
 
 class HdlCloud:
@@ -355,6 +387,39 @@ class HdlCloud:
                 break
             page += 1
         return rows
+
+    async def async_home_by_mac(self, mac: str) -> dict[str, Any]:
+        """按网关 mac 查它所属的住宅（当前账号必须是该住宅的业主）。"""
+        target = normalize_mac(mac)
+        if not target:
+            raise HdlCloudError("cloud_no_home", "网关没有上报 mac")
+        data = await self._post(
+            self._region + HOME_BY_MAC_PATH, {"mac": target}, auth=True
+        )
+        if not isinstance(data, dict) or not data.get("homeId"):
+            raise HdlCloudError("cloud_no_home", "该网关未绑定住宅，或当前账号不是业主")
+        return data
+
+    async def async_gateways(self, home_id: Any) -> list[dict[str, Any]]:
+        """住宅下的网关列表（选网关时用云端结果，比扫局域网更准）。"""
+        data = await self._post(
+            self._region + GATEWAY_LIST_PATH, {"homeId": home_id}, auth=True
+        )
+        items = data.get("list") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
+
+    async def async_devices(self, home_id: Any, gateway_id: Any = "") -> list[dict[str, Any]]:
+        """住宅下的设备（功能）列表，每项带所属房间的 uid 列表。"""
+        body: dict[str, Any] = {"homeId": home_id, "searchType": "ALL"}
+        if gateway_id not in (None, "", 0, "0"):
+            body["gatewayId"] = str(gateway_id)
+        data = await self._post(self._region + DEVICE_LIST_PATH, body, auth=True)
+        items = data.get("list") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
 
     async def async_apply_secret(self, house_id: Any) -> str:
         body = self._signed({"houseId": house_id})

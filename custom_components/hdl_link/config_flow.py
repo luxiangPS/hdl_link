@@ -738,7 +738,11 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _apply_cloud_key(self) -> None:
-        """按网关上报的 homeId 直接取密钥，不弹住宅选择；失败只记日志，不阻塞接入。"""
+        """按网关归属的住宅取密钥，不弹住宅选择；失败只记日志，不阻塞接入。
+
+        住宅 id 先看网关自己上报的；网关没上报（还没入网的新网关）时，
+        用网关 mac 向平台反查一次，这样用户不必手工去找住宅 id。
+        """
         client = self._cloud_client
         if client is None or not client.is_valid() or self._info is None:
             if not self._key_state:
@@ -746,20 +750,37 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             return
         home_id = self._info.home_id
         if not home_id:
-            LOGGER.info("网关 %s 没有上报 homeId，跳过云端取密钥", self._info.host)
+            home_id = await self._home_by_mac()
+            if home_id:
+                self._info.home_id = home_id
+        if not home_id:
+            LOGGER.info("网关 %s 既未上报住宅，也无法按 mac 反查到住宅", self._info.host)
             self._key_state = "no_home"
             return
         try:
             self._local_secret = await client.async_secret_for_home(home_id)
         except HdlCloudError as err:
-            LOGGER.warning("按 homeId=%s 取密钥失败: %s %s", home_id, err.code, err.message)
+            LOGGER.warning("取住宅密钥失败: %s %s", err.code, err.message)
             self._key_state = f"failed:{err.code}"
             if err.code in ("cloud_token_expired", "cloud_auth_failed"):
                 await async_clear_session(self.hass)
         else:
-            LOGGER.info("已按 homeId=%s 取到本地密钥", home_id)
+            LOGGER.info("已按网关归属的住宅取到本地密钥")
             self._key_state = "auto"
             await async_save_session(self.hass, client)
+
+    async def _home_by_mac(self) -> str:
+        """用网关 mac 反查所属住宅（当前账号须为该住宅业主）。"""
+        client = self._cloud_client
+        info = self._info
+        if client is None or info is None:
+            return ""
+        try:
+            home = await client.async_home_by_mac(info.mac)
+        except HdlCloudError as err:
+            LOGGER.debug("按网关 mac 反查住宅失败: %s %s", err.code, err.message)
+            return ""
+        return str(home.get("homeId") or "").strip()
 
     async def async_step_auth_manual(
         self, user_input: dict[str, Any] | None = None
@@ -1302,7 +1323,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
 
     # ---------------------------------------------------------------- 云端取密钥
     async def _home_id(self) -> str:
-        """条目里记的 homeId；老条目没有就现连网关读一次。"""
+        """条目里记的 homeId；老条目没有就现连网关读一次，仍没有则按 mac 反查。"""
         home_id = str(self.config_entry.data.get(CONF_HOME_ID) or "")
         if home_id:
             return home_id
@@ -1313,7 +1334,17 @@ class HdlLinkOptionsFlow(OptionsFlow):
             info, _, _ = await async_load_gateway(host)
         except LinkError:
             return ""
-        return info.home_id
+        if info.home_id:
+            return info.home_id
+        client = self._cloud_client
+        if client is not None and client.is_valid():
+            try:
+                home = await client.async_home_by_mac(info.mac)
+            except HdlCloudError as err:
+                LOGGER.debug("按网关 mac 反查住宅失败: %s %s", err.code, err.message)
+            else:
+                return str(home.get("homeId") or "").strip()
+        return ""
 
     async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """已接入的条目重新取密钥：本地令牌还有效就直接用，不必再输账号密码。"""

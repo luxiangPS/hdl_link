@@ -291,48 +291,94 @@ async def _async_purge_spatial(hass: HomeAssistant) -> int:
 
 
 async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """首次接入：按网关所属住宅把云端空间名称同步成本地楼层与房间。
+    """首次接入：把住宅的楼层房间和设备归属同步进来。
 
-    云端只有名称和层级，没有房间尺寸，所以每间房先按默认尺寸铺开，
-    用户之后在空间视图里调宽深、摆家具。
-    - 没登录云端 / 没有 homeId：直接跳过，不影响接入
-    - 本地已经有房间：只记录住宅，不覆盖用户自己的布局
+    空间结构与「哪个设备在哪间房」优先从网关直读，不需要账号登录；
+    网关里没有空间表（未做调试工程）时，再按住宅 id 从平台拉一次兜底。
+    首次同步是合并：房间名跟随平台，尺寸、坐标和用户摆好的设备都保留。
+    - 没登录平台 / 没有 homeId：只跳过平台这一步，网关侧照常同步
     - 任何失败只记日志，绝不阻断网关连接
     """
-    from .cloud import HdlCloudError, async_load_session
+    from .cloud import HdlCloudError, async_load_session, bindings_from_devices
     from .spatial import SpatialStore
 
-    home_id = str(entry.data.get(CONF_HOME_ID) or "").strip()
-    if not home_id:
-        LOGGER.debug("条目没有 homeId，跳过云端空间同步")
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    gateway = getattr(coordinator, "gateway", None)
+    if gateway is None:
+        LOGGER.debug("网关尚未连接，跳过空间同步")
         return
 
-    client = await async_load_session(hass)
-    if client is None:
-        LOGGER.debug("没有可用的云端登录会话，跳过云端空间同步")
-        return
-
+    home_id = str(entry.data.get(CONF_HOME_ID) or entry.data.get(CONF_GW_ID) or "").strip()
+    rows: list[dict] = []
     try:
-        rows = await client.async_rooms(home_id)
-    except HdlCloudError as err:
-        LOGGER.warning("拉取住宅 %s 的空间失败: %s %s", home_id, err.code, err.message)
-        return
+        rows = await gateway.async_rooms()
+    except Exception as err:  # noqa: BLE001 - 网关读失败不能连累集成
+        LOGGER.debug("从网关读取空间表失败: %s", err)
+
     if not rows:
-        LOGGER.debug("住宅 %s 在云端没有房间记录", home_id)
-        return
+        client = await async_load_session(hass)
+        if client is None or not entry.data.get(CONF_HOME_ID):
+            LOGGER.debug("网关没有空间表，且没有可用的平台登录会话，跳过空间同步")
+            return
+        try:
+            rows = await client.async_rooms(entry.data.get(CONF_HOME_ID))
+        except HdlCloudError as err:
+            LOGGER.warning("从平台拉取住宅空间失败: %s %s", err.code, err.message)
+            return
+        if not rows:
+            LOGGER.debug("平台上该住宅也没有空间记录")
+            return
+
+    room_uids = [
+        str(row.get("uid") or row.get("roomId") or "").strip()
+        for row in rows
+        if str(row.get("roomType") or "").upper() != "FLOOR"
+    ]
+    bindings = await gateway.async_room_bindings([uid for uid in room_uids if uid])
+
+    if not bindings:
+        # 网关没做房间绑定（工程里没分房）时，退到平台的设备归属
+        platform_home = entry.data.get(CONF_HOME_ID)
+        client = await async_load_session(hass) if platform_home else None
+        if client is not None:
+            try:
+                devices = await client.async_devices(platform_home)
+            except HdlCloudError as err:
+                LOGGER.debug("从平台读取设备归属失败: %s %s", err.code, err.message)
+            else:
+                bindings = bindings_from_devices(devices)
 
     store = SpatialStore(hass)
     try:
-        written = await store.async_sync_cloud(home_id, rows)
+        result = await store.async_sync_space(
+            home_id, rows, bindings, _sid_entity_map(hass, entry)
+        )
     except Exception as err:  # noqa: BLE001 - 存储异常不能连累集成
-        LOGGER.warning("写入云端空间失败: %s", err)
+        LOGGER.warning("写入住宅空间失败: %s", err)
         return
-    if written:
+    if result["added"] or result["renamed"] or result["placed"]:
         LOGGER.info(
-            "已按住宅 %s 同步云端空间：云端 %d 条记录，本地改动 %d 处", home_id, len(rows), written
+            "已按住宅同步空间：%d 个房间记录，新增 %d 间、改名 %d 间、落位 %d 个设备",
+            len(rows),
+            result["added"],
+            result["renamed"],
+            result["placed"],
         )
     else:
-        LOGGER.debug("住宅 %s 的空间与本地一致，无需改动", home_id)
+        LOGGER.debug("住宅空间与本地一致，无需改动")
+
+
+def _sid_entity_map(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, list[str]]:
+    """sid → 实体列表。一个功能可能拆成多个实体（空调同时有温控与温度）。"""
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    mapping: dict[str, list[str]] = {}
+    for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+        sid = _sid_of(item)
+        if sid:
+            mapping.setdefault(sid, []).append(item.entity_id)
+    return mapping
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

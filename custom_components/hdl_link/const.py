@@ -44,6 +44,8 @@ TOPIC_DEVICE_LIST: Final = "/user/{gw}/custom/device/list/get"
 TOPIC_FUNCTION_LIST: Final = "/user/{gw}/custom/function/list/get"
 TOPIC_FUNCTION_ATTR: Final = "/user/{gw}/custom/function/attribute/get"
 TOPIC_ROOM_LIST: Final = "/user/{gw}/custom/room/list/get"
+#: 房间与功能/场景的绑定关系（按房间 uid 批量取），用来把设备放进正确的房间
+TOPIC_ROOM_BIND: Final = "/user/{gw}/custom/room/bind/list/get"
 TOPIC_SCENE_LIST: Final = "/user/{gw}/custom/scene/list/get"
 TOPIC_SCENE_ADD: Final = "/user/{gw}/custom/scene/add"
 TOPIC_SCENE_DELETE: Final = "/user/{gw}/custom/scene/delete"
