@@ -1444,7 +1444,148 @@ class RoomScene {
       this.renderer.setPixelRatio(ratio);
     }
     this.renderer.setSize(w, h, false);
+    this._initPost();
     this._fitCamera();
+  }
+
+  /* ---- 泛光（bloom）----
+     场景先画进一张带 MSAA 的 HDR 目标，再抽亮度、四分之一分辨率两次高斯模糊、
+     最后叠加合成到屏幕。三步全在小图上跑，代价约 2~3 ms，换来的是灯、边缘线、
+     光池自己"发光"的那层氛围——暗场里没有这层，画面就是一块块哑光板子 */
+  _initPost() {
+    const r = this.renderer;
+    if (!r) return;
+    const size = r.getDrawingBufferSize(new THREE.Vector2());
+    const w = Math.max(2, size.x);
+    const h = Math.max(2, size.y);
+    if (this._postW === w && this._postH === h && this._rtMain) return;
+    this._postW = w;
+    this._postH = h;
+    if (this._rtMain) {
+      this._rtMain.dispose();
+      this._rtA.dispose();
+      this._rtB.dispose();
+    }
+    const opts = {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+    };
+    this._rtMain = new THREE.WebGLRenderTarget(w, h, { ...opts, samples: 4 });
+    const bw = Math.max(2, Math.floor(w / 4));
+    const bh = Math.max(2, Math.floor(h / 4));
+    const bopts = { ...opts, depthBuffer: false };
+    this._rtA = new THREE.WebGLRenderTarget(bw, bh, bopts);
+    this._rtB = new THREE.WebGLRenderTarget(bw, bh, bopts);
+
+    if (!this._postScene) {
+      this._postScene = new THREE.Scene();
+      this._postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      const geo = new THREE.PlaneGeometry(2, 2);
+      const vs = `
+        varying vec2 vUv;
+        void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+      `;
+      this._matBright = new THREE.ShaderMaterial({
+        uniforms: { tDiffuse: { value: null }, threshold: { value: 0.58 } },
+        vertexShader: vs,
+        fragmentShader: `
+          uniform sampler2D tDiffuse; uniform float threshold; varying vec2 vUv;
+          void main() {
+            vec3 c = texture2D(tDiffuse, vUv).rgb;
+            float l = max(max(c.r, c.g), c.b);
+            float k = max(l - threshold, 0.0) / max(l, 0.0001);
+            gl_FragColor = vec4(c * k, 1.0);
+          }
+        `,
+      });
+      this._matBlur = new THREE.ShaderMaterial({
+        uniforms: { tDiffuse: { value: null }, dir: { value: new THREE.Vector2(1, 0) } },
+        vertexShader: vs,
+        fragmentShader: `
+          uniform sampler2D tDiffuse; uniform vec2 dir; varying vec2 vUv;
+          void main() {
+            vec3 s = texture2D(tDiffuse, vUv).rgb * 0.227027;
+            s += texture2D(tDiffuse, vUv + dir * 1.3846).rgb * 0.316216;
+            s += texture2D(tDiffuse, vUv - dir * 1.3846).rgb * 0.316216;
+            s += texture2D(tDiffuse, vUv + dir * 3.2308).rgb * 0.070270;
+            s += texture2D(tDiffuse, vUv - dir * 3.2308).rgb * 0.070270;
+            gl_FragColor = vec4(s, 1.0);
+          }
+        `,
+      });
+      this._matComp = new THREE.ShaderMaterial({
+        uniforms: {
+          tColor: { value: null },
+          tBloom: { value: null },
+          strength: { value: 0.85 },
+          exposure: { value: 0.95 },
+        },
+        vertexShader: vs,
+        fragmentShader: `
+          uniform sampler2D tColor; uniform sampler2D tBloom;
+          uniform float strength; uniform float exposure; varying vec2 vUv;
+          vec3 aces(vec3 x) {
+            return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+          }
+          vec3 toSRGB(vec3 c) {
+            c = max(c, vec3(0.0));
+            return mix(1.055 * pow(c, vec3(0.41666)) - 0.055, c * 12.92, step(c, vec3(0.0031308)));
+          }
+          void main() {
+            vec3 c = texture2D(tColor, vUv).rgb + texture2D(tBloom, vUv).rgb * strength;
+            gl_FragColor = vec4(toSRGB(aces(c * exposure)), 1.0);
+          }
+        `,
+      });
+      this._postQuad = new THREE.Mesh(geo, this._matBright);
+      this._postQuad.frustumCulled = false;
+      this._postScene.add(this._postQuad);
+    }
+  }
+
+  // 全屏一 pass：把某个材质贴到屏幕上
+  _blit(mat, target) {
+    this._postQuad.material = mat;
+    this.renderer.setRenderTarget(target || null);
+    this.renderer.clear();
+    this.renderer.render(this._postScene, this._postCam);
+  }
+
+  _draw() {
+    const r = this.renderer;
+    // 拖动中、平面图纸、或者窗口还没量到尺寸时，直接出图：
+    // 泛光只贡献氛围，手上要的是跟手
+    const cheap = this._interacting || this.viewMode === 'plan' || !this._rtMain;
+    if (cheap) {
+      r.setRenderTarget(null);
+      r.render(this.scene, this.camera);
+      return;
+    }
+    r.setRenderTarget(this._rtMain);
+    r.clear();
+    r.render(this.scene, this.camera);
+
+    this._matBright.uniforms.tDiffuse.value = this._rtMain.texture;
+    this._blit(this._matBright, this._rtA);
+
+    const px = 1 / this._rtA.width;
+    const py = 1 / this._rtA.height;
+    this._matBlur.uniforms.tDiffuse.value = this._rtA.texture;
+    this._matBlur.uniforms.dir.value.set(px * 1.4, 0);
+    this._blit(this._matBlur, this._rtB);
+    this._matBlur.uniforms.tDiffuse.value = this._rtB.texture;
+    this._matBlur.uniforms.dir.value.set(0, py * 1.4);
+    this._blit(this._matBlur, this._rtA);
+
+    this._matComp.uniforms.tColor.value = this._rtMain.texture;
+    this._matComp.uniforms.tBloom.value = this._rtA.texture;
+    this._matComp.uniforms.strength.value = this.allFloors ? 0.9 : 0.8;
+    // 场景画进离屏目标时 three 不做色调映射，统一在这里补上；
+    // 曝光跟着场景的钟点设置走，别再写死一个数
+    this._matComp.uniforms.exposure.value = r.toneMappingExposure || 0.95;
+    this._blit(this._matComp, null);
   }
 
   /* ---- 拖动档位：转动视角时按"能动就行"渲染，松手立刻回满画质 ---- */
@@ -2063,7 +2204,7 @@ class RoomScene {
             new THREE.LineBasicMaterial({
               color: NEON_SCENE.edge,
               transparent: true,
-              opacity: 0.34,
+              opacity: 0.5,
               blending: THREE.AdditiveBlending,
               depthWrite: false,
             })
@@ -2154,11 +2295,12 @@ class RoomScene {
       }
     }
 
-    // 托底：压到近黑的一块面，网格线才有东西可叠
+    // 托底：压到近黑偏青绿的一块面，网格线才有东西可叠。
+    // 一点点绿意让地面读成"院子/场地"，而不是模型悬在纯黑里
     const base = new THREE.Mesh(
       new THREE.PlaneGeometry(span, span),
       new THREE.MeshBasicMaterial({
-        color: NEON_SCENE.ground,
+        color: 0x0e2b26,
         transparent: true,
         opacity: 0.94,
         depthWrite: false,
@@ -2212,6 +2354,28 @@ class RoomScene {
 
     this.scene.add(group);
     this._site = group;
+    // 场地：底板外再铺一圈"院子"的边线（地面颜色直接给到托底大板，
+    // 单独叠一块薄板会在四角露出接缝）
+    {
+      const yy = -0.192;
+      const lw = Math.max(bw, bd) + 6.5;
+      const lawnEdge = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(cx - lw / 2, yy + 0.02, cz - lw / 2),
+          new THREE.Vector3(cx + lw / 2, yy + 0.02, cz - lw / 2),
+          new THREE.Vector3(cx + lw / 2, yy + 0.02, cz + lw / 2),
+          new THREE.Vector3(cx - lw / 2, yy + 0.02, cz + lw / 2),
+        ]),
+        new THREE.LineBasicMaterial({
+          color: 0x1f6b57,
+          transparent: true,
+          opacity: 0.32,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      group.add(lawnEdge);
+    }
   }
 
   // 房间之间留了 0.2~0.6 m 的间距（3D 里正好被墙体填满），俯视成平面图时会露出白缝。
@@ -2310,19 +2474,44 @@ class RoomScene {
     const uv = floorGeo.attributes.uv;
     for (let i = 0; i < uv.count; i += 1) uv.setXY(i, uv.getX(i) * rx, uv.getY(i) * ry);
     uv.needsUpdate = true;
+    // 整宅视角把木纹撤掉：五层叠起来后木纹只剩一片噪点，换成干净的深青灰抛光面
+    // 反而更像数字孪生，顺带少一轮纹理采样
+    const flat = neon && this.allFloors;
     const floor = new THREE.Mesh(
       floorGeo,
-      std(neon ? (storageRoom ? 0x565d64 : useTile ? NEON_SCENE.tile : NEON_SCENE.floor) : 0xffffff, {
-        map: useTile ? TILE_TEX : FLOOR_TEX,
+      std(neon ? (flat ? 0x39464f : storageRoom ? 0x565d64 : useTile ? NEON_SCENE.tile : NEON_SCENE.floor) : 0xffffff, {
+        map: flat ? null : useTile ? TILE_TEX : FLOOR_TEX,
         // 霓虹皮肤下地面当抛光面处理：粗糙度压低才有灯光的反光，木纹不再抢戏
-        roughness: neon ? 0.42 : 0.6,
-        metalness: neon ? 0.06 : 0,
+        roughness: neon ? (flat ? 0.3 : 0.42) : 0.6,
+        metalness: neon ? (flat ? 0.12 : 0.06) : 0,
       })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = 0.003;
     floor.receiveShadow = true;
     g.add(floor);
+
+    // 房间地脚一圈亮线（霓虹皮肤）：效果图里那种"玻璃盒子里透出来的地面轮廓"，
+    // 就靠这一圈线把每间房从暗场里拎出来，成本只有一条 LineLoop
+    if (neon) {
+      const rimY = 0.012;
+      const rim = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(X0, rimY, Z0),
+          new THREE.Vector3(X1, rimY, Z0),
+          new THREE.Vector3(X1, rimY, Z1),
+          new THREE.Vector3(X0, rimY, Z1),
+        ]),
+        new THREE.LineBasicMaterial({
+          color: NEON_SCENE.edge,
+          transparent: true,
+          opacity: 0.46,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      g.add(rim);
+    }
 
     // 四面都是实体墙（不透明）：远侧的后墙、左墙做到顶，近侧的前墙、右墙只砌到 0.9 m，
     // 这样既有"房间被围起来"的实体感，又不会把屋里挡住；壁灯、开关也有墙可挂
@@ -3960,7 +4149,16 @@ class RoomScene {
         // 图纸上不要"地上的光斑"：那是 3D 的照明假象，会糊到墙外面去
         dev.pool.visible = !plan;
       }
-      if (dev.halo) dev.halo.visible = !plan;
+      if (dev.halo) {
+        dev.halo.visible = !plan;
+        // 整宅收了光锥之后，画面会变得很"硬"：把灯口罩这团光晕放大，
+        // 当作每盏灯的泛光替身，暗场里才有参考图那种灯自己会发亮的感觉
+        const hs = lean ? 2.4 : 1.45;
+        if (dev.halo.userData.k !== hs) {
+          dev.halo.userData.k = hs;
+          dev.halo.scale.setScalar(hs);
+        }
+      }
       // 气流和地面光斑挂在场景根上（要覆盖整间房），平面图里要自己收掉
       if (dev.air && dev.airWorld) dev.air.visible = !plan && dev.level > 0.02;
       if (dev.airPad && dev.airPadWorld) dev.airPad.visible = !plan;
@@ -3986,7 +4184,7 @@ class RoomScene {
       // 天花板轮廓会把图纸搅乱，平面视图只留地面那一圈
       (shell.tops || []).forEach((l) => (l.visible = !plan));
       // 霓虹皮肤的轮廓线在图纸上要更实一点，否则深底上房间分不清边界
-      if (shell.edge) shell.edge.material.opacity = plan ? 0.85 : 0.5;
+      if (shell.edge) shell.edge.material.opacity = plan ? 0.85 : lean ? 0.72 : 0.5;
     });
     if (this._planFill) this._planFill.visible = plan;
     // 场地网格是 3D 的地平线，图纸上不该出现（外壳走缓存后要自己控制显隐）
@@ -4787,7 +4985,7 @@ class RoomScene {
       }
       this._lastPaint = now;
       const drawStart = performance.now();
-      this.renderer.render(this.scene, this.camera);
+      this._draw();
       // 单帧绘制耗时的指数平滑值：判断是"帧太多"还是"每帧太贵"就看它
       const drawMs = performance.now() - drawStart;
       this._drawMs = this._drawMs ? this._drawMs * 0.85 + drawMs * 0.15 : drawMs;
