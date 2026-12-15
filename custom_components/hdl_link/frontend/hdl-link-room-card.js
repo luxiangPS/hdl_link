@@ -1433,9 +1433,10 @@ class RoomScene {
     // 1879×1035 的窗口 → 约 1.36 倍；小窗再靠 max(1,…) 兜底，绝不低于 1:1，否则细边框会糊出锯齿
     const budget = 3.2e6;
     const base = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
-    // 整宅一次要塞二十几间房：像素量按 0.78 压一档（约省 40% 填充率），
-    // 这块画面上是正交远景，降这点头眼几乎看不出来，转起来却稳得多
-    const heavyK = this.allFloors && this.viewMode !== 'plan' ? 0.78 : 1;
+    // 整宅一次要塞二十几间房，还是五层玻璃叠着混：像素量按 0.68 压一档
+    // （约省 55% 填充率）。0.78 起步实测 40 帧、手一转就掉，得等自适应降档才回到 60，
+    // 开头那几秒正是用户第一次拖的时候；直接给到能满帧的档，跑得动再让自适应往上抬
+    const heavyK = this.allFloors && this.viewMode !== 'plan' ? 0.68 : 1;
     // 拖动期间不再换档：setPixelRatio 会重建整个绘制缓冲，一次 3.6M 像素的重分配
     // 就是几十毫秒白帧——手感上正是"一按下去卡一下"。缓冲尺寸保持不动，
     // 拖动时只关叠加光层（见 _beginInteract），画质和帧率都稳
@@ -1568,6 +1569,8 @@ class RoomScene {
     // 松手立刻回到满画质
     const cheap = this._interacting || !this._rtMain;
     if (cheap) {
+      // 手上拖着：直接画到画布。离屏目标不管开几倍采样，读它之前都要先做一次
+      // 全屏 resolve，这台机器上实测 60 → 31 fps，代价远大于拖动那点锯齿
       r.setRenderTarget(null);
       r.render(this.scene, this.camera);
       return;
@@ -1996,8 +1999,13 @@ class RoomScene {
     });
     while (this.shell.children.length) {
       const child = this.shell.children.pop();
+      // 缓存里的圆角盒几何是共享的（见 roundBoxGeo）：这里 dispose 掉，
+      // 下一个用同尺寸的家具就会拿到已经释放的缓冲
+      const dropGeo = (gg) => {
+        if (gg && !gg.userData?.shared) gg.dispose?.();
+      };
       child.traverse?.((o) => {
-        o.geometry?.dispose?.();
+        dropGeo(o.geometry);
         if (o.material) {
           const mats = Array.isArray(o.material) ? o.material : [o.material];
           mats.forEach((m) => {
@@ -2008,7 +2016,7 @@ class RoomScene {
           });
         }
       });
-      child.geometry?.dispose?.();
+      dropGeo(child.geometry);
       child.material?.dispose?.();
     }
     this.roomShells.forEach((s) => {
@@ -4271,12 +4279,26 @@ class RoomScene {
       const txt = plan ? dev.short || dev.name : dev.name;
       if (dev.label.textContent !== txt) dev.label.textContent = txt;
     });
+    // 整宅叠了五层玻璃：每个像素会被 5 层半透明墙反复混合，靠近看时这是纯填充率的账，
+    // 也是以前"越放大越卡"的根源。底下几层的玻璃墙收掉，只留棱线和地板——
+    // 观感上它们本来就只是被上层压暗的"幽灵层"，收掉反而更干净，边缘还在，层次没丢
+    let glassCutY = Infinity;
+    if (lean) {
+      const ys = [];
+      this.roomShells.forEach((s) => {
+        const y = Math.round(s.group.position.y * 20) / 20;
+        if (!ys.includes(y)) ys.push(y);
+      });
+      ys.sort((a, b) => a - b);
+      if (ys.length > 2) glassCutY = ys[ys.length - 2];
+    }
     this.roomShells.forEach((shell) => {
       // 墙不再整块藏起来：平面图把墙体压成 3 cm 高的"墙线"，
       // 图纸上房间之间就有了该有的分界，不再是几块漂着的木地板
       const flatY = plan ? 0.012 : 1;
+      const ghost = shell.group.position.y < glassCutY - 0.01;
       (shell.walls || []).forEach((m) => {
-        m.visible = true;
+        m.visible = !ghost;
         m.scale.y = flatY;
         m.castShadow = !plan;
       });
@@ -5336,12 +5358,21 @@ const F_EDGE = 0x000000;   // 已不使用棱边线
 
 // 圆角方块：把矩形沿 Y 挤出并给上下边倒角。家具之前全是直角立方体，
 // 俯视像积木；所有棱角收到 1~3 cm 之后立刻有"软家具"的手感
+// 圆角盒几何的复用池：同尺寸只造一次（见 roundBoxGeo）
+const GEO_CACHE = new Map();
+
 function roundBoxGeo(w, h, d, r) {
   const W = Math.max(w, 0.02);
   const H = Math.max(h, 0.01);
   const D = Math.max(d, 0.02);
   const lim = Math.min(W / 2 - 0.002, D / 2 - 0.002, H / 2 - 0.002);
   const rad = Math.max(0.0015, Math.min(r == null ? 0.03 : r, lim));
+  // 同样的圆角盒在整套家具里会反复出现（腿、靠垫、台面…），而每个盒子都要跑一遍
+  // 形状 + 挤出的多边形三角化，一间房上百个盒子就是切楼层时那半秒的来源。
+  // 按尺寸缓存几何：同规格只造一次，切层重建几乎白拿
+  const gk = `${W.toFixed(3)}|${H.toFixed(3)}|${D.toFixed(3)}|${rad.toFixed(4)}`;
+  const cached = GEO_CACHE.get(gk);
+  if (cached) return cached;
   const x0 = -W / 2;
   const y0 = -D / 2;
   const s = new THREE.Shape();
@@ -5367,6 +5398,10 @@ function roundBoxGeo(w, h, d, r) {
   // 挤出方向是 +Z，转到 +Y；倒角把几何往上顶了 bev，再压回来让底面落在 0
   geo.rotateX(-Math.PI / 2);
   geo.translate(0, bev, 0);
+  // 标记共享：清场时不能 dispose，否则下一个用它的人拿到的是空缓冲
+  geo.userData.shared = true;
+  if (GEO_CACHE.size > 1200) GEO_CACHE.clear();
+  GEO_CACHE.set(gk, geo);
   return geo;
 }
 
