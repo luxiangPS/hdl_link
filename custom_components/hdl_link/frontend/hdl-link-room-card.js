@@ -993,10 +993,9 @@ class RoomScene {
     this._raf = 0;
     this._visible = true;
 
-    // MSAA 关掉：4 倍多重采样的颜色/深度缓冲是渲染进程里最大的一块显存，
-// 2.6M 像素 × 4 倍采样就是上百 MB；改由像素比抗锯齿，肉眼差别很小。
-// alpha 也关掉：场景永远铺满整屏并自己画背景，不需要额外的透明合成缓冲
-    this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+    // MSAA 打开：细线、墙角、家具轮廓全靠它压锯齿，纯靠像素比撑不住
+    // （1.5 倍像素比下斜线照样带毛边）。alpha 关掉，场景自己铺满整屏
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
     // 2 倍像素比在平板/高分屏上等于四倍像素量，1.75 已经看不出差别，帧率却稳得多
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -1492,14 +1491,20 @@ class RoomScene {
       return { x0: -3, x1: 3, z0: -3, z1: 3, h: 2.8 };
     }
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, h = 0;
+    let y0 = 0;
+    let y1 = 0;
     this.rooms.forEach((r) => {
       x0 = Math.min(x0, r.x - r.w / 2);
       x1 = Math.max(x1, r.x + r.w / 2);
       z0 = Math.min(z0, r.z - r.d / 2);
       z1 = Math.max(z1, r.z + r.d / 2);
       h = Math.max(h, r.h);
+      // 3D 整宅是叠起来的，取景必须知道整栋从哪层地板到哪层墙顶
+      const ry = r.y0 || 0;
+      y0 = Math.min(y0, ry);
+      y1 = Math.max(y1, ry + r.h);
     });
-    const b = { x0, x1, z0, z1, h };
+    const b = { x0, x1, z0, z1, h, y0, y1: Math.max(y1, h) };
     this._bCache = { ver: this._roomVer, b };
     return b;
   }
@@ -1511,7 +1516,12 @@ class RoomScene {
     const pv = this.pivot;
     // 看整层时中心抬到层高四成，凑近看家具时压低到三成：家具本身才半米高，
     // 中心还吊在半空就等于把焦点摆在画面下沿
-    c.set(pv ? pv.x : (b.x0 + b.x1) / 2, b.h * (pv ? 0.30 : 0.42), pv ? pv.z : (b.z0 + b.z1) / 2);
+    const cy = pv
+      ? (pv.y0 || 0) + b.h * 0.3
+      : this.allFloors
+        ? ((b.y0 || 0) + (b.y1 || b.h)) / 2
+        : b.h * 0.42;
+    c.set(pv ? pv.x : (b.x0 + b.x1) / 2, cy, pv ? pv.z : (b.z0 + b.z1) / 2);
     return c;
   }
 
@@ -1572,12 +1582,16 @@ class RoomScene {
 
     // 取景框要连墙顶一起算：视角压低时墙会顶出画面，只按半层高拟合会被裁掉一角。
     // 平面视图是俯视图纸，只看地面那一层就够了
-    const topY = this.viewMode === 'plan' ? 0.02 : b.h * 0.92;
+    const plan3 = this.viewMode === 'plan';
+    const bottomY = plan3 ? 0 : b.y0 || 0;
+    const topY = plan3
+      ? 0.02
+      : (b.y0 || 0) + Math.max((b.y1 || b.h) - (b.y0 || 0), 1.2) * 0.92;
     // 有轴心时只框住它周围一小块：这时候的诉求是"凑近看这件家具/这面墙"，
     // 取景还按整层算的话，围着它转就会把户型拖出画面
     const pv = this.pivot;
     // 角点只跟户型/轴心走，转动视角时每帧重建 8 个 Vector3 纯属给 GC 添乱
-    const ckey = `${b.x0}|${b.x1}|${b.z0}|${b.z1}|${b.h}|${topY}|${pv ? pv.x + ',' + pv.z : ''}`;
+    const ckey = `${b.x0}|${b.x1}|${b.z0}|${b.z1}|${b.h}|${bottomY}|${topY}|${pv ? pv.x + ',' + pv.z : ''}`;
     if (this._cornerKey !== ckey) {
       this._cornerKey = ckey;
       const cs = [];
@@ -1587,11 +1601,11 @@ class RoomScene {
         const r = this.viewMode === 'plan' ? 3.4 : 3.8;
         const xs = [pv.x - r, pv.x + r];
         const zs = [pv.z - r, pv.z + r];
-        for (const x of xs) for (const y of [0, topY]) for (const z of zs) {
+        for (const x of xs) for (const y of [bottomY, topY]) for (const z of zs) {
           cs.push(new THREE.Vector3(x, y, z));
         }
       } else {
-        for (const x of [b.x0, b.x1]) for (const y of [0, topY]) for (const z of [b.z0, b.z1]) {
+        for (const x of [b.x0, b.x1]) for (const y of [bottomY, topY]) for (const z of [b.z0, b.z1]) {
           cs.push(new THREE.Vector3(x, y, z));
         }
       }
@@ -1620,7 +1634,8 @@ class RoomScene {
 
     // 先用一个够大的视锥兜住，再按真实投影框反算缩放，
     // 免得房间多一点、尺寸差一点就要手调系数
-    let viewH = Math.max(b.h, Math.abs(b.z1 - b.z0) + b.h) * 2.2;
+    const spanY = Math.max(topY - bottomY, b.h);
+    let viewH = Math.max(spanY, Math.abs(b.z1 - b.z0) + spanY) * 2.2;
     let viewW = viewH * aspect;
 
     const padTop = Math.min(104, H * 0.24);
@@ -1704,7 +1719,7 @@ class RoomScene {
   // 但转到侧向难免裁掉一角，收工时补一次，既不晃又始终装得下。
   // 用 zoom 从"现在的画面大小"滑到"刚好装下"，所以看不到硬切
   _refitView() {
-    if (this._interacting || this.viewMode === 'plan' || this.layoutMode || this.allFloors) return;
+    if (this._interacting || this.viewMode === 'plan' || this.layoutMode) return;
     const oldH = this._fitVals ? this._fitVals.viewH : 0;
     if (!(oldH > 0)) return;
     this.zoom = 1;
@@ -1748,14 +1763,26 @@ class RoomScene {
       h: Number(r.h) || 2.8,
       x: Number(r.x) || 0,
       z: Number(r.z) || 0,
+      // 3D 整宅叠层时每层抬到自己的高度，单层永远是 0
+      y0: Number(r.y0) || 0,
       furn: r.furn || {},
       // 整宅视图才有：房名前面挂的楼层名
       floor_tag: r.floor_tag || '',
     }));
     // 整宅视图的楼层标题（世界坐标），单层时为空
     this.floorBlocks = floor?.blocks || [];
+    // 楼层标题是跟着外壳一起建的，切到另一套块（平面摊平 ↔ 3D 叠层）时
+    // 外壳可能被缓存直接复用、标题没重建，位置就会停在上一套上——这里按块对齐一次
+    if (this.floorTags.length && this.floorTags.length === this.floorBlocks.length) {
+      this.floorBlocks.forEach((b, i) => {
+        const t = this.floorTags[i];
+        t.x = b.x;
+        t.z = b.z;
+        t.y = b.y;
+      });
+    }
     const key = JSON.stringify(
-      rooms.map((r) => [r.id, r.w, r.d, r.h, r.x, r.z, r.name, r.type, r.furn, r.floor_tag])
+      rooms.map((r) => [r.id, r.w, r.d, r.h, r.x, r.z, r.y0, r.name, r.type, r.furn, r.floor_tag])
     );
     if (key === this._floorKey) return;
     const prevKey = this._floorKey;
@@ -1844,7 +1871,7 @@ class RoomScene {
       el.querySelector('b').textContent = b.name;
       el.querySelector('i').textContent = `${b.count} 间`;
       this.labelHost.appendChild(el);
-      this.floorTags.push({ el, x: b.x, z: b.z });
+      this.floorTags.push({ el, x: b.x, z: b.z, y: b.y });
     });
   }
 
@@ -2002,6 +2029,45 @@ class RoomScene {
     );
     group.add(trayEdge);
 
+    // 3D 整宅：每层套一个线框盒子（上下各一圈 + 四角竖线）。
+    // 房间本来就会互相压、层层叠上去又是一片，只有先把"这一层从哪到哪"的框画出来，
+    // 一栋楼才数得清是几层
+    if (this.allFloors && this.viewMode !== 'plan') {
+      const lv = (this.floorBlocks || []).filter((b) => b.by > 0.01 && b.x1 > b.x0);
+      lv.forEach((b) => {
+        const x0 = b.x0 - 0.35;
+        const x1 = b.x1 + 0.35;
+        const z0 = b.z0 - 0.35;
+        const z1 = b.z1 + 0.35;
+        const y0 = b.by - 0.04;
+        const y1 = b.by + Math.max(b.fh || 2.4, 1.6);
+        const pts = [];
+        const quad = (y) => {
+          pts.push(
+            new THREE.Vector3(x0, y, z0), new THREE.Vector3(x1, y, z0),
+            new THREE.Vector3(x1, y, z0), new THREE.Vector3(x1, y, z1),
+            new THREE.Vector3(x1, y, z1), new THREE.Vector3(x0, y, z1),
+            new THREE.Vector3(x0, y, z1), new THREE.Vector3(x0, y, z0)
+          );
+        };
+        // 只描一圈"楼板边"，不画柱子：画了立线整栋楼就像搭了脚手架
+        quad(y1);
+        if (b.by <= 0.02) quad(y0);
+        group.add(
+          new THREE.LineSegments(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineBasicMaterial({
+              color: NEON_SCENE.edge,
+              transparent: true,
+              opacity: 0.34,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+            })
+          )
+        );
+      });
+    }
+
     // 托底：压到近黑的一块面，网格线才有东西可叠
     const base = new THREE.Mesh(
       new THREE.PlaneGeometry(span, span),
@@ -2124,7 +2190,9 @@ class RoomScene {
 
   _buildRoom(room) {
     const g = new THREE.Group();
-    g.position.set(room.x, 0, room.z);
+    // 3D 整宅里每层有自己的基面高度，房间连同家具一起抬上去
+    const baseY = room.y0 || 0;
+    g.position.set(room.x, baseY, room.z);
     this.shell.add(g);
 
     const neon = this.skin === 'neon';
@@ -2458,8 +2526,8 @@ class RoomScene {
       furn,
       planes: {
         // 平面都按世界坐标存，射线交点直接可用
-        floor: new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.0),
-        ceiling: new THREE.Plane(new THREE.Vector3(0, -1, 0), h),
+        floor: new THREE.Plane(new THREE.Vector3(0, 1, 0), -baseY),
+        ceiling: new THREE.Plane(new THREE.Vector3(0, -1, 0), baseY + h),
         wall: new THREE.Plane(new THREE.Vector3(0, 0, 1), d / 2 - room.z),
         left: new THREE.Plane(new THREE.Vector3(1, 0, 0), w / 2 - room.x),
         right: new THREE.Plane(new THREE.Vector3(-1, 0, 0), room.x + w / 2),
@@ -2473,7 +2541,7 @@ class RoomScene {
   }
 
   _worldPos(room, item) {
-    return new THREE.Vector3(room.x + item.x, item.y, room.z + item.z);
+    return new THREE.Vector3(room.x + item.x, item.y + (room.y0 || 0), room.z + item.z);
   }
 
   setDevices(list) {
@@ -2511,12 +2579,12 @@ class RoomScene {
           dir.normalize().multiplyScalar(2.1);
           dev.air.material.uniforms.uTravel.value.copy(dir);
         } else {
-          dev.air.position.set(room.x || 0, 0.02, room.z || 0);
+          dev.air.position.set(room.x || 0, (room.y0 || 0) + 0.02, room.z || 0);
         }
       }
       if (dev.airPadWorld && dev.airPad) {
         const ps = Math.min(room.w || 3, room.d || 3) * 0.96;
-        dev.airPad.position.set(room.x || 0, 0.03, room.z || 0);
+        dev.airPad.position.set(room.x || 0, (room.y0 || 0) + 0.03, room.z || 0);
         dev.airPad.scale.set(ps, ps, 1);
       }
       next.push(dev);
@@ -3417,13 +3485,22 @@ class RoomScene {
         return;
       }
 
-      // 整宅总览是只读图纸：点一下能认出是哪间房、哪台设备，但位置不能改
+      // 整宅总览：平面里是只读图纸，3D 里是叠起来的整栋——两种都能转/平移着看
       if (this.allFloors) {
         const dev0 = panKey ? null : this._pick(ev);
         const hitRoom = dev0 ? null : this._pickRoom(ev.clientX, ev.clientY);
         pendSel = { dev: dev0 || null, room: hitRoom ? hitRoom.room : null };
         drag = null;
-        orbit = { x: ev.clientX, y: ev.clientY, pan: true };
+        orbit =
+          this.viewMode === 'plan'
+            ? { x: ev.clientX, y: ev.clientY, pan: true }
+            : {
+                x: ev.clientX,
+                y: ev.clientY,
+                yaw: this.targetYaw,
+                pitch: this.targetPitch,
+                pan: panKey,
+              };
         capture(ev.pointerId);
         return;
       }
@@ -3512,6 +3589,10 @@ class RoomScene {
         if (!moved) {
           if (pendSel.dev) this.select(pendSel.dev);
           else this.selectRoom(pendSel.room);
+        }
+        // 3D 整宅转过之后也补一次取景：叠起来的楼比单层高，转到侧向容易出画
+        if (moved && orbit && !orbit.pan && this.viewMode !== 'plan') {
+          setTimeout(() => this._queueRefit(0), 50);
         }
         pendSel = null;
         drag = null;
@@ -4164,8 +4245,8 @@ class RoomScene {
       if (!room || !shell.label) return;
       // 平面图把房名放房间正中；3D 里也落在房间中心（略朝镜头偏一点），
       // 不再贴着墙角跑，读起来像房间自己的一枚水印角标
-      if (this.layoutMode) this._tmp.set(room.x, 0.02, room.z - Math.min(0.5, room.d * 0.12)).project(this.camera);
-      else this._tmp.set(room.x, 0.02, room.z + room.d * 0.26).project(this.camera);
+      if (this.layoutMode) this._tmp.set(room.x, (room.y0 || 0) + 0.02, room.z - Math.min(0.5, room.d * 0.12)).project(this.camera);
+      else this._tmp.set(room.x, (room.y0 || 0) + 0.02, room.z + room.d * 0.26).project(this.camera);
       const x = (this._tmp.x * 0.5 + 0.5) * this.width;
       const y = (-this._tmp.y * 0.5 + 0.5) * this.height;
       shell.label.style.transform = `translate(-50%,-50%) translate3d(${x}px,${y}px,0)`;
@@ -4186,16 +4267,16 @@ class RoomScene {
         const dimZ = this.layoutMode
           ? room.z + Math.min(0.6, room.d * 0.16)
           : room.z + room.d / 2 + 0.78;
-        this._tmp.set(room.x, 0.02, dimZ).project(this.camera);
+        this._tmp.set(room.x, (room.y0 || 0) + 0.02, dimZ).project(this.camera);
         const dx = (this._tmp.x * 0.5 + 0.5) * this.width;
         const dy = (-this._tmp.y * 0.5 + 0.5) * this.height;
         shell.dim.style.transform = `translate(-50%,-50%) translate3d(${dx}px,${dy}px,0)`;
       }
     });
 
-    // 楼层标题：整宅图上的"第几层、几间房"，它才是这张图的骨架
+    // 楼层标题：3D 整宅里它挂在自己那层的高度上，平面摊平时贴地
     this.floorTags.forEach((t) => {
-      this._tmp.set(t.x, 0.02, t.z).project(this.camera);
+      this._tmp.set(t.x, t.y || 0.02, t.z).project(this.camera);
       const tx = (this._tmp.x * 0.5 + 0.5) * this.width;
       const ty = (-this._tmp.y * 0.5 + 0.5) * this.height;
       t.el.style.transform = `translate(-50%,-50%) translate3d(${tx}px,${ty}px,0)`;
@@ -5600,6 +5681,9 @@ const EN_PHRASES = [
   ['个房间 ·', ' rooms ·'],
   ['个已命名 /', ' named /'],
   ['个设备已摆进房间', ' devices placed'],
+  ['3D 整宅 · 拖 = 转整栋 · 右键或 Shift 拖 = 平移 · 滚轮缩放 · 点房间/设备看详情', '3D whole house · drag to orbit the building · right-drag or Shift-drag to pan · wheel to zoom · click a room or device for details'],
+  ['整宅总览 · 点房间看详情 · 切回楼层可编辑', 'Whole-house plan · click a room for details · switch to a floor to edit'],
+  ['3D 整宅', '3D whole house'],
   ['台设备已摆进房间', ' devices placed'],
   ['个设备', ' devices'],
   ['至少要留一个房间', 'Keep at least one room'],
@@ -6275,17 +6359,17 @@ class RoomView {
   /* ---- 3D（看状态）/ 平面（摆布局） ---- */
   _setView(mode) {
     const plan = mode === 'plan';
-    // 3D 一次只看一层：从整宅总览切回 3D 就收回到当前层
-    const backToFloor = this._allFloors && !plan;
-    if (backToFloor) this._hideAllFloors();
     this._plan = plan;
     this.el.segv.classList.toggle('on', !plan);
     this.el.segp.classList.toggle('on', plan);
     this.el.menu.classList.remove('on');
     this._closeDev();
     this.scene.setViewMode(plan ? 'plan' : '3d');
-    if (backToFloor) {
-      this.scene.setFloor(this._floor);
+    // 整宅现在两种视图都有：平面摊开、3D 叠层。切视图时按新的一套重新建，
+    // 别把摊平的坐标带进 3D，也别把叠层的高度带回平面
+    if (this._allFloors) {
+      this.scene.allFloors = true;
+      this.scene.setFloor(this._floorView());
       this._render();
     }
     if (plan) this._openSide('rooms');
@@ -6293,7 +6377,7 @@ class RoomView {
     this._syncHint();
     this._renderRoomList();
     this._status(
-      plan ? '平面布局' : '3D 空间',
+      plan ? '平面布局' : this._allFloors ? '3D 整宅' : '3D 空间',
       plan ? 'cool' : ''
     );
   }
@@ -6328,7 +6412,9 @@ class RoomView {
   _syncHint() {
     if (!this.el.hint) return;
     this.el.hint.textContent = this._allFloors
-      ? '整宅总览 · 点房间看详情 · 切回楼层可编辑'
+      ? this._plan
+        ? '整宅总览 · 点房间看详情 · 切回楼层可编辑'
+        : '3D 整宅 · 拖 = 转整栋 · 右键或 Shift 拖 = 平移 · 滚轮缩放 · 点房间/设备看详情'
       : this._plan
         ? '拖设备/家具改位置 · 按住房名拖 = 搬整间房（或 Alt+拖）· 右键拖平移 · 滚轮缩放'
         : '拖 = 转视角 · 右键或 Shift 拖 = 平移 · 滚轮缩放 · 点家具/墙绕它转';
@@ -6694,11 +6780,102 @@ class RoomView {
     return active?.id || this._floor?.id;
   }
 
-  // 场景当前画哪一套房间：单层，或者整宅（把各层摊平到一张平面图）
+  // 场景当前画哪一套房间：单层，或者整宅（平面摊平 / 3D 叠层）
   _floorView() {
     if (!this._allFloors) return this._floor || { rooms: [] };
+    // 3D 里整宅不能摊平：摊开就成了"好几栋房子并排躺在地上"。
+    // 按真实层高往上叠，看的是这栋楼的立体结构
+    if (!this._plan) return this._stackedFloors();
     const built = this._allRoomsView();
     return { id: '__all__', name: '', rooms: built.rooms, blocks: built.blocks };
+  }
+
+  // 3D 整宅：楼层从下往上叠，每层用自己的坐标（不改数据），
+  // 层与层之间留 0.55 m 空档，好让下一层的墙、家具、灯光都露出来
+  _stackedFloors() {
+    const list = this._allRooms || [];
+    const meta = this._floorsMeta || [];
+    const num = (v, fb) => (Number.isFinite(Number(v)) ? Number(v) : fb);
+    const groups = new Map();
+    list.forEach((r) => {
+      const fid = r.floor_id || '-';
+      if (!groups.has(fid)) groups.set(fid, []);
+      groups.get(fid).push(r);
+    });
+    const order = meta.map((f) => f.id).filter((id) => groups.has(id));
+    groups.forEach((_rooms, id) => {
+      if (!order.includes(id)) order.push(id);
+    });
+    // 叠层要按真实上下关系排：地下室在最底、阁楼在最顶，
+    // 其余按名字里的数字（F1、2F、三层…）。楼层标签的先后只代表建层顺序
+    const rankOf = (fid, i) => {
+      const nm = String((meta.find((f) => f.id === fid) || {}).name || fid);
+      if (/地下|basement|^b\d/i.test(nm)) {
+        return -100 + (Number((nm.match(/\d+/) || [])[0]) || 0);
+      }
+      if (/阁楼|attic|loft|顶层/i.test(nm)) return 900;
+      const n = Number((nm.match(/(\d+)/) || [])[1]);
+      return Number.isFinite(n) ? n : 100 + i;
+    };
+    order.sort((a, b) => rankOf(a, order.indexOf(a)) - rankOf(b, order.indexOf(b)));
+
+    const rooms = [];
+    const marks = [];
+    // 整宅是看结构，不是看实景：墙只砌到 1.15 m（剖切模型），
+    // 这样一层只占一格矮盒子，上下叠起来比例才像一栋楼，
+    // 也不会各层的墙互相糊成一片
+    const CUT = 1.15;
+    let baseY = 0;
+    let idx = -1;
+    order.forEach((fid) => {
+      idx += 1;
+      const rs = groups.get(fid);
+      // 这一层多高：剖切后按这个矮高度算，楼板就压在它头上
+      const fh = rs.reduce((m, r) => Math.max(m, Math.min(num(r.h, 2.8), CUT)), CUT);
+      let x0 = Infinity;
+      let x1 = -Infinity;
+      let z0 = Infinity;
+      let z1 = -Infinity;
+      rs.forEach((r) => {
+        const w = num(r.w, 3);
+        const d = num(r.d, 3);
+        const x = num(r.x, 0);
+        const z = num(r.z, 0);
+        x0 = Math.min(x0, x - w / 2);
+        x1 = Math.max(x1, x + w / 2);
+        z0 = Math.min(z0, z - d / 2);
+        z1 = Math.max(z1, z + d / 2);
+        rooms.push({ ...r, x, z, w, d, h: Math.min(num(r.h, 2.8), CUT), y0: baseY });
+      });
+      const name = (meta.find((f) => f.id === fid) || {}).name || rs[0].floor_name || fid;
+      marks.push({
+        name,
+        count: rs.length,
+        x: x1,
+        z: z0,
+        y: baseY + fh + 0.08,
+        by: baseY,
+        fh,
+        x0,
+        x1,
+        z0,
+        z1,
+      });
+      // 层间留 0.34 m 缝：线框盒子在正交视角下要靠这点缝才分得开，
+      // 又不能太开，否则整栋楼会斜着甩成一摞悬空板子
+      baseY += fh + 0.34;
+    });
+    // 楼层标题统一挂到最右侧那条竖线上：每层自己的右边界不一样，
+    // 各挂各的会因为正交视角的横向分量把上下顺序搅乱，看着像层号排错了
+    if (marks.length) {
+      const gx = Math.max(...marks.map((m) => m.x1)) + 1.4;
+      const gz = Math.min(...marks.map((m) => m.z0)) + 0.1;
+      marks.forEach((m) => {
+        m.x = gx;
+        m.z = gz;
+      });
+    }
+    return { id: '__all__', name: '', rooms, blocks: marks };
   }
 
   // 整宅排布：每层是一块独立平面，块内房间保持它自己的相对位置不动，
@@ -6964,12 +7141,11 @@ class RoomView {
     if (!this._allFloors && (this._floorsMeta || []).length < 2) return;
     this._allFloors = true;
     if (this.scene) this.scene.allFloors = true;
-    if (!this._plan) this._setView('plan');
     this._closeDev();
     this._apply(this._data || {});
     this.el.menu.classList.remove('on');
     this._status(
-      `整宅总览 · ${(this._floorsMeta || []).length} 层 ${(this._allRooms || []).length} 间`,
+      `${this._plan ? '整宅总览' : '3D 整宅'} · ${(this._floorsMeta || []).length} 层 ${(this._allRooms || []).length} 间`,
       'cool'
     );
   }
