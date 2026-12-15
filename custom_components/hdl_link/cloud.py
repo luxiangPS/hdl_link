@@ -134,7 +134,9 @@ def signed(params: dict[str, Any], secret: str, app_key: str) -> dict[str, Any]:
 
 
 #: 这些业务码当作「账号/令牌不对」，直接提示重新登录
-AUTH_CODES = {10001, 10010, 401, 403}
+#: 10008 = 用户名或密码错误（登录页填错密码时平台返回的就是它，
+#: 不认成账号错误的话，用户只会看到一句「云端返回错误，请稍后重试」）
+AUTH_CODES = {10001, 10008, 10010, 401, 403}
 
 
 def _payload(resp: dict[str, Any]) -> Any:

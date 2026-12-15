@@ -711,6 +711,8 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self.async_step_auth_manual()
             account = str(user_input.get(CONF_CLOUD_ACCOUNT) or "").strip()
             password = str(user_input.get(CONF_CLOUD_PASSWORD) or "")
+            # 失败后重绘表单时要带着账号，省得用户每次重输一遍；密码不回填
+            self._cloud_account = account
             if not account or not password:
                 errors["base"] = "cloud_need_credentials"
             else:
@@ -811,9 +813,19 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._key_state = "none"
         return await self.async_step_gateway()
 
+    def _lang(self) -> str:
+        """这段文案用哪种语言。
+
+        不能用 hass.config.language：那是「服务器默认语言」（装完机通常是 en），
+        和用户在界面里选的语言经常不是一回事，结果中文界面里蹦出英文句子。
+        表单正文由前端按用户语言翻，这里只负责拼动态片段，所以默认跟随
+        strings.json 的主语言（中文）；只有流程上下文明确带了英文才走英文。
+        """
+        lang = str(self.context.get("lang") or "").strip().lower()
+        return lang if lang else "zh"
+
     def _t(self, zh: str, en: str) -> str:
-        lang = str(getattr(self.hass.config, "language", "zh-Hans") or "")
-        return en if lang.lower().startswith("en") else zh
+        return en if self._lang().startswith("en") else zh
 
     def _key_text(self) -> str:
         """把密钥状态翻成一句话，显示在勾选页顶部。"""
@@ -1370,6 +1382,8 @@ class HdlLinkOptionsFlow(OptionsFlow):
         if user_input is not None:
             account = str(user_input.get(CONF_CLOUD_ACCOUNT) or "").strip()
             password = str(user_input.get(CONF_CLOUD_PASSWORD) or "")
+            # 失败后重绘表单时要带着账号，省得用户每次重输一遍；密码不回填
+            self._cloud_account = account
             if not account or not password:
                 errors["base"] = "cloud_need_credentials"
             else:

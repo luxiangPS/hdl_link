@@ -6726,7 +6726,8 @@ class RoomView {
     this.scene._paintRooms();
     this.scene._applySky();
     this._renderSkins();
-    this._kick();
+    // 换肤要立刻重画：重绘入口在场景对象上（RoomView 自己没有 _kick）
+    this.scene.wake(true);
     this._status(skin === 'neon' ? '已切到霓虹外观' : '已切到白昼外观', 'cool');
   }
 
