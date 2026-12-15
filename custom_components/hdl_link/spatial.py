@@ -57,6 +57,9 @@ LAYOUT_MAX_FLOORS = 8
 LAYOUT_MAX_ROOMS = 60
 LAYOUT_MAX_FURNITURE = 24
 
+# 名字看不出位置的设备，每间房最多自动收这么多台，超了就换下一间
+SPREAD_CAP = 6
+
 # 房间类型 → 名字里出现这些词就归到该房间
 ROOM_KEYWORDS: dict[str, tuple[str, ...]] = {
     "living": ("客厅", "起居", "living", "大厅"),
@@ -510,25 +513,62 @@ def merge_cloud_space(
     return {"floors": floors_now, "order": order, "active": active}, added, renamed
 
 
-def _match_room(name: str, rooms: list[dict]) -> str | None:
+_ROOM_SUFFIXES = ("区", "间", "室", "房")
+
+
+def _room_variants(room_name: str) -> list[str]:
+    """房间名的几种写法：全名，以及去掉「区/间/室/房」尾缀的简称。"""
+    full = str(room_name or "").strip().lower()
+    out = [full] if len(full) >= 2 else []
+    for suffix in _ROOM_SUFFIXES:
+        if full.endswith(suffix):
+            short = full[:-1]
+            if len(short) >= 2 and short not in out:
+                out.append(short)
+            break
+    return out
+
+
+def _match_floor(text: str, floor_names: dict[str, str]) -> str | None:
+    """设备名里带楼层词（地下室明亮、阁楼温度）就先锁到那一层。"""
+    lowered = str(text or "").lower()
+    best: tuple[str, int] | None = None
+    for fid, floor_name in floor_names.items():
+        word = str(floor_name or "").strip().lower()
+        if not word or word not in lowered:
+            continue
+        if best is None or len(word) > best[1]:
+            best = (fid, len(word))
+    return best[0] if best else None
+
+
+def _match_room(name: str, rooms: list[dict], floor: str | None = None,
+                floor_of: dict[str, str] | None = None) -> str | None:
     """按名字挑房间，挑不到返回 None。
 
-    先认「设备名里直接出现房间名」（女儿房全关、地下室明亮），取最长的那个；
+    先认「设备名里直接出现房间名」（女儿房全关、休闲区明亮），
+    哪个词在名字里出现得最靠前就用哪个——HDL 命名习惯是「房间_设备功能」，
+    「客厅网关场景·地下室观影」这类名字应归客厅而不是地下室。
     一个都对不上再看类别关键词（明亮、窗帘、温度…）。
     """
     text = str(name or "").lower()
     if not text:
         return None
-    direct = [
-        room
-        for room in rooms
-        if len(str(room.get("name") or "").strip()) >= 2
-        and str(room.get("name")).strip().lower() in text
-    ]
-    if direct:
-        direct.sort(key=lambda room: len(str(room.get("name") or "")), reverse=True)
-        return direct[0]["id"]
-    for room in rooms:
+    scope = rooms
+    if floor and floor_of:
+        scoped = [room for room in rooms if floor_of.get(room["id"]) == floor]
+        scope = scoped or rooms
+    hits: list[tuple[int, int, str]] = []
+    for room in scope:
+        for word in _room_variants(room.get("name")):
+            pos = text.find(word)
+            if pos >= 0:
+                hits.append((pos, -len(word), room["id"]))
+                break
+    if hits:
+        hits.sort()
+        return hits[0][2]
+    for room in scope:
         for word in ROOM_KEYWORDS.get(room.get("type", ""), ()):
             if word and word.lower() in text:
                 return room["id"]
@@ -857,8 +897,14 @@ class SpatialStore:
 
         # 多层都有房间：设备按名字对得上哪间就进哪间，跨层也算
         rooms: list[dict] = []
+        floor_of: dict[str, str] = {}
+        floor_names: dict[str, str] = {}
         for fid in self.floor_order:
-            rooms.extend(list(((self.floors.get(fid) or {}).get("rooms") or {}).values()))
+            floor_data = self.floors.get(fid) or {}
+            floor_names[fid] = str(floor_data.get("name") or fid)
+            for rid, room in (floor_data.get("rooms") or {}).items():
+                floor_of[rid] = fid
+                rooms.append(room)
         if not rooms:
             return 0
 
@@ -877,22 +923,26 @@ class SpatialStore:
                 members = [eid]
             done.update(members)
             target = ""
+            hint_floor: str | None = None
             for member in members:
                 state = states.get(member)
                 name = str(state.attributes.get("friendly_name") or "") if state else ""
                 if not name:
                     name = member.split(".", 1)[-1]
-                target = _match_room(name, rooms)
+                hint_floor = _match_floor(name, floor_names)
+                target = _match_room(name, rooms, hint_floor, floor_of)
                 if target:
                     break
             if not target:
-                # 看不出位置的，放到当前设备最少的那间，避免一间房堆满、其余空着
-                target = rooms[0]["id"]
-                least = load[target] + len(buckets[target])
-                for room in rooms[1:]:
-                    size = load[room["id"]] + len(buckets[room["id"]])
-                    if size < least:
-                        least, target = size, room["id"]
+                # 看不出位置的：摊到全楼最空的房间，但每间最多再收 SPREAD_CAP 台，
+                # 免得一层不常用的房间被塞成仓库、其余房间空着
+                pool = rooms
+                if hint_floor:
+                    pool = [room for room in rooms if floor_of.get(room["id"]) == hint_floor] or rooms
+                def _size(room: dict) -> int:
+                    return load[room["id"]] + len(buckets[room["id"]])
+                roomy = [room for room in pool if _size(room) < SPREAD_CAP]
+                target = min(roomy or pool, key=_size)["id"]
             buckets[target].extend(members)
 
         for room in rooms:

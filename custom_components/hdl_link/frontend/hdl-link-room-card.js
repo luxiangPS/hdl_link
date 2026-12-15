@@ -3403,13 +3403,45 @@ class RoomScene {
     // 平面图是布局图纸，反过来：每个设备都要能读出名字，否则只是一堆点
     const plan = this.viewMode === 'plan';
     const order = { light: 0, climate: 1, cover: 2, fan: 3, media_player: 4 };
+    // 名字模式下，一间房里挤了五六台以上时，标签别继续跟着设备原位叠成一团
+    // （天花板上十几枚气泡谁也读不出）：从房间中心摊成网格，像一张设备清单
+    const spreadPos = new Map();
+    if (!plan && this.showNames) {
+      const perRoom = new Map();
+      this.devices.forEach((dev) => {
+        const rid = (dev.room && dev.room.id) || '-';
+        if (!perRoom.has(rid)) perRoom.set(rid, []);
+        perRoom.get(rid).push(dev);
+      });
+      perRoom.forEach((group) => {
+        if (group.length < 5) return;
+        const room = group[0].room || {};
+        const w = room.w || 3;
+        const d = room.d || 3;
+        const cols = Math.max(1, Math.ceil(Math.sqrt(group.length)));
+        const rows = Math.max(1, Math.ceil(group.length / cols));
+        group.forEach((dev, index) => {
+          const col = index % cols;
+          const row = Math.floor(index / cols);
+          const nx = cols === 1 ? 0.5 : col / (cols - 1);
+          const nz = rows === 1 ? 0.5 : row / (rows - 1);
+          spreadPos.set(dev, {
+            x: (room.x || 0) + (nx - 0.5) * w * 0.54,
+            y: Math.min(1.15, (room.h || 2.8) * 0.42),
+            z: (room.z || 0) + (nz - 0.5) * d * 0.5,
+          });
+        });
+      });
+    }
     const cand = [];
     this.devices.forEach((dev) => {
       // 平面里设备都被压到地面上，名字也得跟着贴地，否则会飘到房间外
       const py = plan
         ? 0.08
         : dev.targetPos.y + (dev.surface === 'ceiling' ? -0.4 : 0.34);
-      this._tmp.set(dev.targetPos.x, py, dev.targetPos.z).project(this.camera);
+      const spot = spreadPos.get(dev);
+      if (spot) this._tmp.set(spot.x, spot.y, spot.z).project(this.camera);
+      else this._tmp.set(dev.targetPos.x, py, dev.targetPos.z).project(this.camera);
       cand.push({
         dev,
         x: (this._tmp.x * 0.5 + 0.5) * this.width,
@@ -3430,7 +3462,7 @@ class RoomScene {
     const visible = new Set(list.map((c) => c.dev));
 
     // 平面标签更窄，避让间距要跟着缩小，不然会被推得太远
-    const gapX = plan ? 88 : 104;
+    const gapX = plan ? 88 : 96;
     const gapY = plan ? 15 : 32;
     const stepY = plan ? 15 : 30;
 
@@ -3452,7 +3484,7 @@ class RoomScene {
       if (!free(x, y)) {
         // 挪位只在小范围内找：挪太远会跑到别的房间甚至画布外，宁可稍挤一点
         const tries = plan ? 4 : 12;
-        const reach = plan ? 62 : 210;
+        const reach = plan ? 62 : 150;
         let found = false;
         for (let i = 1; i <= tries && !found; i += 1) {
           const spots = [

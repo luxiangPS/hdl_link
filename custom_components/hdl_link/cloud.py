@@ -68,14 +68,24 @@ def _render(value: Any) -> str:
     return str(value)
 
 
+_CRED_CACHE: dict[str, tuple[str, str]] = {}
+
+
 def load_credentials(config_dir: str | None) -> tuple[str, str]:
-    """读签名凭据（appKey / 签名密钥）。先环境变量，再配置目录里的 JSON；读不到返回空。"""
+    """读签名凭据（appKey / 签名密钥）。先环境变量，再配置目录里的 JSON；读不到返回空。
+
+    结果按配置目录缓存一次：这张文件不会在运行中变，重复读盘没必要，
+    也避免在事件循环里反复读文件。
+    """
     app_key = os.environ.get(ENV_APP_KEY, "").strip()
     app_secret = os.environ.get(ENV_APP_SECRET, "").strip()
     if app_key and app_secret:
         return app_key, app_secret
     if not config_dir:
         return "", ""
+    cache_key = str(config_dir)
+    if cache_key in _CRED_CACHE:
+        return _CRED_CACHE[cache_key]
     path = os.path.join(config_dir, CRED_FILE)
     try:
         with open(path, encoding="utf-8") as handle:
@@ -84,10 +94,20 @@ def load_credentials(config_dir: str | None) -> tuple[str, str]:
         return "", ""
     if not isinstance(data, dict):
         return "", ""
-    return (
+    creds = (
         str(data.get("app_key") or "").strip(),
         str(data.get("app_secret") or "").strip(),
     )
+    _CRED_CACHE[cache_key] = creds
+    return creds
+
+
+async def async_warm_credentials(hass) -> None:
+    """把凭据文件先读到缓存里，别让第一次签名在事件循环里读盘。"""
+    config_dir = getattr(getattr(hass, "config", None), "config_dir", None)
+    if not config_dir or str(config_dir) in _CRED_CACHE:
+        return
+    await hass.async_add_executor_job(load_credentials, str(config_dir))
 
 
 def sign_params(params: dict[str, Any], secret: str) -> str:

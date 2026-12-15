@@ -47,6 +47,7 @@ from .cloud import (
     async_clear_session,
     async_load_session,
     async_save_session,
+    async_warm_credentials,
     pick_house,
 )
 from .discovery import LAST_SCAN, async_scan, expand_hosts
@@ -1373,6 +1374,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 errors["base"] = "cloud_need_credentials"
             else:
                 try:
+                    await async_warm_credentials(self.hass)
                     client = HdlCloud(self.hass)
                     await client.async_login(account, password)
                 except HdlCloudError as err:

@@ -303,10 +303,13 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
     from .cloud import (
         HdlCloudError,
         async_load_session,
+        async_warm_credentials,
         bindings_from_devices,
         room_refs,
     )
     from .spatial import SpatialStore
+
+    await async_warm_credentials(hass)
 
     coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     gateway = getattr(coordinator, "gateway", None)
