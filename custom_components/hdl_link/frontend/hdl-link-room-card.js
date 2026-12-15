@@ -119,6 +119,19 @@ const CSS = `
     border-color: color-mix(in srgb, var(--ui-warm) 40%, transparent);
     color: var(--ui-accent);
   }
+  /* 整宅图上每块平面的抬头：楼层名 + 房间数，比房名大一级，
+     让"这张图是几层拼起来的"一眼看得出来 */
+  .lbl.ftag {
+    display: flex; align-items: baseline; gap: 6px; white-space: nowrap;
+    background: color-mix(in srgb, var(--ui-glass-strong) 90%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ui-cool) 36%, transparent);
+    border-radius: 999px; padding: 3px 12px;
+    box-shadow: 0 4px 14px var(--ui-shadow); backdrop-filter: blur(6px);
+    color: var(--ui-ink-strong); font-size: 11.5px; letter-spacing: .04em;
+    pointer-events: none;
+  }
+  .lbl.ftag b { font-weight: 700; }
+  .lbl.ftag i { font-style: normal; font-size: 10px; color: var(--ui-ink2); }
   /* 悬停/选中才浮出来的设备气泡：比常驻标签更亮、更厚一点 */
   .lbl.hov {
     z-index: 3; font-size: 11.5px; padding: 4px 11px;
@@ -156,6 +169,9 @@ const CSS = `
   .ftab:hover { color: var(--ui-accent); border-color: color-mix(in srgb, var(--ui-warm) 45%, transparent); }
   .ftab.active { color: #fff; background: linear-gradient(180deg, var(--ui-accent), color-mix(in srgb, var(--ui-accent) 72%, #000)); border-color: transparent; font-weight: 600; }
   .ftab.add { border-style: dashed; }
+  /* 「整宅」不是某一层，用另一套配色，和楼层标签一眼分开 */
+  .ftab.all { color: var(--ui-cool); border-color: color-mix(in srgb, #4a96b2 42%, transparent); }
+  .ftab.all.active { color: #fff; background: linear-gradient(180deg, var(--ui-cool), color-mix(in srgb, var(--ui-cool) 72%, #000)); border-color: transparent; font-weight: 600; }
 
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; pointer-events: auto; }
   .chip { font-size: 11px; padding: 3px 8px; border-radius: 7px; color: var(--ui-ink2);
@@ -948,6 +964,11 @@ class RoomScene {
     this.roomShells = new Map();
     this.assignMode = false;
     this.layoutMode = false;
+    // 整宅视图：画的是各层摊平后的房间，坐标带层间偏移，不能拿来拖改
+    this.allFloors = false;
+    // 整宅图上的楼层标题（DOM + 世界坐标）
+    this.floorTags = [];
+    this.floorBlocks = [];
     // 3D 里是否常驻显示设备名：默认关，只在悬停/选中时出气泡
     this.showNames = false;
     // 外观：neon / day，和卡片共用同一个 localStorage 键，刷新后保持一致
@@ -1498,8 +1519,10 @@ class RoomScene {
     const padBottom = Math.min(62, H * 0.15);
     // 面板在右侧：平面图的取景区域从右边收进来，房间才不会被压在面板底下
     const padSide = this.viewMode === 'plan' ? Math.min(this.insetLeft || 0, W * 0.42) : 0;
-    const regionLeft = -1;
-    const regionRight = 0.90 - (2 * padSide) / W;
+    // 整宅是把好几层拼在一张图上，边角贴死在画布边会显挤，左右各让出一点
+    const padEdge = this.allFloors ? Math.min(30, W * 0.035) : 0;
+    const regionLeft = -1 + (2 * padEdge) / W;
+    const regionRight = 0.90 - (2 * padSide) / W - (2 * padEdge) / W;
     const regionTop = 1 - (2 * padTop) / H;
     const regionBottom = -1 + (2 * padBottom) / H;
     const regionW = regionRight - regionLeft;
@@ -1586,9 +1609,13 @@ class RoomScene {
       x: Number(r.x) || 0,
       z: Number(r.z) || 0,
       furn: r.furn || {},
+      // 整宅视图才有：房名前面挂的楼层名
+      floor_tag: r.floor_tag || '',
     }));
+    // 整宅视图的楼层标题（世界坐标），单层时为空
+    this.floorBlocks = floor?.blocks || [];
     const key = JSON.stringify(
-      rooms.map((r) => [r.id, r.w, r.d, r.h, r.x, r.z, r.name, r.type, r.furn])
+      rooms.map((r) => [r.id, r.w, r.d, r.h, r.x, r.z, r.name, r.type, r.furn, r.floor_tag])
     );
     if (key === this._floorKey) return;
     const prevKey = this._floorKey;
@@ -1646,6 +1673,8 @@ class RoomScene {
       s.dim?.remove();
     });
     this.roomShells.clear();
+    this.floorTags.forEach((t) => t.el.remove());
+    this.floorTags = [];
   }
 
   _buildShell() {
@@ -1653,7 +1682,22 @@ class RoomScene {
     this.rooms.forEach((room) => this._buildRoom(room));
     this._buildPlanFill();
     this._buildSite();
+    if (this.allFloors) this._buildFloorTags();
     this._dirtyShadow();
+  }
+
+  // 整宅图上每层一块，块上方压一枚楼层标题：房间名在这么小的图里排不下，
+  // 让"第几层、几间房"常驻，具体房名点一下再看
+  _buildFloorTags() {
+    (this.floorBlocks || []).forEach((b) => {
+      const el = document.createElement('div');
+      el.className = 'lbl ftag';
+      el.innerHTML = `<b></b><i></i>`;
+      el.querySelector('b').textContent = b.name;
+      el.querySelector('i').textContent = `${b.count} 间`;
+      this.labelHost.appendChild(el);
+      this.floorTags.push({ el, x: b.x, z: b.z });
+    });
   }
 
   /* ---- 楼层外壳缓存 ----
@@ -1679,8 +1723,19 @@ class RoomScene {
       if (s.dim) s.dim.style.display = 'none';
     });
     if (this._site) this.scene.remove(this._site);
-    const snap = { children, roomShells: shells, site: this._site || null, planFill: this._planFill || null };
+    const tags = this.floorTags;
+    tags.forEach((t) => {
+      t.el.style.display = 'none';
+    });
+    const snap = {
+      children,
+      roomShells: shells,
+      site: this._site || null,
+      planFill: this._planFill || null,
+      floorTags: tags,
+    };
     this.roomShells = new Map();
+    this.floorTags = [];
     this._site = null;
     this._planFill = null;
     const prev = this._shellCache.get(key);
@@ -1706,6 +1761,10 @@ class RoomScene {
     this._site = snap.site;
     if (this._site) this.scene.add(this._site);
     this._planFill = snap.planFill;
+    this.floorTags = snap.floorTags || [];
+    this.floorTags.forEach((t) => {
+      t.el.style.display = '';
+    });
     // 外壳是缓存来的，阴影图还是上一层那张，得让它在空闲时补一次
     this._dirtyShadow();
   }
@@ -1724,6 +1783,7 @@ class RoomScene {
       s.label?.remove();
       s.dim?.remove();
     });
+    (snap.floorTags || []).forEach((t) => t.el.remove());
     if (snap.site) {
       this.scene.remove(snap.site);
       snap.site.traverse?.((o) => {
@@ -2184,7 +2244,7 @@ class RoomScene {
     });
     g.add(furn);
 
-    // 房名标签
+    // 房名标签：楼层归属由整宅图上的楼层标题交代，这里只写房间名
     const label = document.createElement('div');
     label.className = 'lbl room';
     label.textContent = room.name;
@@ -2892,6 +2952,9 @@ class RoomScene {
     let furnDrag = null;
     let moved = false;
     let swallowClick = false;
+    // 整宅总览里按下先记住点到的房间/设备，松手没拖动才算"点选"，
+    // 否则拖图纸平移会顺手弹出房间面板，挡住整张图
+    let pendSel = null;
 
     const setPointer = (ev) => {
       const rect = el.getBoundingClientRect();
@@ -3067,6 +3130,17 @@ class RoomScene {
         return;
       }
 
+      // 整宅总览是只读图纸：点一下能认出是哪间房、哪台设备，但位置不能改
+      if (this.allFloors) {
+        const dev0 = this._pick(ev);
+        const hitRoom = dev0 ? null : this._pickRoom(ev.clientX, ev.clientY);
+        pendSel = { dev: dev0 || null, room: hitRoom ? hitRoom.room : null };
+        drag = null;
+        orbit = { x: ev.clientX, y: ev.clientY, pan: true };
+        el.setPointerCapture?.(ev.pointerId);
+        return;
+      }
+
       // 3D 视图只负责看状态：点设备就控制，拖房间转视角，拖房间外的空白平移
       const dev = this._pick(ev);
       drag = null;
@@ -3087,6 +3161,18 @@ class RoomScene {
       el.releasePointerCapture?.(ev.pointerId);
       // 松手立刻回到满画质，别让用户看到低分辨率的画面停在原地
       this._endInteract();
+      if (this.allFloors && pendSel) {
+        if (!moved) {
+          if (pendSel.dev) this.select(pendSel.dev);
+          else this.selectRoom(pendSel.room);
+        }
+        pendSel = null;
+        drag = null;
+        orbit = null;
+        setTimeout(() => { swallowClick = false; }, 0);
+        return;
+      }
+      pendSel = null;
       if (furnDrag) {
         if (moved) {
           const p = furnDrag.piece;
@@ -3127,6 +3213,7 @@ class RoomScene {
       orbit = null;
       roomDrag = null;
       furnDrag = null;
+      pendSel = null;
       el.style.cursor = this.layoutMode ? 'move' : '';
       this._endInteract();
     });
@@ -3294,7 +3381,8 @@ class RoomScene {
   setViewMode(mode) {
     const plan = mode === 'plan';
     this.viewMode = plan ? 'plan' : '3d';
-    this.layoutMode = plan; // 布局能力只给平面视图
+    // 布局能力只给平面视图；整宅总览是只读图纸，拖不动
+    this.layoutMode = plan && !this.allFloors;
     // 切视图等于换一张图纸，上一张拖到哪儿不要带过来
     this.panOff.x = 0;
     this.panOff.y = 0;
@@ -3406,7 +3494,8 @@ class RoomScene {
 
   _paintRooms() {
     this.roomShells.forEach((shell, id) => {
-      const on = this.layoutMode && this.selRoom && this.selRoom.id === id;
+      // 整宅总览不能拖，但点中了也要认出来：选中态和平面图里一样会亮起
+      const on = (this.layoutMode || this.allFloors) && this.selRoom && this.selRoom.id === id;
       const bad = this._overlapRoom && this._overlapRoom.id === id && this._overlaps(this._overlapRoom) > 0.02;
       // 地板有木纹/瓷砖贴图，color 只做整体染色：常态纯白=原贴图色，选中/重叠各偏一点暖
       const neon = this.skin === 'neon';
@@ -3600,12 +3689,17 @@ class RoomScene {
       const x = (this._tmp.x * 0.5 + 0.5) * this.width;
       const y = (-this._tmp.y * 0.5 + 0.5) * this.height;
       shell.label.style.transform = `translate(-50%,-50%) translate3d(${x}px,${y}px,0)`;
-      shell.label.style.opacity =
-        x > -80 && x < this.width + 80
-          ? shell.label.classList.contains('sel') ? '1' : this.viewMode === 'plan' ? '0.9' : '0.82'
+      // 整宅图上二十几间房挤在一起，房名会糊成一片：只留点中的那间，
+      // 其余靠楼层标题认位置
+      const selRoomName = shell.label.classList.contains('sel');
+      const showRoomName = !this.allFloors || selRoomName;
+      shell.label.style.opacity = !showRoomName
+        ? '0'
+        : x > -80 && x < this.width + 80
+          ? selRoomName ? '1' : this.viewMode === 'plan' ? '0.9' : '0.82'
           : '0';
       // 平面图里设备名很多，房名先占住位置，不让设备签压上来
-      if (this.viewMode === 'plan') placed.push({ x, y });
+      if (this.viewMode === 'plan' && showRoomName) placed.push({ x, y });
 
       if (shell.dim) {
         // 平面图里尺寸标注放进房间内侧，否则会压到下一排房间上
@@ -3617,6 +3711,15 @@ class RoomScene {
         const dy = (-this._tmp.y * 0.5 + 0.5) * this.height;
         shell.dim.style.transform = `translate(-50%,-50%) translate3d(${dx}px,${dy}px,0)`;
       }
+    });
+
+    // 楼层标题：整宅图上的"第几层、几间房"，它才是这张图的骨架
+    this.floorTags.forEach((t) => {
+      this._tmp.set(t.x, 0.02, t.z).project(this.camera);
+      const tx = (this._tmp.x * 0.5 + 0.5) * this.width;
+      const ty = (-this._tmp.y * 0.5 + 0.5) * this.height;
+      t.el.style.transform = `translate(-50%,-50%) translate3d(${tx}px,${ty}px,0)`;
+      t.el.style.opacity = tx > -120 && tx < this.width + 120 ? '1' : '0';
     });
 
     // 3D 默认不挂常驻设备名（十几枚气泡糊在模型上就是"不好看"的来源）：
@@ -3671,7 +3774,9 @@ class RoomScene {
       });
     });
 
-    const budget = plan ? 120 : this.assignMode ? 99 : this.showNames ? 12 : 0;
+    // 整宅总览是看结构，几十台设备名一起贴上来只会糊成一片，这里只留房间名
+    const budget =
+      plan && this.allFloors ? 0 : plan ? 120 : this.assignMode ? 99 : this.showNames ? 12 : 0;
     const list = cand.filter((c) => c.dev === this.selected || c.dev === this.hover);
     const rest = cand
       .filter((c) => c.dev !== this.selected && c.dev !== this.hover && (plan || c.rank < 9))
@@ -5149,6 +5254,8 @@ class RoomView {
     this.lang = pickLang(null);
     this.assign = true;
     this._showAll = false;
+    // 整宅视图：平面图里把各层房间摊到一张图上总览，默认只看当前层
+    this._allFloors = false;
     this._filter = '';
     this._template = '2b1l';
     this._floors = 1;
@@ -5594,12 +5701,19 @@ class RoomView {
   /* ---- 3D（看状态）/ 平面（摆布局） ---- */
   _setView(mode) {
     const plan = mode === 'plan';
+    // 3D 一次只看一层：从整宅总览切回 3D 就收回到当前层
+    const backToFloor = this._allFloors && !plan;
+    if (backToFloor) this._hideAllFloors();
     this._plan = plan;
     this.el.segv.classList.toggle('on', !plan);
     this.el.segp.classList.toggle('on', plan);
     this.el.menu.classList.remove('on');
     this._closeDev();
     this.scene.setViewMode(plan ? 'plan' : '3d');
+    if (backToFloor) {
+      this.scene.setFloor(this._floor);
+      this._render();
+    }
     if (plan) this._openSide('rooms');
     else if (this.el.pRooms.classList.contains('on')) this._openSide(null);
     this._syncHint();
@@ -5639,7 +5753,11 @@ class RoomView {
 
   _syncHint() {
     if (!this.el.hint) return;
-    this.el.hint.textContent = this._plan ? '拖设备/家具/房间改位置 · 拖空白平移图纸' : '拖房子转视角 · 拖房子外的地板平移';
+    this.el.hint.textContent = this._allFloors
+      ? '整宅总览 · 点房间看详情 · 切回楼层可编辑'
+      : this._plan
+        ? '拖设备/家具/房间改位置 · 拖空白平移图纸'
+        : '拖房子转视角 · 拖房子外的地板平移';
   }
 
   _selectRoom(room) {
@@ -5651,7 +5769,10 @@ class RoomView {
   _renderRoomList() {
     const list = this.el.rlist;
     if (!list) return;
-    const rooms = this._floor?.rooms || [];
+    // 整宅视图用后端给的全屋房间：坐标是各层自己的，改名/改尺寸不会写到摊平后的偏移上
+    const rooms = this._allFloors
+      ? this._allRooms || []
+      : this._floor?.rooms || [];
     const selId = this.scene?.selRoom?.id;
     this.el.cnt.textContent = `${rooms.length} 间`;
     list.innerHTML = '';
@@ -5697,7 +5818,9 @@ class RoomView {
           <div class="rdel">删除房间 · 设备退回设备库</div>
         </div>`;
 
-      item.querySelector('.rn').textContent = room.name;
+      item.querySelector('.rn').textContent = this._allFloors
+        ? `${room.floor_name || ''} ${room.name}`.trim()
+        : room.name;
       item.querySelector('.rhit').addEventListener('click', () => {
         if (this.scene.selRoom?.id === room.id) this.scene.selectRoom(null);
         else this.scene.selectRoom(room);
@@ -5940,12 +6063,16 @@ class RoomView {
     this._data = res;
     this._floorsMeta = res.floors || [];
     this._floor = res.floor || { rooms: [] };
+    this._allRooms = res.all_rooms || [];
     this._devices = res.devices || [];
     this._unplaced = res.unplaced || [];
+    // 楼层被删到只剩一层时，整宅视图没有意义，自动退回单层
+    if (this._allFloors && this._floorsMeta.length < 2) this._allFloors = false;
     // 设备名要用来占位，加载完刷新一次
     this._rawNames = this._nameList();
     const t0 = performance.now();
-    this.scene.setFloor(this._floor);
+    if (this.scene) this.scene.allFloors = this._allFloors;
+    this.scene.setFloor(this._floorView());
     const t1 = performance.now();
     this._render();
     const t2 = performance.now();
@@ -5973,11 +6100,132 @@ class RoomView {
     return active?.id || this._floor?.id;
   }
 
+  // 场景当前画哪一套房间：单层，或者整宅（把各层摊平到一张平面图）
+  _floorView() {
+    if (!this._allFloors) return this._floor || { rooms: [] };
+    const built = this._allRoomsView();
+    return { id: '__all__', name: '', rooms: built.rooms, blocks: built.blocks };
+  }
+
+  // 整宅排布：每层是一块独立平面，块内房间保持它自己的相对位置不动，
+  // 块与块之间按画布比例排成网格（默认一行摆不下就换行），留出的空档放楼层标题。
+  // 摊平只发生在显示层，房间仍用各层自己的坐标，不会把层间偏移写回数据
+  _allRoomsView() {
+    const list = this._allRooms || [];
+    if (!list.length) return { rooms: [], blocks: [] };
+    const meta = this._floorsMeta || [];
+    const num = (v, fb) => (Number.isFinite(Number(v)) ? Number(v) : fb);
+    const groups = new Map();
+    list.forEach((r) => {
+      const fid = r.floor_id || '-';
+      if (!groups.has(fid)) groups.set(fid, []);
+      groups.get(fid).push(r);
+    });
+    // 楼层顺序以标签栏为准，后端多出来的楼层排在最后
+    const order = meta.map((f) => f.id).filter((id) => groups.has(id));
+    groups.forEach((_rooms, id) => {
+      if (!order.includes(id)) order.push(id);
+    });
+
+    // 先量出每层这块要占多大（沿用层内真实坐标，只是整体平移）
+    const blocks = order.map((fid) => {
+      const rooms = groups.get(fid);
+      let x0 = Infinity;
+      let x1 = -Infinity;
+      let z0 = Infinity;
+      let z1 = -Infinity;
+      rooms.forEach((r) => {
+        const w = num(r.w, 3);
+        const d = num(r.d, 3);
+        const x = num(r.x, 0);
+        const z = num(r.z, 0);
+        x0 = Math.min(x0, x - w / 2);
+        x1 = Math.max(x1, x + w / 2);
+        z0 = Math.min(z0, z - d / 2);
+        z1 = Math.max(z1, z + d / 2);
+      });
+      return {
+        fid,
+        rooms,
+        x0,
+        x1,
+        z0,
+        z1,
+        w: Math.max(0.1, x1 - x0),
+        d: Math.max(0.1, z1 - z0),
+        name: (meta.find((f) => f.id === fid) || {}).name || rooms[0].floor_name || fid,
+      };
+    });
+
+    // 列数按画布比例挑：层块排出来越接近画布形状，房间就能画得越大
+    const GAP_X = 2.6;
+    const GAP_Z = 3.4;
+    const aspect = (this.scene?.width || 1200) / (this.scene?.height || 900);
+    const layout = (cols) => {
+      const colW = [];
+      const rowD = [];
+      blocks.forEach((b, i) => {
+        const c = i % cols;
+        const row = Math.floor(i / cols);
+        colW[c] = Math.max(colW[c] || 0, b.w);
+        rowD[row] = Math.max(rowD[row] || 0, b.d);
+      });
+      const W = colW.reduce((s, v) => s + v + GAP_X, -GAP_X);
+      const H = rowD.reduce((s, v) => s + v + GAP_Z, -GAP_Z);
+      return { colW, rowD, W, H };
+    };
+    let cols = 1;
+    let best = Infinity;
+    for (let c = 1; c <= blocks.length; c += 1) {
+      const { W, H } = layout(c);
+      const score = Math.abs(Math.log(W / H) - Math.log(aspect));
+      if (score < best - 1e-6) {
+        best = score;
+        cols = c;
+      }
+    }
+    const { colW, rowD } = layout(cols);
+
+    const colX = [];
+    let cx = 0;
+    colW.forEach((v) => {
+      colX.push(cx);
+      cx += v + GAP_X;
+    });
+    const rowZ = [];
+    let cz = 0;
+    rowD.forEach((v) => {
+      rowZ.push(cz);
+      cz += v + GAP_Z;
+    });
+
+    const rooms = [];
+    const marks = [];
+    blocks.forEach((b, i) => {
+      const dx = colX[i % cols] - b.x0;
+      const dz = rowZ[Math.floor(i / cols)] - b.z0;
+      b.rooms.forEach((r) => {
+        rooms.push({ ...r, x: num(r.x, 0) + dx, z: num(r.z, 0) + dz, floor_tag: b.name });
+      });
+      // 楼层标题：贴在这块的上方正中，空档高度刚好放得下
+      marks.push({
+        name: b.name,
+        count: b.rooms.length,
+        x: colX[i % cols] + b.w / 2,
+        z: rowZ[Math.floor(i / cols)] - 1.15,
+      });
+    });
+    return { rooms, blocks: marks };
+  }
+
   _render() {
-    const floor = this._floor || { rooms: [] };
+    const floor = this._floorView();
     const rooms = floor.rooms || [];
     const roomIds = new Set(rooms.map((r) => r.id));
-    const inFloor = this._devices.filter((d) => roomIds.has(d.room_id));
+    // 整宅视图里房间来自所有楼层，设备自然也是全屋的
+    const inFloor = this._allFloors
+      ? this._devices
+      : this._devices.filter((d) => roomIds.has(d.room_id));
 
     const rank = (d) => DEVICE_PRIORITY[d.domain] ?? 9;
     // 「已命名」模式下先剔掉自动编号的通道：图纸上只留真看得懂的名字
@@ -6000,7 +6248,9 @@ class RoomView {
     const devText = this.onlyNamed
       ? `${shown.length} 个已命名 / ${inFloor.length} 个设备`
       : `${shown.length}/${inFloor.length} 个设备`;
-    this.el.meta.textContent = `${rooms.length} 个房间 · ${area.toFixed(1)} ㎡ · ${devText}`;
+    this.el.meta.textContent = `${
+      this._allFloors ? `${(this._floorsMeta || []).length} 层 · ` : ''
+    }${rooms.length} 个房间 · ${area.toFixed(1)} ㎡ · ${devText}`;
 
     // 顶部按钮就是当前筛选状态的显示器
     this.el.nameBtn.textContent = this.onlyNamed ? '已命名' : '全部';
@@ -6032,7 +6282,7 @@ class RoomView {
       : '这一层还没有设备';
     this.el.empty.style.display = shown.length ? 'none' : 'grid';
     if (!this._plan) {
-      const rooms2 = this._floor?.rooms || [];
+      const rooms2 = rooms;
       this._status(
         shown.length
           ? `${rooms2.length} 间房 · ${shown.length}/${this._devices.length} 台设备已摆进房间${
@@ -6090,9 +6340,19 @@ class RoomView {
   _renderFloors() {
     const wrap = this.el.floors;
     wrap.innerHTML = '';
-    (this._floorsMeta || []).forEach((f) => {
+    const meta = this._floorsMeta || [];
+    // 多层才给「整宅」：把每层房间摊到一张平面图上，一次看全整栋
+    if (meta.length > 1) {
+      const all = document.createElement('div');
+      all.className = `ftab all${this._allFloors ? ' active' : ''}`;
+      all.textContent = '整宅';
+      all.title = '把各层平铺到一张平面图上总览';
+      all.addEventListener('click', () => this._showAllFloors());
+      wrap.appendChild(all);
+    }
+    meta.forEach((f) => {
       const tab = document.createElement('div');
-      tab.className = `ftab${f.active ? ' active' : ''}`;
+      tab.className = `ftab${!this._allFloors && f.active ? ' active' : ''}`;
       tab.textContent = f.name;
       tab.addEventListener('click', () => this._switchFloor(f.id));
       wrap.appendChild(tab);
@@ -6102,6 +6362,28 @@ class RoomView {
     add.textContent = '+ 加一层';
     add.addEventListener('click', () => this._floorAction('add'));
     wrap.appendChild(add);
+  }
+
+  // 看整栋住宅：平面图本来就有布局能力，整宅摊开后拖房间会把层间偏移写进坐标，
+  // 所以只做总览——点「整宅」自动切到平面，切回任意楼层就能继续编辑
+  _showAllFloors() {
+    if (!this._allFloors && (this._floorsMeta || []).length < 2) return;
+    this._allFloors = true;
+    if (this.scene) this.scene.allFloors = true;
+    if (!this._plan) this._setView('plan');
+    this._closeDev();
+    this._apply(this._data || {});
+    this.el.menu.classList.remove('on');
+    this._status(
+      `整宅总览 · ${(this._floorsMeta || []).length} 层 ${(this._allRooms || []).length} 间`,
+      'cool'
+    );
+  }
+
+  _hideAllFloors() {
+    if (!this._allFloors) return;
+    this._allFloors = false;
+    this.scene.allFloors = false;
   }
 
   _renderChips(sorted, shown, hidden) {
@@ -6130,7 +6412,9 @@ class RoomView {
   _renderDrawer() {
     const list = this.el.dlist;
     if (!list) return;
-    const roomName = new Map((this._floor?.rooms || []).map((r) => [r.id, r.name]));
+    // 整宅视图里设备来自各层，房间名要按全屋的表来查
+    const viewRooms = this._allFloors ? this._allRooms || [] : this._floor?.rooms || [];
+    const roomName = new Map(viewRooms.map((r) => [r.id, r.name]));
     const kw = this._filter;
 
     const pool = [];
@@ -6294,6 +6578,7 @@ class RoomView {
 
   async _switchFloor(floorId) {
     const t0 = performance.now();
+    this._hideAllFloors();
     try {
       const res = await this.hass.callWS({ type: WS_FLOOR, action: 'activate', floor_id: floorId });
       // 后端往返也算进切层耗时：卡在网络上和卡在渲染上，处理方式完全不同

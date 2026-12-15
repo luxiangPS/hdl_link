@@ -1436,3 +1436,32 @@ class SpatialStore:
             for r in (floor.get("rooms") or {}).values()
         ]
         return {"id": floor.get("id"), "name": floor.get("name"), "rooms": rooms}
+
+    def all_rooms_payload(self) -> list[dict]:
+        """所有楼层的房间摊平成一串，每间带上所属楼层。
+
+        前端用它画"整栋住宅"的平面总览：一张图上把每层房间分块摆开，
+        不必来回切楼层才能看全。楼层只用来分组，房间坐标仍是各层自己的。
+        """
+        out: list[dict] = []
+        for index, fid in enumerate(self.floor_order):
+            floor = self.floors.get(fid) or {}
+            for r in (floor.get("rooms") or {}).values():
+                out.append(
+                    {
+                        "id": r["id"],
+                        "name": r.get("name"),
+                        "type": r.get("type"),
+                        "w": r.get("w"),
+                        "d": r.get("d"),
+                        "h": r.get("h"),
+                        "x": r.get("x"),
+                        "z": r.get("z"),
+                        "furn": r.get("furn") or {},
+                        "count": len(r.get("devices") or {}),
+                        "floor_id": fid,
+                        "floor_name": floor.get("name") or fid,
+                        "floor_index": index,
+                    }
+                )
+        return out

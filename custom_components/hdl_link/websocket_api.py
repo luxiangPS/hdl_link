@@ -116,6 +116,7 @@ def _payload(hass: HomeAssistant, store: SpatialStore) -> dict:
             if fid in store.floors
         ],
         "floor": store.floor_payload(),
+        "all_rooms": store.all_rooms_payload(),
         "devices": _device_rows(hass, store),
         "unplaced": unplaced,
     }
