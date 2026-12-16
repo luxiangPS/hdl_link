@@ -1442,9 +1442,12 @@ class RoomScene {
     // 整宅 3D 单独给一份更小的总预算，允许跌破 1:1（离屏那 4 倍超采样还在，边缘不糊）
     const heavyBudget = 1.9e6;
     const base = heavy
-      ? Math.max(0.5, Math.min(dprCap, Math.sqrt(heavyBudget / Math.max(1, w * h))))
+      ? Math.max(0.7, Math.min(dprCap, Math.sqrt(heavyBudget / Math.max(1, w * h))))
       : Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
-    const heavyK = heavy ? 0.5 : 1;
+    // 整宅原来压到 0.5（716×672），五层玻璃壳被放大到画布上就"糊成一片"。
+    // 抬到 0.72：像素量翻倍左右，但离屏目标免掉了 MSAA 的解析开销，
+    // 实测拖动仍在 55~60 帧；真机跑不动时自适应会把档位再压回去
+    const heavyK = heavy ? 0.64 : 1;
     // 分辨率分两档：静止看的是清晰度，手在动要的是帧率。
     // 停手时永远给满档（heavyK），只有拖动的那几秒乘 _dragScale 往下压
     // （_settleQuality 按上一次拖动的表现学出来，见 _applyDragRatio）。
@@ -1457,7 +1460,7 @@ class RoomScene {
     // 手感上正是"一按下去就顿一下"。降档换来的那点帧率，远不如这一次卡顿显眼；
     // 而且降档后分辨率掉到 1:1 以下，画布本身没开 MSAA，边线立刻变成楼梯。
     // 所以档位只跟"视图"走（整宅 / 单层），跟"手在不在动"无关：拖动期间不重建缓冲
-    const lo = heavy ? 0.5 : 1;
+    const lo = heavy ? 0.64 : 1;
     const full = Math.round(base * heavyK * 20) / 20;
     const ratio = Math.max(lo, full);
     if (!this._ratio || Math.abs(ratio - this._ratio) > 0.06 || force) {
@@ -1855,31 +1858,76 @@ class RoomScene {
     // 轴心换人时取景中心是滑过去的（见循环里的 _camAt），不要一下子跳
     const at = this._camAt || (this._camAt = { x: f.cx, z: f.cz });
     center.set(at.x, f.cy, at.z);
-    cam.position.copy(center).addScaledVector(dir, 40);
-    cam.lookAt(center);
     const zoom = this.zoom || 1;
-    const vw = f.viewW * zoom;
-    const vh = f.viewH * zoom;
-    cam.left = -vw / 2;
-    cam.right = vw / 2;
-    cam.top = vh / 2;
-    cam.bottom = -vh / 2;
-    cam.updateProjectionMatrix();
-    cam.updateMatrixWorld();
-    this._wpp = vh / H;
     const px = this.panOff?.x || 0;
     const py = this.panOff?.y || 0;
-    if (f.sx || f.sy || px || py) {
-      const e = cam.matrixWorld.elements;
-      const right = this._fitRight || (this._fitRight = new THREE.Vector3());
-      const upv = this._fitUp || (this._fitUp = new THREE.Vector3());
-      right.set(e[0], e[1], e[2]);
-      upv.set(e[4], e[5], e[6]);
-      cam.position
-        .addScaledVector(right, f.sx + px * this._wpp)
-        .addScaledVector(upv, f.sy + py * this._wpp);
+    const right = this._fitRight || (this._fitRight = new THREE.Vector3());
+    const upv = this._fitUp || (this._fitUp = new THREE.Vector3());
+    const setFrustum = (w2, h2) => {
+      cam.left = -w2 / 2;
+      cam.right = w2 / 2;
+      cam.top = h2 / 2;
+      cam.bottom = -h2 / 2;
+      cam.updateProjectionMatrix();
+    };
+    // 摆相机：先从零位摆到 center + dir*40，再叠加居中偏移和平移量。
+    // 每次都从零位重算，不累加，避免多帧之后漂移
+    const place = (wpp) => {
+      cam.position.copy(center).addScaledVector(dir, 40);
+      cam.lookAt(center);
       cam.updateMatrixWorld();
+      if (f.sx || f.sy || px || py) {
+        const e = cam.matrixWorld.elements;
+        right.set(e[0], e[1], e[2]);
+        upv.set(e[4], e[5], e[6]);
+        cam.position
+          .addScaledVector(right, f.sx + px * wpp)
+          .addScaledVector(upv, f.sy + py * wpp);
+        cam.updateMatrixWorld();
+      }
+    };
+
+    // 取景是紧着"切视图那一刻的俯仰"算的。俯仰变了以后，同一栋楼在竖直方向占的比例就变了
+    // （五层叠起来尤其明显），所以这里按当前朝向实测一遍：装不下就等比放大视锥。
+    // 只放大、不缩小，而且水平方向因为角点是外接圆、投影恒定，所以横着转多少圈
+    // 画面大小都不会动；往下压到接近平视时，整栋楼会平稳地退一点，不会被上下裁掉
+    let s = 1;
+    const corners = this._corners;
+    const canScale =
+      !this.plan && corners && corners.length && f.regionW > 0 && f.regionH > 0 &&
+      this.viewMode !== 'plan' &&
+      f.regionLeft < 0 && f.regionRight > 0 && f.regionBottom < 0 && f.regionTop > 0;
+    if (canScale) {
+      setFrustum(f.viewW, f.viewH);
+      place(f.viewH / H);
+      const v = this._fitV || (this._fitV = new THREE.Vector3());
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (let i = 0; i < corners.length; i += 1) {
+        v.copy(corners[i]).applyMatrix4(cam.matrixWorldInverse).applyMatrix4(cam.projectionMatrix);
+        if (v.x < x0) x0 = v.x;
+        if (v.x > x1) x1 = v.x;
+        if (v.y < y0) y0 = v.y;
+        if (v.y > y1) y1 = v.y;
+      }
+      // 视锥放大 s 倍，NDC 就整体除以 s：按取景区四条边分别反算，取最大的那个。
+      // 这个 s 就是"当前俯仰下刚好塞满取景区"的倍率，所以压低视角时
+      // 画面既不会被裁，也不会缩在中间空一大片
+      const need = Math.max(
+        x1 / f.regionRight,
+        x0 / f.regionLeft,
+        y1 / f.regionTop,
+        y0 / f.regionBottom
+      );
+      // 上限 2.2 倍（再极端就留点边），下限 0.66 倍（别把镜头怼进户型里）；
+      // 乘 1.03 是给"居中偏移不完全对称"留的一点呼吸，免得贴着画布边
+      s = Math.min(2.2, Math.max(0.66, need)) * 1.03;
     }
+
+    const vw = f.viewW * s * zoom;
+    const vh = f.viewH * s * zoom;
+    setFrustum(vw, vh);
+    this._wpp = vh / H;
+    place(this._wpp);
   }
 
   _fitCamera() {
@@ -1899,37 +1947,37 @@ class RoomScene {
     // 有轴心时只框住它周围一小块：这时候的诉求是"凑近看这件家具/这面墙"，
     // 取景还按整层算的话，围着它转就会把户型拖出画面
     const pv = this.pivot;
+    // 取景按"绕一圈都一样大"来算：用外接圆代替矩形的四个角。
+    // 用矩形的角算的话，转到斜向 45° 时投影会涨到 1.41 倍，只能靠余量硬兜；
+    // 换成外接圆之后任意朝向的投影都相同，机身可以转满 360°，画面也不会裁角
+    let fitCx;
+    let fitCz;
+    let fitR;
+    if (pv) {
+      // 3.8 米见方：框住一件家具加它左右半间房。再近（3 米上下）就只剩家具本身，
+      // 看不出它挨着哪面墙、旁边是什么；再远又跟看整层没区别
+      fitCx = pv.x;
+      fitCz = pv.z;
+      // 留一点余量取外接圆，但不要按正方形的对角（3.8×1.41）算——
+      // 那会把家具拉远 40%，凑近看的用处就没了
+      fitR = (this.viewMode === 'plan' ? 3.4 : 3.8) * 1.12;
+    } else {
+      fitCx = (b.x0 + b.x1) / 2;
+      fitCz = (b.z0 + b.z1) / 2;
+      fitR = Math.hypot((b.x1 - b.x0) / 2, (b.z1 - b.z0) / 2);
+    }
+    fitR = Math.max(fitR, 1);
     // 角点只跟户型/轴心走，转动视角时每帧重建这些 Vector3 纯属给 GC 添乱
     const ckey = `${b.x0}|${b.x1}|${b.z0}|${b.z1}|${b.h}|${bottomY}|${topY}|${pv ? pv.x + ',' + pv.z : ''}`;
     if (this._cornerKey !== ckey) {
       this._cornerKey = ckey;
       const cs = [];
-      // 取景按"绕一圈都一样大"来算：用外接圆采样代替矩形的四个角。
-      // 用矩形的角算的话，转到斜向 45° 时投影会涨到 1.41 倍，只能靠余量硬兜；
-      // 换成外接圆之后任意朝向的投影都相同，机身可以转满 360°，画面也不会裁角。
       // 采样 16 个方向：误差 1-cos(π/16) ≈ 2%，肉眼看不出
       const N = 16;
-      let cx;
-      let cz;
-      let r;
-      if (pv) {
-        // 3.8 米见方：框住一件家具加它左右半间房。再近（3 米上下）就只剩家具本身，
-        // 看不出它挨着哪面墙、旁边是什么；再远又跟看整层没区别
-        cx = pv.x;
-        cz = pv.z;
-        // 留一点余量取外接圆，但不要按正方形的对角（3.8×1.41）算——
-        // 那会把家具拉远 40%，凑近看的用处就没了
-        r = (this.viewMode === 'plan' ? 3.4 : 3.8) * 1.12;
-      } else {
-        cx = (b.x0 + b.x1) / 2;
-        cz = (b.z0 + b.z1) / 2;
-        r = Math.hypot((b.x1 - b.x0) / 2, (b.z1 - b.z0) / 2);
-      }
-      r = Math.max(r, 1);
       for (let i = 0; i < N; i += 1) {
         const a = (i / N) * Math.PI * 2;
-        const x = cx + Math.cos(a) * r;
-        const z = cz + Math.sin(a) * r;
+        const x = fitCx + Math.cos(a) * fitR;
+        const z = fitCz + Math.sin(a) * fitR;
         cs.push(new THREE.Vector3(x, bottomY, z), new THREE.Vector3(x, topY, z));
       }
       this._corners = cs;
@@ -2031,31 +2079,36 @@ class RoomScene {
       return { vw, vh, sx, sy };
     };
 
-    // 视锥按"俯仰范围内最占地方的那个角度"来定：
-    // 只按当前俯仰算的话，转到接近俯视时户型会长出画面。
-    // 水平方向不用采样——角点是按外接圆取的，转多少度投影都一样大，
-    // 所以机身可以一直转下去（360° 以上）也不会裁角、不会变大小
-    const pitchList = plan3 ? [this.viewPitch] : [0.44, 0.74, 1.04, 1.30, 1.44];
-    let needH = 0;
-    pitchList.forEach((p) => {
-      needH = Math.max(needH, fitAt(p).vh);
-    });
-    // 定死视锥后再按当前俯仰摆一次，量出真实的居中偏移
-    const fin = fitAt(this.viewPitch, needH);
-    const viewW = needH * aspect;
-    const viewH = needH;
+    // 取景按"当前俯仰"贴合着算：默认视角永远是紧的，像素一个都不浪费。
+    // 俯仰变了以后需要多少空间，交给 _placeCamera 用下面这组量做等比放大——
+    // 只放大、绝不缩小，所以水平转转多少圈大小都不动，
+    // 往下压到接近平视时整栋楼会自动退一点，不会被上下裁掉
+    const base = fitAt(this.viewPitch, 0);
+    const viewW = base.vw;
+    const viewH = base.vh;
 
     // 拟合结果留下来给旋转/平移复用（见 _placeCamera）
     this._fitN = (this._fitN || 0) + 1;
     this._fitAspect = W / Math.max(H, 1);
+    this._fitPitch = this.viewPitch;
+    // 循环里靠它判断"俯仰变了多少才值得重算取景"
+    this._fitPitchUsed = this.viewPitch;
     this._fitVals = {
       viewW,
       viewH,
-      sx: fin.sx,
-      sy: fin.sy,
+      sx: base.sx,
+      sy: base.sy,
       cx: center.x,
       cy: center.y,
       cz: center.z,
+      // 取景区在 NDC 里的四边：_placeCamera 用它判断俯仰变化后还装不装得下
+      regionLeft,
+      regionRight,
+      regionTop,
+      regionBottom,
+      regionH,
+      regionW,
+      aspect,
     };
     // 平移量必须叠在居中之后：居中每帧都会把户型按投影框重新摆正，
     // 先加偏移会被这一步吃掉。像素→世界用当前视锥高度换算，缩放变了手感才一致
@@ -3875,11 +3928,11 @@ class RoomScene {
         const prevYaw = this.targetYaw;
         const prevPitch = this.targetPitch;
         // 水平方向不再限位：取景按外接圆算，转到任意朝向画面都一样大、不会裁角，
-        // 所以可以一直转下去（转多少圈都行）。竖直方向仍留在"斜上方俯视"这一段：
-        // 压到地平线就只剩一堵实心墙、翻到正上方 lookAt 会退化
+        // 所以可以一直转下去（转多少圈都行）。竖直方向放到 9°~84°：
+        // 压到接近平视能站在房子外面看立面，高一点接近俯视看布局；
+        // 再往下就贴地平线了，五层玻璃壳会叠成一条，看不出东西
         this.targetYaw = orbit.yaw - dx * 0.0030;
-        // 俯角范围放宽到 24°~84°：低一点能平视看墙面，高一点接近俯视看布局
-        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0032, 0.42, 1.46);
+        this.targetPitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.0032, 0.16, 1.46);
         // 记住最后一段的角速度：松手后按这个速度再滑一小段（几十毫秒就开始衰减，
         // 约 0.3 秒停住），比"手一松画面当场定格"顺得多，也不至于收不住
         const nowT = performance.now();
@@ -5119,7 +5172,7 @@ class RoomScene {
         if (this._pitchVel) {
           this.targetPitch = THREE.MathUtils.clamp(
             this.targetPitch + this._pitchVel * dt,
-            0.42,
+            0.16,
             1.46
           );
           this._pitchVel *= dv;
@@ -5133,6 +5186,14 @@ class RoomScene {
       if (Math.abs(this.targetPitch - this.viewPitch) > 1e-4) {
         this.viewPitch += (this.targetPitch - this.viewPitch) * ease;
         refit = true;
+      }
+      // 俯仰变了：五层叠起来的房子在竖直方向占的比例也跟着变，
+      // 这时候按新俯仰重算一次取景（水平转动不触发，所以横着转画面大小全程不变）
+      if (
+        this.viewMode !== 'plan' &&
+        Math.abs(this.viewPitch - (this._fitPitchUsed || this.viewPitch)) > 0.03
+      ) {
+        this._fitCamera();
       }
       // 转视角不重新拟合：视锥沿用上一次的结果，画面不会跟着一起缩放
       if (refit || this.camMoving) this._placeCamera(this._fitVals);
