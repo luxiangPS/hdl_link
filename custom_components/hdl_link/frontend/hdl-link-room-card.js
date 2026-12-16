@@ -1431,7 +1431,7 @@ class RoomScene {
     // 用「超采样」代替 MSAA：MSAA 的 4 倍采样按 4 倍显存算，而按像素比提分辨率是线性的，
     // 同样的显存能换来更细的边（贴图/高光一起被平滑）。预算必须让人眼看得过去：
     // 1879×1035 的窗口 → 约 1.36 倍；小窗再靠 max(1,…) 兜底，绝不低于 1:1，否则细边框会糊出锯齿
-    const budget = 3.2e6;
+    const budget = 1.9e6;
     // 整宅一次要塞二十几间房，还是五层玻璃叠着混：像素量按 0.68 压一档
     // （约省 55% 填充率）。0.78 起步实测 40 帧、手一转就掉，得等自适应降档才回到 60，
     // 开头那几秒正是用户第一次拖的时候；直接给到能满帧的档，跑得动再让自适应往上抬
@@ -1444,7 +1444,7 @@ class RoomScene {
     const base = heavy
       ? Math.max(0.5, Math.min(dprCap, Math.sqrt(heavyBudget / Math.max(1, w * h))))
       : Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
-    const heavyK = heavy ? 0.68 : 1;
+    const heavyK = heavy ? 0.5 : 1;
     // 分辨率分两档：静止看的是清晰度，手在动要的是帧率。
     // 停手时永远给满档（heavyK），只有拖动的那几秒乘 _dragScale 往下压
     // （_settleQuality 按上一次拖动的表现学出来，见 _applyDragRatio）。
@@ -1452,22 +1452,19 @@ class RoomScene {
     // 这一档能把这台核显的填充率省下三到四成，换来的正是"转起来跟手"
     this._baseRatio = base;
     this._heavyK = heavyK;
-    const dragK = this._interacting ? this._dragK() : 1;
-    const lo = heavy ? (this._interacting ? 0.45 : 0.5) : this._interacting ? 0.75 : 1;
-    // 像素比量化到 0.05 一档：细碎的 setPixelRatio 会触发 setSize → 重建帧缓冲，
-    // 换来的却只是看不出来的分辨率差。量化之后换档次数少一个量级
+    // 手在动和静止用同一个像素比：以前按下就降档、松手再升档，
+    // 每换一次都要 setSize + 重建三张帧缓冲，实测那一下就是 100~180 ms 的白帧——
+    // 手感上正是"一按下去就顿一下"。降档换来的那点帧率，远不如这一次卡顿显眼；
+    // 而且降档后分辨率掉到 1:1 以下，画布本身没开 MSAA，边线立刻变成楼梯。
+    // 所以档位只跟"视图"走（整宅 / 单层），跟"手在不在动"无关：拖动期间不重建缓冲
+    const lo = heavy ? 0.5 : 1;
     const full = Math.round(base * heavyK * 20) / 20;
-    let ratio = Math.max(lo, Math.round(base * heavyK * dragK * 20) / 20);
-    // 拖动档的总像素硬上限：2 倍像素的 1080p 窗口在核显上怎么调参都到不了 60，
-    // 而手在动时人眼追的是轨迹，把绘制缓冲压到约 115 万像素这一档，
-    // 换回来的是"转起来跟手"。松手 170 ms 后恢复满档，静止画面照旧清晰
-    if (this._interacting) ratio = Math.min(ratio, Math.min(full, this._dragPixelCap()));
+    const ratio = Math.max(lo, full);
     if (!this._ratio || Math.abs(ratio - this._ratio) > 0.06 || force) {
       this._ratio = ratio;
       this.renderer.setPixelRatio(ratio);
     }
-    // 现在这份缓冲到底是不是"拖动档"：松手后要按它决定什么时候换回满档
-    this._dragScaled = !!this._interacting && ratio < full - 0.03;
+    this._dragScaled = false;
     this.renderer.setSize(w, h, false);
     this._initPost();
     // 只有画布长宽比真的变了（窗口/侧栏尺寸变了）才重新拟合取景。
@@ -1527,21 +1524,10 @@ class RoomScene {
     });
   }
 
+  // 现在拖动期间不再改像素比（见 _resize 里的说明）：
+  // 换档要重建帧缓冲，那 100 ms 白帧比省下来的几毫秒值钱，所以这里只保留接口
   _applyDragRatio() {
-    const r = this.renderer;
-    if (!r || !this._baseRatio || !this.width) return;
-    const full = Math.round(this._baseRatio * (this._heavyK || 1) * 20) / 20;
-    let want = Math.max(
-      0.45,
-      Math.round(this._baseRatio * (this._heavyK || 1) * (this._interacting ? this._dragK() : 1) * 20) / 20
-    );
-    if (this._interacting) want = Math.min(want, Math.min(full, this._dragPixelCap()));
-    if (Math.abs(want - this._ratio) < 0.06) return;
-    const t0 = performance.now();
-    this._ratio = want;
-    r.setPixelRatio(want);
-    this._rszMs = Math.round((performance.now() - t0) * 10) / 10;
-    if (this._interacting && want < full - 0.03) this._dragScaled = true;
+    this._dragScaled = false;
   }
 
   /* ---- 泛光（bloom）----
@@ -1564,6 +1550,7 @@ class RoomScene {
       this._rtMain.dispose();
       this._rtA.dispose();
       this._rtB.dispose();
+      if (this._rtFast) this._rtFast.dispose();
     }
     const opts = {
       type: THREE.HalfFloatType,
@@ -1575,6 +1562,15 @@ class RoomScene {
     // 每个像素再算四遍，核显上光这一次 resolve 就要好几毫秒；2 倍在超采样之上
     // 已经看不出边缘差别，带宽却省一半
     this._rtMain = new THREE.WebGLRenderTarget(w, h, { ...opts, samples: 2 });
+    // 手在动（含惯性滑行）时用的那张：不开 MSAA。不是为了省分辨率——
+    // 分辨率跟静止时一模一样，是为了省掉每帧一次的全屏 resolve（实测 4 ms）。
+    // 走它而不是"直出画布"的原因：直出画布和离屏是两套着色器变体，
+    // 按下/松手各切一次就要现编译，那一下正好掉 30~100 ms 的帧
+    this._rtFast = new THREE.WebGLRenderTarget(w, h, { ...opts, samples: 0 });
+    // 显存是懒分配的：这张目标第一次真的往里画时才建 FBO/纹理，那一下正好撞在
+    // "第一次按下鼠标"上（实测 60 ms 一帧）。这里先清一次把它摸热
+    r.setRenderTarget(this._rtFast);
+    r.clear();
     const bw = Math.max(2, Math.floor(w / 4));
     const bh = Math.max(2, Math.floor(h / 4));
     const bopts = { ...opts, depthBuffer: false };
@@ -1657,14 +1653,26 @@ class RoomScene {
 
   _draw() {
     const r = this.renderer;
-    // 拖动中、平面图纸、或者窗口还没量到尺寸时，直接出图：
-    // 手上正拖着：直接画到画布上。离屏目标开了 4 倍采样，每次读它都要先做一次
-    // 全屏 resolve，实测反而比画布直出慢三成——动态模糊里那点锯齿看不出来，
-    // 松手立刻回到满画质
-    const cheap = this._interacting || !this._rtMain;
-    if (cheap) {
-      // 手上拖着：直接画到画布。离屏目标不管开几倍采样，读它之前都要先做一次
-      // 全屏 resolve，这台机器上实测 60 → 31 fps，代价远大于拖动那点锯齿
+    // 手在动 / 惯性滑行：场景画进"不开 MSAA"的那张目标，再一道合成贴到屏幕。
+    // 分辨率跟静止时一样（不再降档，所以拖动时不会满屏楼梯），省掉的只是
+    // 每帧一次的全屏 resolve；更重要的是它和静止走的是同一套着色器变体，
+    // 按下、松手都不再因为"直出画布 ↔ 离屏"切换而现编译（那一下就是 30~100 ms）
+    const fast = (this._interacting || this._gliding) && this._rtFast;
+    if (fast) {
+      r.setRenderTarget(this._rtFast);
+      r.clear();
+      r.render(this.scene, this.camera);
+      this._sceneCalls = r.info.render.calls;
+      this._sceneTris = r.info.render.triangles;
+      this._matComp.uniforms.tColor.value = this._rtFast.texture;
+      this._matComp.uniforms.tBloom.value = this._rtFast.texture;
+      this._matComp.uniforms.strength.value = 0;
+      this._matComp.uniforms.exposure.value = r.toneMappingExposure || 0.95;
+      this._blit(this._matComp, null);
+      return;
+    }
+    if (!this._rtMain) {
+      // 刚挂载、尺寸还没量到：先直出，下一帧就有离屏目标了
       r.setRenderTarget(null);
       r.render(this.scene, this.camera);
       return;
@@ -1734,13 +1742,7 @@ class RoomScene {
       this._placeCamera(this._fitVals);
     }
     clearTimeout(this._restoreTimer);
-    // 按下就把分辨率换到拖动档：这一步只是重建画布缓冲（几十毫秒级，_rszMs 里量着），
-    // 泛光那几张缓冲不碰——拖动本来就不走泛光。
-    // 整宅先给一个保守档（手在动时那点柔化看不出来），拖得动再由
-    // _settleQuality 一步步抬回满档；单层本身轻，不降
-    if (this.allFloors && this.viewMode !== 'plan' && (this._dragScale || 1) > 0.86) {
-      this._dragScale = 0.86;
-    }
+    // 按下不再改像素比：换档要重建帧缓冲，那一下就是 100 ms 级的白帧
     this._applyDragRatio();
     this._motionLite(true);
     this._kick();
@@ -1754,7 +1756,9 @@ class RoomScene {
     // 阴影还在等重算（刚切过楼层/搬过设备）就先别开回来，否则会拿上一层楼的
     // 旧阴影图先糊一帧；等定时器到点自己开回来
     if (this.renderer && !this._shadowPending) this.renderer.shadowMap.enabled = !this._noShadow();
-    if (this.labelHost) this.labelHost.classList.remove('dragging');
+    // 名字标签等"画面彻底停住"之后再由主循环放回来（见 tick 里的 _labelsBack）：
+    // 松手那一瞬间同时做"泛光恢复 + 66 个标签重排"会连掉两三帧
+    this._labelsBack = !!this.labelHost;
     // 拿这次拖动的真实帧率定档位：拖得动就保持高分辨率，拖不动才降一档
     const dragN = this._dragN || 0;
     if (dragN >= 12) this._settleQuality(this._dragDt / (dragN - 4));
@@ -1766,9 +1770,9 @@ class RoomScene {
     // 否则滑行那几十毫秒里会"顿一下"，看着就是没转顺
     if (this._dragScaled) this._queueRestore(170);
     this._pushPerf(0, true);
-    this._updateLabels();
-    // 松手这一帧必须是满画质、灯光全回来的那一帧，直接画掉，不等下一帧节流
-    this._lastPaint = 0;
+    // 松手这一帧不再强制"立刻满画质直出"：阴影、标签都错开了，泛光回来那一帧
+    // 多花 2~3 ms 可以摊到下一帧，硬直出反而会挤在同一帧里掉帧
+    this._lastPaint = performance.now();
     this.wake(true);
   }
 
@@ -5251,6 +5255,20 @@ class RoomScene {
         if (cw > 0 && ch > 0 && (cw !== this.width || ch !== this.height)) this._resize(true);
       }
       this._lastPaint = now;
+      // 画面还在自己走（惯性滑行 / 阻尼插值没收尾）就按"在动"处理：
+      // 绘制走直出那条便宜的路，等彻底停住再切回离屏合成，避免松手后掉到 30 帧
+      this._gliding =
+        !!this._yawVel ||
+        !!this._pitchVel ||
+        Math.abs(this.targetYaw - this.viewYaw) > 0.002 ||
+        Math.abs(this.targetPitch - this.viewPitch) > 0.002;
+      // 画面停住之后再把名字标签放回来：松手瞬间"泛光恢复 + 66 个标签重排"挤在
+      // 同一帧会连掉两三帧，看着就是手一松顿一下。标签本身有 0.08s 淡入，晚一点没感觉
+      if (this._labelsBack && !this._interacting && !this._gliding) {
+        this._labelsBack = false;
+        if (this.labelHost) this.labelHost.classList.remove('dragging');
+        this._updateLabels();
+      }
       const drawStart = performance.now();
       this._draw();
       // 单帧绘制耗时的指数平滑值：判断是"帧太多"还是"每帧太贵"就看它
