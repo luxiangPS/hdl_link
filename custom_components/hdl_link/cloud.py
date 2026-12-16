@@ -91,8 +91,12 @@ def load_credentials(config_dir: str | None) -> tuple[str, str]:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError):
+        # 文件不存在或坏了也缓存空结果：否则每次签名都会再试一次读盘，
+        # 在事件循环里就是一条 blocking call 警告。
+        _CRED_CACHE[cache_key] = ("", "")
         return "", ""
     if not isinstance(data, dict):
+        _CRED_CACHE[cache_key] = ("", "")
         return "", ""
     creds = (
         str(data.get("app_key") or "").strip(),
@@ -562,6 +566,7 @@ async def async_login_and_houses(
     hass: HomeAssistant, account: str, password: str
 ) -> tuple[HdlCloud, list[dict[str, Any]]]:
     """登录并返回住宅列表（配置流与选项流共用）。"""
+    await async_warm_credentials(hass)
     client = HdlCloud(hass)
     await client.async_login(account, password)
     return client, await client.async_houses()

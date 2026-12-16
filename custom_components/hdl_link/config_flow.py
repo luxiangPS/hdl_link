@@ -717,6 +717,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cloud_need_credentials"
             else:
                 try:
+                    await async_warm_credentials(self.hass)
                     client = HdlCloud(self.hass)
                     await client.async_login(account, password)
                 except HdlCloudError as err:
