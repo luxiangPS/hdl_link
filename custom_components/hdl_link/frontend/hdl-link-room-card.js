@@ -1470,7 +1470,14 @@ class RoomScene {
     this._dragScaled = !!this._interacting && ratio < full - 0.03;
     this.renderer.setSize(w, h, false);
     this._initPost();
-    this._fitCamera();
+    // 只有画布长宽比真的变了（窗口/侧栏尺寸变了）才重新拟合取景。
+    // 以前这里无条件 _fitCamera()，而拖动结束换回满画质也会走 _resize ——
+    // 于是"刚松手 170 ms"就按新的朝向又拟合一次，视锥变了，用户看到的就是
+    // 旋转过程中画面自己放大缩小。取景只在切楼层/切视图/窗口变形时重算，
+    // 转视角靠 _fitCamera 里预留的转动余量 kSafe 兜住
+    const asp = w / Math.max(h, 1);
+    if (Math.abs(asp - (this._fitAspect || 0)) > 0.012) this._fitCamera();
+    else this._placeCamera(this._fitVals);
   }
 
   /* ---- 拖动档的分辨率：按下即降、松手复原 ----
@@ -1489,7 +1496,7 @@ class RoomScene {
   _dragPixelCap() {
     if (!this.width || !this.height) return 1.15;
     const heavy = this.allFloors && this.viewMode !== 'plan';
-    const budget = heavy ? 6.2e5 : 1.15e6;
+    const budget = heavy ? 5.2e5 : 1.15e6;
     const v = Math.sqrt(budget / Math.max(1, this.width * this.height));
     return Math.min(1.2, Math.max(0.42, Math.round(v * 20) / 20));
   }
@@ -1719,6 +1726,14 @@ class RoomScene {
     // 画面连续比省那几毫秒值钱。唯一收起来的是名字标签：
     // 几十个 DOM 每帧重新投影、重排，那才是真正吃主线程的部分
     if (this.labelHost) this.labelHost.classList.add('dragging');
+    // 手按下去的瞬间，还没走完的缩放动画要就地收尾：一边转一边缩是最难受的组合。
+    // 直接落到目标值（一帧的事），而不是把目标清掉——清掉会把画面卡在半大不小的档上
+    if (this._zoomTo) {
+      this.zoom = this._zoomTo;
+      this._zoomTo = null;
+      this._placeCamera(this._fitVals);
+    }
+    clearTimeout(this._restoreTimer);
     // 按下就把分辨率换到拖动档：这一步只是重建画布缓冲（几十毫秒级，_rszMs 里量着），
     // 泛光那几张缓冲不碰——拖动本来就不走泛光。
     // 整宅先给一个保守档（手在动时那点柔化看不出来），拖得动再由
@@ -1746,21 +1761,31 @@ class RoomScene {
     this._dragDt = 0;
     this._dragN = 0;
     // 松手这一帧先按当前（拖动档）尺寸把满画质画出来：绘制缓冲的一次重建
-    // 十几毫秒，撞在"松开手"那一下最容易被看出来，等画面稳住再换回满档
-    if (this._dragScaled) {
-      clearTimeout(this._restoreTimer);
-      this._restoreTimer = setTimeout(() => {
-        if (this._interacting || !this.renderer) return;
-        this._dragScaled = false;
-        this._resize(true);
-        this._kick();
-      }, 170);
-    }
+    // 十几毫秒，撞在"松开手"那一下最容易被看出来，等画面稳住再换回满档。
+    // 换档本身要重建绘制缓冲（这台机器 5~8 ms），所以必须等惯性滑行彻底停下再换，
+    // 否则滑行那几十毫秒里会"顿一下"，看着就是没转顺
+    if (this._dragScaled) this._queueRestore(170);
     this._pushPerf(0, true);
     this._updateLabels();
     // 松手这一帧必须是满画质、灯光全回来的那一帧，直接画掉，不等下一帧节流
     this._lastPaint = 0;
     this.wake(true);
+  }
+
+  _queueRestore(delay, tries) {
+    clearTimeout(this._restoreTimer);
+    const n = tries || 0;
+    this._restoreTimer = setTimeout(() => {
+      if (this._interacting || !this.renderer) return;
+      // 还在滑行就先别换档：再等一小段
+      if ((this._yawVel || this._pitchVel) && n < 12) {
+        this._queueRestore(90, n + 1);
+        return;
+      }
+      this._dragScaled = false;
+      this._resize(true);
+      this._kick();
+    }, delay);
   }
 
   _bounds() {
@@ -1925,10 +1950,24 @@ class RoomScene {
     // 整宅是把好几层拼在一张图上，边角贴死在画布边会显挤，左右各让出一点；
     // 单层 3D 也留同样一点点呼吸，转到侧向时房子不会死死顶在画布边上
     const padEdge = this.allFloors ? Math.min(30, W * 0.035) : Math.min(22, W * 0.028);
-    const regionLeft = -1 + (2 * padEdge) / W;
-    const regionRight = 0.90 - (2 * padSide) / W - (2 * padEdge) / W;
-    const regionTop = 1 - (2 * padTop) / H;
-    const regionBottom = -1 + (2 * padBottom) / H;
+    let regionLeft = -1 + (2 * padEdge) / W;
+    let regionRight = 0.90 - (2 * padSide) / W - (2 * padEdge) / W;
+    let regionTop = 1 - (2 * padTop) / H;
+    let regionBottom = -1 + (2 * padBottom) / H;
+    // 转动余量：取景只在切楼层/切视图时算一次，之后转视角一律沿用（边转边缩放最晕人）。
+    // 代价是初始构图要留出转动后的余量——不留的话转到侧向就会裁角，
+    // 留太多又显得房子缩在中间。整宅是五层叠起来的立体，侧转后轮廓变化最大，余量给多一点
+    const kSafe = plan3 ? 1 : this.allFloors ? 1.2 : 1.12;
+    if (kSafe > 1) {
+      const mx = (regionLeft + regionRight) / 2;
+      const my = (regionTop + regionBottom) / 2;
+      const hw = ((regionRight - regionLeft) / kSafe) / 2;
+      const hh = ((regionTop - regionBottom) / kSafe) / 2;
+      regionLeft = mx - hw;
+      regionRight = mx + hw;
+      regionTop = my + hh;
+      regionBottom = my - hh;
+    }
     const regionW = regionRight - regionLeft;
     const regionH = regionTop - regionBottom;
 
@@ -1981,6 +2020,7 @@ class RoomScene {
 
     // 拟合结果留下来给旋转/平移复用（见 _placeCamera）
     this._fitN = (this._fitN || 0) + 1;
+    this._fitAspect = W / Math.max(H, 1);
     this._fitVals = {
       viewW,
       viewH,
@@ -1995,36 +2035,10 @@ class RoomScene {
     this._placeCamera(this._fitVals);
   }
 
-  // 转完视角收工：按当前朝向重算一次取景。拖动过程中视锥是固定的（边转边缩放会晕），
-  // 但转到侧向难免裁掉一角，收工时补一次，既不晃又始终装得下。
-  // 用 zoom 从"现在的画面大小"滑到"刚好装下"，所以看不到硬切
-  _refitView() {
-    if (this._interacting || this.viewMode === 'plan' || this.layoutMode) return;
-    const oldH = this._fitVals ? this._fitVals.viewH : 0;
-    if (!(oldH > 0)) return;
-    this.zoom = 1;
-    this._fitCamera();
-    const newH = this._fitVals ? this._fitVals.viewH : 0;
-    const ratio = newH > 0 ? oldH / newH : 1;
-    if (Math.abs(ratio - 1) > 0.012) {
-      this.zoom = ratio;
-      this._zoomTo = 1;
-      this._placeCamera(this._fitVals);
-      this._kick();
-    }
-  }
-
-  // 松手后等一下再收景：滑行就几十毫秒，等它走完再收，避免"边滑边缩"发晕。
-  // 只看有没有又开始新的拖动，不管滑行速度——速度衰减不到 0 也不该让收景丢掉
-  _queueRefit(tries) {
-    const n = tries || 0;
-    if (n > 20) return;
-    if (this._interacting) {
-      setTimeout(() => this._queueRefit(n + 1), 60);
-      return;
-    }
-    this._refitView();
-  }
+  // 取景一律只在"换楼层 / 换视图 / 换轴心 / 换尺寸"时算一次。
+  // 转过视角之后再按新朝向重算，就等于转完让房子自己放大缩小——
+  // 手感上会以为"卡了一下"或者"被镜头拽了一把"，所以这里不再提供收景入口。
+  // 装得下靠 _fitCamera 里预留的转动余量（kSafe）。
 
   // 允许把图纸拖到视野边上，但不允许拖丢：留一屏多的余量
   _clampPan() {    const lim = Math.max(this.width, this.height) * 1.2;
@@ -4097,10 +4111,8 @@ class RoomScene {
           if (pendSel.dev) this.select(pendSel.dev);
           else this.selectRoom(pendSel.room);
         }
-        // 3D 整宅转过之后也补一次取景：叠起来的楼比单层高，转到侧向容易出画
-        if (moved && orbit && !orbit.pan && this.viewMode !== 'plan') {
-          setTimeout(() => this._queueRefit(0), 50);
-        }
+        // 转过之后不再补取景：视锥跟着朝向重算 = 一转完房子自己放大缩小，
+        // 这正是"转起来像缩放"的来源。装得下靠 _fitCamera 里预留的转动余量
         pendSel = null;
         drag = null;
         orbit = null;
@@ -4140,8 +4152,8 @@ class RoomScene {
       if (drag && moved) {
         this.hooks.onDrop?.(drag.dev, drag.dev.targetPos);
       }
-      // 转视角收工：等滑行停了按当前朝向补一次取景（平滑收，不跳）
-      if (orbit && !orbit.pan && moved) setTimeout(() => this._queueRefit(0), 50);
+      // 转视角收工不再补取景（原因同上）：转了就是转了，画面大小保持不变，
+      // 手感和"抓着一个模型转"一致。构图要重心/要缩放，右键拖和滚轮都能自己调
       drag = null;
       orbit = null;
       setTimeout(() => { swallowClick = false; }, 0);
@@ -5068,7 +5080,9 @@ class RoomScene {
       // 松手后的滑行：速度指数衰减，0.3 秒左右自己停住。它只改目标角度，
       // 画面仍走上面那套插值，所以不会出现"手一松跳一下"
       if (!this._interacting && (this._yawVel || this._pitchVel)) {
-        const dv = Math.exp(-dt * 7);
+        // 衰减 9（约 0.25 秒停住）：原来 7 会再滑将近半秒，手停下画面还在走，
+        // 看着就像"跟手性差"。留一点点惯性就够了
+        const dv = Math.exp(-dt * 9);
         if (this._yawVel) {
           this.targetYaw = THREE.MathUtils.clamp(this.targetYaw + this._yawVel * dt, -0.35, 2.35);
           this._yawVel *= dv;
@@ -5095,8 +5109,8 @@ class RoomScene {
       // 转视角不重新拟合：视锥沿用上一次的结果，画面不会跟着一起缩放
       if (refit || this.camMoving) this._placeCamera(this._fitVals);
 
-      // 收工时补的那次取景见 _refitView()：它自己会等滑行停下再算，
-      // 这里只负责把 zoom 平滑滑到目标值，所以看不到"啪"地一缩
+      // 只有"点家具/点空地"这种明确的换轴心才做缩放过渡（和 _setPivot 里的 zoom 配合）：
+      // 转视角一律不缩放，画面大小全程不变
       if (this._zoomTo) {
         const dz = this._zoomTo - (this.zoom || 1);
         if (Math.abs(dz) > 0.004) {
