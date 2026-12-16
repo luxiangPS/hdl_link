@@ -1432,11 +1432,19 @@ class RoomScene {
     // 同样的显存能换来更细的边（贴图/高光一起被平滑）。预算必须让人眼看得过去：
     // 1879×1035 的窗口 → 约 1.36 倍；小窗再靠 max(1,…) 兜底，绝不低于 1:1，否则细边框会糊出锯齿
     const budget = 3.2e6;
-    const base = Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
     // 整宅一次要塞二十几间房，还是五层玻璃叠着混：像素量按 0.68 压一档
     // （约省 55% 填充率）。0.78 起步实测 40 帧、手一转就掉，得等自适应降档才回到 60，
     // 开头那几秒正是用户第一次拖的时候；直接给到能满帧的档，跑得动再让自适应往上抬
-    const heavyK = this.allFloors && this.viewMode !== 'plan' ? 0.68 : 1;
+    const heavy = this.allFloors && this.viewMode !== 'plan';
+    // 关键：以前这里是 Math.max(1, …)，而缩放率又被 lo 兜在 1 以上，
+    // 于是 devicePixelRatio=1 的显示器（Windows 100% 缩放最常见）上 heavyK 完全失效，
+    // 整宅照样按 1504×1000 出图 —— 填充率翻倍，转起来自然卡。
+    // 整宅 3D 单独给一份更小的总预算，允许跌破 1:1（离屏那 4 倍超采样还在，边缘不糊）
+    const heavyBudget = 1.9e6;
+    const base = heavy
+      ? Math.max(0.5, Math.min(dprCap, Math.sqrt(heavyBudget / Math.max(1, w * h))))
+      : Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
+    const heavyK = heavy ? 0.68 : 1;
     // 分辨率分两档：静止看的是清晰度，手在动要的是帧率。
     // 停手时永远给满档（heavyK），只有拖动的那几秒乘 _dragScale 往下压
     // （_settleQuality 按上一次拖动的表现学出来，见 _applyDragRatio）。
@@ -1445,16 +1453,20 @@ class RoomScene {
     this._baseRatio = base;
     this._heavyK = heavyK;
     const dragK = this._interacting ? this._dragK() : 1;
-    const lo = this._interacting ? 0.6 : 1;
+    const lo = heavy ? (this._interacting ? 0.45 : 0.5) : this._interacting ? 0.75 : 1;
     // 像素比量化到 0.05 一档：细碎的 setPixelRatio 会触发 setSize → 重建帧缓冲，
     // 换来的却只是看不出来的分辨率差。量化之后换档次数少一个量级
-    const ratio = Math.max(lo, Math.round(base * heavyK * dragK * 20) / 20);
+    const full = Math.round(base * heavyK * 20) / 20;
+    let ratio = Math.max(lo, Math.round(base * heavyK * dragK * 20) / 20);
+    // 拖动档的总像素硬上限：2 倍像素的 1080p 窗口在核显上怎么调参都到不了 60，
+    // 而手在动时人眼追的是轨迹，把绘制缓冲压到约 115 万像素这一档，
+    // 换回来的是"转起来跟手"。松手 170 ms 后恢复满档，静止画面照旧清晰
+    if (this._interacting) ratio = Math.min(ratio, Math.min(full, this._dragPixelCap()));
     if (!this._ratio || Math.abs(ratio - this._ratio) > 0.06 || force) {
       this._ratio = ratio;
       this.renderer.setPixelRatio(ratio);
     }
     // 现在这份缓冲到底是不是"拖动档"：松手后要按它决定什么时候换回满档
-    const full = Math.round(base * heavyK * 20) / 20;
     this._dragScaled = !!this._interacting && ratio < full - 0.03;
     this.renderer.setSize(w, h, false);
     this._initPost();
@@ -1470,19 +1482,58 @@ class RoomScene {
     return this._dragScale || 1;
   }
 
+  /* 拖动时的绘制缓冲硬上限（约 115 万像素）：与 devicePixelRatio 无关，
+     否则 4K/2 倍屏上一按下去就是 400 万像素，怎么调都是幻灯片。
+     整宅是二十几间房叠在一起，物体数本身就是单层的两倍多，
+     给它更小的档（约 62 万像素）——手在动时这点区别看不出来 */
+  _dragPixelCap() {
+    if (!this.width || !this.height) return 1.15;
+    const heavy = this.allFloors && this.viewMode !== 'plan';
+    const budget = heavy ? 6.2e5 : 1.15e6;
+    const v = Math.sqrt(budget / Math.max(1, this.width * this.height));
+    return Math.min(1.2, Math.max(0.42, Math.round(v * 20) / 20));
+  }
+
+  /* 转动时收起"只在静止时看得见"的细碎件：墙裙、天花板轮廓、房间顶线。
+     每间房 3~4 个网格，整宅二十几间就是上百次 draw call，而手在动的时候
+     它们只是一片糊在一起的白线。松手立刻按当前视图摆回来（连显隐规则一起） */
+  _motionLite(on) {
+    if (this._motionLiteOn === on) return;
+    this._motionLiteOn = on;
+    const plan = this.viewMode === 'plan';
+    const hide = on && this.allFloors && !plan;
+    this.roomShells.forEach((shell) => {
+      (shell.skirts || []).forEach((m) => {
+        m.visible = !hide && !plan;
+      });
+      (shell.tops || []).forEach((l) => {
+        l.visible = !hide && !plan;
+      });
+    });
+    if (!this.allFloors) return;
+    // 灯罩口/出风口/地暖光斑在整宅远景里只有几个像素，转动时更是看不出，
+    // 但它们每个设备一份，四十台就是上百次 draw call
+    this.devices.forEach((dev) => {
+      if (dev.mouth) dev.mouth.visible = !hide;
+      if (dev.vent) dev.vent.visible = !hide;
+      if (dev.airPad) dev.airPad.visible = !hide && !plan;
+    });
+  }
+
   _applyDragRatio() {
     const r = this.renderer;
     if (!r || !this._baseRatio || !this.width) return;
-    const want = Math.max(
-      0.6,
+    const full = Math.round(this._baseRatio * (this._heavyK || 1) * 20) / 20;
+    let want = Math.max(
+      0.45,
       Math.round(this._baseRatio * (this._heavyK || 1) * (this._interacting ? this._dragK() : 1) * 20) / 20
     );
+    if (this._interacting) want = Math.min(want, Math.min(full, this._dragPixelCap()));
     if (Math.abs(want - this._ratio) < 0.06) return;
     const t0 = performance.now();
     this._ratio = want;
     r.setPixelRatio(want);
     this._rszMs = Math.round((performance.now() - t0) * 10) / 10;
-    const full = Math.round(this._baseRatio * (this._heavyK || 1) * 20) / 20;
     if (this._interacting && want < full - 0.03) this._dragScaled = true;
   }
 
@@ -1513,7 +1564,10 @@ class RoomScene {
       magFilter: THREE.LinearFilter,
       depthBuffer: true,
     };
-    this._rtMain = new THREE.WebGLRenderTarget(w, h, { ...opts, samples: 4 });
+    // 采样从 4 降到 2：这张 HDR 目标本身就按 1.5 倍分辨率超采样，4 倍 MSAA 等于
+    // 每个像素再算四遍，核显上光这一次 resolve 就要好几毫秒；2 倍在超采样之上
+    // 已经看不出边缘差别，带宽却省一半
+    this._rtMain = new THREE.WebGLRenderTarget(w, h, { ...opts, samples: 2 });
     const bw = Math.max(2, Math.floor(w / 4));
     const bh = Math.max(2, Math.floor(h / 4));
     const bopts = { ...opts, depthBuffer: false };
@@ -1673,12 +1727,15 @@ class RoomScene {
       this._dragScale = 0.86;
     }
     this._applyDragRatio();
+    this._motionLite(true);
     this._kick();
   }
 
   _endInteract() {
     if (!this._interacting) return;
     this._interacting = false;
+    // 转动时收起来的墙裙/顶线按当前视图重新摆回来（这一步就是满画质那一帧）
+    this._motionLite(false);
     // 阴影还在等重算（刚切过楼层/搬过设备）就先别开回来，否则会拿上一层楼的
     // 旧阴影图先糊一帧；等定时器到点自己开回来
     if (this.renderer && !this._shadowPending) this.renderer.shadowMap.enabled = !this._noShadow();
@@ -2560,13 +2617,17 @@ class RoomScene {
     // 整宅视角把木纹撤掉：五层叠起来后木纹只剩一片噪点，换成干净的深青灰抛光面
     // 反而更像数字孪生，顺带少一轮纹理采样
     const flat = neon && this.allFloors;
+    // 地板是整屏占比最大的一块面：Standard 材质要为每个像素跑一遍 8 盏灯的
+    // PBR 循环，核显上转视角时它就是填充率的大头。Phong 只多算一次高光，
+    // 抛光面和木纹的观感几乎一样，片元开销却只有 Standard 的三分之一
     const floor = new THREE.Mesh(
       floorGeo,
-      std(neon ? (flat ? 0x39464f : storageRoom ? 0x565d64 : useTile ? NEON_SCENE.tile : NEON_SCENE.floor) : 0xffffff, {
+      new THREE.MeshPhongMaterial({
+        color: neon ? (flat ? 0x39464f : storageRoom ? 0x565d64 : useTile ? NEON_SCENE.tile : NEON_SCENE.floor) : 0xffffff,
         map: flat ? null : useTile ? TILE_TEX : FLOOR_TEX,
-        // 霓虹皮肤下地面当抛光面处理：粗糙度压低才有灯光的反光，木纹不再抢戏
-        roughness: neon ? (flat ? 0.3 : 0.42) : 0.6,
-        metalness: neon ? (flat ? 0.12 : 0.06) : 0,
+        // 霓虹皮肤下地面当抛光面处理：给一点窄高光才有灯光的反光，木纹不再抢戏
+        shininess: neon ? (flat ? 70 : 45) : 14,
+        specular: new THREE.Color(neon ? 0x2d3d47 : 0x121212),
       })
     );
     floor.rotation.x = -Math.PI / 2;
@@ -2658,19 +2719,28 @@ class RoomScene {
       geo.setAttribute('uv', new THREE.BufferAttribute(catF(U), 2));
       geo.setAttribute('color', new THREE.BufferAttribute(catF(C), 3));
       geo.computeBoundingSphere();
-      const wallMat = new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        map: neon ? null : WALL_TEX,
-        roughness: neon ? 0.34 : 0.93,
-        metalness: neon ? 0.24 : 0.03,
-      });
       // 霓虹皮肤下墙是玻璃盒子：几乎透明，只剩棱线和一点表面反光，
       // 这样从任何角度看过去，屋里的灯、家具、气流都透出来
+      let wallMat;
       if (neon) {
-        wallMat.transparent = true;
-        wallMat.opacity = NEON_SCENE.wallAlpha;
-        wallMat.depthWrite = false;
-        wallMat.side = THREE.DoubleSide;
+        // 玻璃墙是半透明面，一层叠一层地混合，是这块画面里最贵的像素：
+        // 原来用 Standard 材质，每个片元还要被 8 盏灯各算一遍。0.14 的不透明度下
+        // 那点光照梯度根本看不出来，换成不受光的 Basic，颜色早就烘进顶点色里了，
+        // 观感一致，片元开销掉一个量级
+        wallMat = new THREE.MeshBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: NEON_SCENE.wallAlpha,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+      } else {
+        wallMat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          map: WALL_TEX,
+          roughness: 0.93,
+          metalness: 0.03,
+        });
       }
       const mesh = new THREE.Mesh(geo, wallMat);
       // 玻璃墙不投影：0.14 不透明度的墙投出来是一整块实心黑影，比不投影更脏
