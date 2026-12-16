@@ -590,16 +590,51 @@ const WALL_TEX = wallTex();
 const SHADOW_TEX = radialTex('rgba(255,255,255,1)', 'rgba(255,255,255,0)');
 
 // 写实材质工厂：整个场景靠光照和粗糙度出体积，不再用平涂色块
-function std(color, opt) {
-  const o = opt || {};
+// 材质按参数缓存复用：以前每块网格都 new 一份材质，一个 6 房间的户型会有
+// 180 多份材质，three 每帧因为它们来回切换要重刷上百次 uniform（连 8 盏灯的
+// 光照数组一起传），转视角的钱就是这么烧掉的。同参数只留一份，切换次数掉一个量级，
+// 画面完全一样（材质本身不带位置信息）。需要单独改色/改透明度的调用方传 unique:true。
+const _stdCache = new Map();
+function _stdMake(color, roughness, metalness, o, side) {
   return new THREE.MeshStandardMaterial({
     color,
-    roughness: o.roughness ?? 0.82,
-    metalness: o.metalness ?? 0.03,
+    roughness,
+    metalness,
     ...(o.transparent ? { transparent: true, opacity: o.opacity ?? 1 } : {}),
     ...(o.map ? { map: o.map } : {}),
-    ...(o.side ? { side: o.side } : {}),
+    ...(side ? { side } : {}),
   });
+}
+function std(color, opt) {
+  const o = opt || {};
+  const roughness = o.roughness ?? 0.82;
+  const metalness = o.metalness ?? 0.03;
+  const side = o.side || 0;
+  if (o.unique) {
+    const mu = _stdMake(color, roughness, metalness, o, side);
+    mu.userData.shared = false;
+    return mu;
+  }
+  const key = [
+    color && color.isColor ? color.getHexString() : String(color),
+    roughness,
+    metalness,
+    o.transparent ? 1 : 0,
+    o.transparent ? o.opacity ?? 1 : 1,
+    side,
+    o.map ? o.map.uuid : '',
+  ].join('|');
+  let m = _stdCache.get(key);
+  if (!m) {
+    m = _stdMake(color, roughness, metalness, o, side);
+    m.userData.shared = true;
+    _stdCache.set(key, m);
+  }
+  return m;
+}
+// 共享材质不能跟着某一块网格一起 dispose，否则别处用同一份材质的网格会变黑
+function dropMat(m) {
+  if (m && !(m.userData && m.userData.shared)) m.dispose?.();
 }
 
 const WARM = new THREE.Color(0xffb066);
@@ -1101,6 +1136,21 @@ class RoomScene {
       devices: this.devices.length,
       rooms: this.rooms.length,
     });
+    // 排查"卡在哪"用：__hdlLinkProbe(true) 让每帧等 GPU 画完，
+    // 快照里就会把 GPU 耗时单独记一笔（ph.gpuS），能和提交耗时区分开
+    window.__hdlLinkProbe = (on) => {
+      this._probeGPU = !!on;
+      return this._probeGPU;
+    };
+    // 场景体检钩子：__hdlDbg((scene, renderer, camera) => ...) 可以直接量
+    // 矩阵更新/排序/剔除各占多少——定位"每帧贵在哪"时用，不改画面
+    window.__hdlDbg = (fn) => {
+      try {
+        return fn(this.scene, this.renderer, this.camera, this);
+      } catch (e) {
+        return 'err:' + (e && e.message);
+      }
+    };
     // 看门狗：挂机久了 rAF 会被浏览器掐掉（页签被判定不可见、GPU 进程重启、
     // 句柄失效），循环一停画面就冻在最后一帧，看着像"越用越卡"。
     // 每 2 秒确认一次：容器有尺寸、页面可见，却超过 3 秒没画过，就强制重启循环。
@@ -1122,6 +1172,61 @@ class RoomScene {
   /* ---- 资源快照：看显存/几何/着色器会不会随反复重建往上爬 ---- */
   // 3 秒一次镜像到容器属性：不开 devtools 就能读到几何/纹理/着色器数量。
   // 静止停机时循环不跑，所以 wake() 里也要补一次，否则属性会一直停在旧值
+  /* ---- 每帧分段计时 ----
+     t 为 0/未传时只返回当前时刻（用来取起点），否则把 now-t 累加到 name 上。
+     只做几次 performance.now 差值，不建对象、不写 DOM，摊到每帧是微秒级 */
+  _tap(name, t) {
+    const now = performance.now();
+    if (t) {
+      const d = now - t;
+      const p = this._tp || (this._tp = {});
+      p[name] = (p[name] || 0) + d;
+      // 累计值：窗口会被快照重置，累计值不会，两次读数相减就是"这段时间"的真实分布
+      const c = this._tpC || (this._tpC = {});
+      c[name] = (c[name] || 0) + d;
+    }
+    return now;
+  }
+
+  _phases() {
+    const n = this._tpN || 0;
+    const p = this._tp;
+    const cn = this._tpCN || 0;
+    const c = this._tpC;
+    const r = (v, k) => Math.round(((v || 0) / k) * 100) / 100;
+    const out = {
+      n,
+      cam: n ? r(p && p.cam, n) : null,
+      dev: n ? r(p && p.dev, n) : null,
+      light: n ? r(p && p.light, n) : null,
+      draw: n ? r(p && p.draw, n) : null,
+      post: n ? r(p && p.post, n) : null,
+    };
+    if (cn) {
+      out.cn = cn;
+      out.camS = Math.round((c.cam || 0) * 10) / 10;
+      out.devS = Math.round((c.dev || 0) * 10) / 10;
+      out.lightS = Math.round((c.light || 0) * 10) / 10;
+      out.drawS = Math.round((c.draw || 0) * 10) / 10;
+      out.postS = Math.round((c.post || 0) * 10) / 10;
+      // 绘制内部再拆三层：scene=场景渲染提交 gpu=等 GPU 画完（开了探针才有） comp=合成贴屏
+      out.sceneS = Math.round((c.d1 || 0) * 10) / 10;
+      out.gpuS = Math.round((c.gpu || 0) * 10) / 10;
+      out.compS = Math.round((c.d2 || 0) * 10) / 10;
+    }
+    return out;
+  }
+
+  _frameStats() {
+    const ft = this._ft;
+    if (!ft || ft.length < 6) return null;
+    // 只统计"连着画"的帧：待机压帧/停机那 300~1000 ms 的间隔不是画不动，算进去会误导
+    const v = ft.filter((x) => x < 200).slice().sort((a, b) => a - b);
+    if (v.length < 6) return null;
+    const q = (k) => Math.round(v[Math.min(v.length - 1, Math.floor(v.length * k))] * 10) / 10;
+    return { n: v.length, p50: q(0.5), p90: q(0.9), max: Math.round(v[v.length - 1]) };
+  }
+
   _pushPerf(now, force) {
     if (!this.container) return;
     // force：松手、换轴心这种"刚发生的事"要立刻反映到快照里，不能等下一个 3 秒
@@ -1135,6 +1240,9 @@ class RoomScene {
     } catch (err) {
       /* ignore */
     }
+    // 这一窗口结算完了，分段计时从零开始记（帧间隔直方图在 _perf 里自己滚动）
+    this._tp = null;
+    this._tpN = 0;
   }
 
   // 换档只看"手在动"的那几秒（见 _settleQuality）：待机时循环被主动压到 30 帧、
@@ -1280,6 +1388,11 @@ class RoomScene {
         : null,
       // 一帧真正画了多久（毫秒，指数平滑）：静止停机的调优依据
       drawMs: this._drawMs ? Math.round(this._drawMs * 10) / 10 : null,
+      // 分段耗时（每帧平均，毫秒）：cam=取景与相机 dev=设备灯光状态机
+      // light=点光调度与涟漪 draw=绘制提交 post=遥测/快照。卡在哪一段，一眼就能看见
+      ph: this._phases(),
+      // 满帧帧间隔的分布：中位数说明"平时多顺"，p90/最长说明"偶尔卡多久"
+      ft: this._frameStats(),
       // 每秒实际绘制的帧数：静止时应该掉到 1 左右
       fps: this._fpsVal ? Math.round(this._fpsVal * 10) / 10 : null,
       idle: !!this._idleStopped,
@@ -1514,16 +1627,232 @@ class RoomScene {
         m.visible = !hide && !plan;
       });
       (shell.tops || []).forEach((l) => {
+        // 已经被合批替身接管的线不能再亮起来，否则同一条线画两遍
+        if (l.userData.batchHeld) return;
         l.visible = !hide && !plan;
       });
     });
-    if (!this.allFloors) return;
     // 灯罩口/出风口/地暖光斑在整宅远景里只有几个像素，转动时更是看不出，
     // 但它们每个设备一份，四十台就是上百次 draw call
     this.devices.forEach((dev) => {
       if (dev.mouth) dev.mouth.visible = !hide;
       if (dev.vent) dev.vent.visible = !hide;
       if (dev.airPad) dev.airPad.visible = !hide && !plan;
+    });
+  }
+
+  /* ---- 转视角时的家具合批（这是"转起来卡"的主因，实测数据见文件顶部的性能说明）----
+     一帧要提交 224 个绘制对象，真机上每个对象约 60 µs 的 CPU 提交成本（GPU 只花 0.1 ms），
+     合计 13~16 ms，正好把 16.7 ms 的一帧预算吃干；家具 + 它们各自那圈接触阴影就占 130 多个。
+     家具只在"被拖去换位置"时才需要各自独立，转视角时完全静止：这里把整层的家具
+     烘成 1 块不透明 + 1 块阴影贴图，转视角期间显示这两块、把原件藏起来，
+     松手后立刻换回原件——静止画面一个像素都不变，对象数从 224 掉到 90 上下。 */
+  _dropMotionBatches() {
+    this._mBatchMeshes = [];
+    (this._mBatchOrig || []).forEach((o) => {
+      o.userData.batchHeld = false;
+    });
+    this._mBatchOrig = [];
+    const g = this._mBatchGroup;
+    if (!g) return;
+    g.traverse((o) => {
+      if (o.isMesh || o.isLine || o.isLineSegments) {
+        o.geometry?.dispose?.();
+        dropMat(o.material);
+      }
+    });
+    g.parent?.remove(g);
+    this._mBatchGroup = null;
+  }
+
+  // 把一批网格按同一份材质合成一块：世界坐标（相对外壳）烘进顶点，颜色烘进顶点色
+  _bakeBatch(items, opts, useUv) {
+    if (!items.length) return null;
+    const P = [];
+    const N = [];
+    const U = [];
+    const C = [];
+    items.forEach((it) => {
+      let geo = it.geo.clone();
+      if (geo.index) {
+        const flat = geo.toNonIndexed();
+        geo.dispose();
+        geo = flat;
+      }
+      geo.applyMatrix4(it.mtx);
+      const pos = geo.attributes.position;
+      const nor = geo.attributes.normal;
+      const uv = geo.attributes.uv;
+      const col = geo.attributes.color;
+      for (let i = 0; i < pos.count; i += 1) {
+        P.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+        if (nor) N.push(nor.getX(i), nor.getY(i), nor.getZ(i));
+        if (useUv) U.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
+        if (col) C.push(col.getX(i), col.getY(i), col.getZ(i));
+        else C.push(it.color.r, it.color.g, it.color.b);
+      }
+      geo.dispose();
+    });
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    if (N.length) merged.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    if (useUv) merged.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
+    merged.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    merged.computeBoundingSphere();
+    const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial(opts));
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.userData.motionBatch = true;
+    return mesh;
+  }
+
+  /* 房间描边线合成一条 LineSegments：霓虹皮肤下每间房有 4~6 条发光线（房脚轮廓、
+     墙棱、顶线），6 间房就是 30 多次 draw call，而它们全都静止不动。
+     线不能按点序直接拼（Line/Loop/LineSegments 三种拓扑），统一拆成"点对"再合；
+     颜色 × 不透明度烘进顶点色，混合模式（加色/普通）分两桶 */
+  _bakeLineBatch(items, additive) {
+    if (!items.length) return null;
+    const P = [];
+    const C = [];
+    const v = new THREE.Vector3();
+    items.forEach((it) => {
+      const pos = it.geo.attributes.position;
+      if (!pos) return;
+      const n = pos.count;
+      const col = it.color;
+      const emit = (i, j) => {
+        v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(it.mtx);
+        P.push(v.x, v.y, v.z);
+        v.set(pos.getX(j), pos.getY(j), pos.getZ(j)).applyMatrix4(it.mtx);
+        P.push(v.x, v.y, v.z);
+        C.push(col.r, col.g, col.b, col.r, col.g, col.b);
+      };
+      if (it.kind === 'segments') {
+        for (let i = 0; i + 1 < n; i += 2) emit(i, i + 1);
+      } else if (it.kind === 'loop') {
+        for (let i = 0; i < n; i += 1) emit(i, (i + 1) % n);
+      } else {
+        for (let i = 0; i + 1 < n; i += 1) emit(i, i + 1);
+      }
+    });
+    if (!P.length) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    geo.computeBoundingSphere();
+    const mat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 1,
+      depthWrite: false,
+      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    });
+    const line = new THREE.LineSegments(geo, mat);
+    line.matrixAutoUpdate = false;
+    line.userData.motionBatch = true;
+    return line;
+  }
+
+  _buildMotionBatches() {
+    this._dropMotionBatches();
+    this._mBatchVer = this._roomVer;
+    const shell = this.shell;
+    if (!shell) return;
+    shell.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(shell.matrixWorld).invert();
+    const lit = [];
+    const shade = [];
+    const addLines = [];
+    const plainLines = [];
+    const orig = [];
+    const tmp = new THREE.Matrix4();
+    shell.traverse((o) => {
+      if (Array.isArray(o.material)) return;
+      o.updateWorldMatrix(true, false);
+      tmp.multiplyMatrices(inv, o.matrixWorld);
+      const m = o.material;
+      // 描边线：房间轮廓/墙棱/顶线，全部静止，按混合模式分两类合成
+      if (o.isLine || o.isLineSegments || o.isLineLoop) {
+        if (!o.visible || !m.color || !o.geometry?.attributes?.position) return;
+        const col = m.color.clone().multiplyScalar(m.opacity ?? 1);
+        const item = {
+          geo: o.geometry,
+          mtx: tmp.clone(),
+          color: col,
+          kind: o.isLineSegments ? 'segments' : o.isLineLoop ? 'loop' : 'strip',
+        };
+        (m.blending === THREE.AdditiveBlending ? addLines : plainLines).push(item);
+        o.userData.batchHeld = true;
+        orig.push(o);
+        return;
+      }
+      if (!o.isMesh) return;
+      // 只收家具件内部的网格：房间壳、设备、灯罩这些每帧还在动，不能烘
+      let p = o.parent;
+      let isFurn = false;
+      while (p && p !== shell) {
+        if (p.userData && p.userData.fkey) {
+          isFurn = true;
+          break;
+        }
+        p = p.parent;
+      }
+      if (!isFurn || !o.visible) return;
+      const item = { geo: o.geometry, mtx: tmp.clone(), color: m.color || { r: 1, g: 1, b: 1 } };
+      // 接触阴影是"贴图 + 透明"的那一片，单独合成一块用同一份贴图
+      if (m.map === SHADOW_TEX) {
+        shade.push(item);
+        orig.push(o);
+        return;
+      }
+      // 玻璃桌面、窗帘、灯带这些透明件不参与合成：保持原样，否则混色会变
+      if (m.transparent || m.map) return;
+      lit.push(item);
+      orig.push(o);
+    });
+    if (!lit.length && !shade.length && !addLines.length && !plainLines.length) return;
+    const group = new THREE.Group();
+    const made = [];
+    const a = this._bakeBatch(lit, { vertexColors: true, roughness: 0.84, metalness: 0.06 });
+    if (a) made.push(a);
+    const b = this._bakeBatch(
+      shade,
+      {
+        map: SHADOW_TEX,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+      },
+      true
+    );
+    if (b) made.push(b);
+    const la = this._bakeLineBatch(addLines, true);
+    if (la) made.push(la);
+    const lp = this._bakeLineBatch(plainLines, false);
+    if (lp) made.push(lp);
+    made.forEach((mesh) => {
+      mesh.visible = false;
+      group.add(mesh);
+    });
+    shell.add(group);
+    this._mBatchGroup = group;
+    this._mBatchMeshes = made;
+    this._mBatchOrig = orig;
+  }
+
+  // 转视角/平移期间换成合批替身；手一停（tick 里判到不再动）换回原件
+  _batchOn(on) {
+    if (this._batchState === on) return;
+    const meshes = this._mBatchMeshes || [];
+    if (!meshes.length) return;
+    this._batchState = on;
+    meshes.forEach((m) => {
+      m.visible = on;
+    });
+    (this._mBatchOrig || []).forEach((o) => {
+      o.visible = !on;
     });
   }
 
@@ -1664,7 +1993,14 @@ class RoomScene {
     if (fast) {
       r.setRenderTarget(this._rtFast);
       r.clear();
+      let __d = performance.now();
       r.render(this.scene, this.camera);
+      __d = this._tap('d1', __d);
+      // 可选：强制等 GPU 画完，才能把"提交耗时"和"GPU 耗时"分开（定位卡顿用）
+      if (this._probeGPU) {
+        r.getContext().finish();
+        __d = this._tap('gpu', __d);
+      }
       this._sceneCalls = r.info.render.calls;
       this._sceneTris = r.info.render.triangles;
       this._matComp.uniforms.tColor.value = this._rtFast.texture;
@@ -1672,6 +2008,7 @@ class RoomScene {
       this._matComp.uniforms.strength.value = 0;
       this._matComp.uniforms.exposure.value = r.toneMappingExposure || 0.95;
       this._blit(this._matComp, null);
+      this._tap('d2', __d);
       return;
     }
     if (!this._rtMain) {
@@ -1748,6 +2085,10 @@ class RoomScene {
     // 按下不再改像素比：换档要重建帧缓冲，那一下就是 100 ms 级的白帧
     this._applyDragRatio();
     this._motionLite(true);
+    // 只有"转视角/平移"才换家具合批替身：家具/房间/设备被拖的时候，
+    // 被拖的那件必须留着原件，否则拖的是看不见的替身
+    const kind = this._interactKind;
+    this._batchOn(kind === 'orbit' || kind === 'pan');
     this._kick();
   }
 
@@ -2187,6 +2528,8 @@ class RoomScene {
     this._applyViewVisuals();
     this._fitCamera();
     this._paintRooms();
+    // 户型刚建好：顺手把"转视角用的家具合批"烘一份，别等到按下鼠标那一下再算
+    this._buildMotionBatches();
     const tC = performance.now();
     if (this._tParts) {
       this._tParts.shell = Math.round(tB - tA);
@@ -2356,7 +2699,7 @@ class RoomScene {
       this._site.traverse((o) => {
         if (o.isMesh) {
           o.geometry.dispose();
-          o.material.dispose();
+          dropMat(o.material);
         }
       });
       this._site = null;
@@ -2620,7 +2963,7 @@ class RoomScene {
       this._planFill.traverse((o) => {
         if (o.isMesh) {
           o.geometry.dispose();
-          o.material.dispose();
+          dropMat(o.material);
         }
       });
     }
@@ -2629,7 +2972,7 @@ class RoomScene {
     this.shell.add(group);
     this._planFill = group;
 
-    const mat = std(this.skin === 'neon' ? NEON_SCENE.planFill : WALL_OUT_HEX, { roughness: 0.96 });
+    const mat = std(this.skin === 'neon' ? NEON_SCENE.planFill : WALL_OUT_HEX, { roughness: 0.96, unique: true });
     const boxes = this.rooms.map((r) => ({
       x0: r.x - r.w / 2,
       x1: r.x + r.w / 2,
@@ -3850,6 +4193,7 @@ class RoomScene {
         moved = true;
         swallowClick = true;
         el.style.cursor = 'grabbing';
+        this._interactKind = 'furn';
         this._beginInteract();
         setPointer(ev);
         this.ray.setFromCamera(this.pointer, this.camera);
@@ -3867,6 +4211,7 @@ class RoomScene {
         moved = true;
         swallowClick = true;
         el.style.cursor = 'grabbing';
+        this._interactKind = 'room';
         this._beginInteract();
         setPointer(ev);
         this.ray.setFromCamera(this.pointer, this.camera);
@@ -3884,6 +4229,7 @@ class RoomScene {
         moved = true;
         swallowClick = true;
         el.style.cursor = 'grabbing';
+        this._interactKind = 'dev';
         this._beginInteract();
         setPointer(ev);
         const p = this._projectDevice(drag.dev, this.pointer);
@@ -3906,6 +4252,7 @@ class RoomScene {
         swallowClick = true;
         el.style.cursor = 'grabbing';
         // 真正开始拖动才降档：点一下设备控制灯的复选框不该让光锥闪一下
+        this._interactKind = orbit.pan ? 'pan' : 'orbit';
         this._beginInteract();
         if (orbit.pan) {
           // 拖地板 = 平移图纸：内容跟着鼠标走，松手位置保留。
@@ -4789,6 +5136,22 @@ class RoomScene {
       room.d / 2 - gap - bz1
     );
     piece.position.set(lx, 0, lz);
+    // 家具换了位置：转视角用的合批替身过期了。等手松开再重烘一份，
+    // 不能在拖动过程中烘（几十毫秒的合成正好撞在手上的这一帧）
+    if (!this._mBatchStale) {
+      this._mBatchStale = true;
+      clearTimeout(this._mBatchTimer);
+      this._mBatchTimer = setTimeout(() => {
+        this._mBatchTimer = null;
+        if (this._interacting || this._gliding) {
+          this._mBatchStale = true;
+          return;
+        }
+        this._mBatchStale = false;
+        this._buildMotionBatches();
+        this._kick();
+      }, 320);
+    }
     return { room, x: lx, z: lz };
   }
 
@@ -5079,6 +5442,14 @@ class RoomScene {
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
       const now = performance.now();
+      // 帧间隔直方图：p50 说明"平时多顺"，p90/最长说明"偶尔卡多久"。
+      // 环形缓冲 180 个，滚动保留最近三秒左右的满帧样本（见 _frameStats）
+      if (now - (this._ftAt || 0) < 400) {
+        const ft = this._ft || (this._ft = []);
+        ft.push(now - (this._ftAt || now));
+        if (ft.length > 180) ft.shift();
+      }
+      this._ftAt = now;
       // 换了旋转轴心之后取景中心滑过去：一次性跳会让画面"蹦"一下
       const fv = this._fitVals;
       if (fv) {
@@ -5150,6 +5521,9 @@ class RoomScene {
       this._stepAcc = 0;
       // 这一帧是满帧跑的：只有这种帧的帧率才代表真实性能（换档判定要用它）
       this._throttled = false;
+      // 分段计时：缺帧到底是相机、设备、灯光还是绘制，一帧一帧记在 _tp 里，
+      // 每隔几秒结算成"每帧平均毫秒"写进快照（见 _tap / _perf 的 ph 字段）
+      let __tp = this._tap('t0', 0);
       // 天越黑，室内的灯光越该抢眼：光池和墙面光弧跟着时间放大一点
       const glow = 1 + (this.sky ? this.sky.night : 0) * 0.45;
 
@@ -5211,6 +5585,7 @@ class RoomScene {
           this._placeCamera(this._fitVals);
         }
       }
+      __tp = this._tap('cam', __tp);
 
       this.devices.forEach((dev) => {
         dev.level += (dev.target - dev.level) * Math.min(1, dt * 5.2);
@@ -5275,6 +5650,7 @@ class RoomScene {
           dev.airPad.material.color.copy(dev.airColor);
         }
       });
+      __tp = this._tap('dev', __tp);
 
       // 点光调度：全屋只保留最亮的 4 盏真点光，其余灯靠光锥/光池/光晕照亮。
       // 池子始终是 4 盏（数量不变 → 不会触发材质重编译），只是挪位置和调亮度
@@ -5317,6 +5693,8 @@ class RoomScene {
           s.base * Math.max(0, Math.min(1, (k - 0.05) * 9)) * (1 - k) * (1 - k);
       }
 
+      __tp = this._tap('light', __tp);
+
       // 标签是 DOM，60 帧重排 70 多个名字是主要卡顿源：15 帧/秒已看不出迟滞。
       // 拖动时整层已经淡出，干脆一次都不更新
       if (!this._interacting && now - (this._labelsAt || 0) > 66) {
@@ -5342,22 +5720,28 @@ class RoomScene {
       this._lastPaint = now;
       // 画面还在自己走（惯性滑行 / 阻尼插值没收尾）就按"在动"处理：
       // 绘制走直出那条便宜的路，等彻底停住再切回离屏合成，避免松手后掉到 30 帧
-      this._gliding =
+        this._gliding =
         !!this._yawVel ||
         !!this._pitchVel ||
         Math.abs(this.targetYaw - this.viewYaw) > 0.002 ||
         Math.abs(this.targetPitch - this.viewPitch) > 0.002;
+      // 彻底停住（连惯性滑行都结束）才把家具从合批替身换回原件：
+      // 滑行期间仍在动，换回去就等于把"每帧 224 个对象"重新扛上
+      if (this._batchState && !this._interacting && !this._gliding) this._batchOn(false);
       // 画面停住之后再把名字标签放回来：松手瞬间"泛光恢复 + 66 个标签重排"挤在
       // 同一帧会连掉两三帧，看着就是手一松顿一下。标签本身有 0.08s 淡入，晚一点没感觉
       if (this._labelsBack && !this._interacting && !this._gliding) {
         this._labelsBack = false;
         if (this.labelHost) this.labelHost.classList.remove('dragging');
+        // 画面彻底停住：家具从合批替身换回原件（同一帧里顺带，用户看不出来）
+        this._batchOn(false);
         this._updateLabels();
       }
       const drawStart = performance.now();
       this._draw();
       // 单帧绘制耗时的指数平滑值：判断是"帧太多"还是"每帧太贵"就看它
       const drawMs = performance.now() - drawStart;
+      const __tpDraw = this._tap('draw', __tp);
       this._drawMs = this._drawMs ? this._drawMs * 0.85 + drawMs * 0.15 : drawMs;
       // 拖动期间的帧间隔单独记账：松手后拿它判断"要不要降一档"，
       // 待机时的省电帧率不能用来判断性能
@@ -5390,6 +5774,9 @@ class RoomScene {
           /* ignore */
         }
       }
+      this._tap('post', __tpDraw);
+      this._tpN = (this._tpN || 0) + 1;
+      this._tpCN = (this._tpCN || 0) + 1;
       } catch (err) {
         // rAF 里的异常会被吞掉，画面就静悄悄白掉；这里落一条记录，排查时有据可查
         this._lastError = String((err && err.stack) || err).slice(0, 300);
@@ -5475,6 +5862,9 @@ class RoomScene {
     if (!el || !this.renderer) return;
     const box = el.getBoundingClientRect();
     if (box.width < 4 || box.height < 4) return;
+    // 渲染循环正在跑的时候，下一帧本来就会重画：这里再同步画一遍等于一帧画两遍场景
+    // （实测一遍 8~18 ms）。数据刷新、状态推送经常在拖动中途打进来，那一下就是一次顿挫
+    if (this._running && this._raf && !force) return;
     this._wakeAt = performance.now();
     if (!this._visible) this._visible = true;
     this._lastPaint = 0;
@@ -5482,7 +5872,8 @@ class RoomScene {
     this._lightAt = 0;
     this._resize();
     const wR = performance.now();
-    this._prewarmShadowOff();
+    // 这里以前会"预热关阴影的着色器变体"（整场景再画一遍，实测 54 ms）：
+    // 现在拖动全程都开着阴影，不存在那套变体，这次预渲染纯粹是一帧的白卡
     try {
       this.renderer.render(this.scene, this.camera);
       const wG = performance.now();
@@ -5547,6 +5938,10 @@ class RoomScene {
     if (this._idleTimer) {
       clearTimeout(this._idleTimer);
       this._idleTimer = null;
+    }
+    if (this._mBatchTimer) {
+      clearTimeout(this._mBatchTimer);
+      this._mBatchTimer = null;
     }
     // 看门狗/复检定时器要一起收掉，否则场景销毁后还会被拉起来画
     if (this._watchdog) {
@@ -5807,7 +6202,7 @@ function mergeStaticMeshes(group, skip) {
     b.list.forEach((m) => {
       group.remove(m);
       m.geometry.dispose?.();
-      m.material.dispose?.();
+      dropMat(m.material);
     });
     group.add(mesh);
   });
