@@ -1537,45 +1537,26 @@ class RoomScene {
     if (!force && w === this.width && h === this.height && this._ratio) return;
     this.width = w;
     this.height = h;
-    // 像素比按「总像素预算」封顶：绘制缓冲本身就是显存，深度缓冲也按同尺寸走
-    // 1.5 是这套场景在核显上还站得住的清晰度上限：再低边缘就发毛，
-    // 再高（2 倍）像素量翻四倍，转视角时反而掉帧
-    const dprCap = Math.min(window.devicePixelRatio || 1, 1.5);
-    // 用「超采样」代替 MSAA：MSAA 的 4 倍采样按 4 倍显存算，而按像素比提分辨率是线性的，
-    // 同样的显存能换来更细的边（贴图/高光一起被平滑）。预算必须让人眼看得过去：
-    // 1879×1035 的窗口 → 约 1.36 倍；小窗再靠 max(1,…) 兜底，绝不低于 1:1，否则细边框会糊出锯齿
-    const budget = 1.9e6;
-    // 整宅一次要塞二十几间房，还是五层玻璃叠着混：像素量按 0.68 压一档
-    // （约省 55% 填充率）。0.78 起步实测 40 帧、手一转就掉，得等自适应降档才回到 60，
-    // 开头那几秒正是用户第一次拖的时候；直接给到能满帧的档，跑得动再让自适应往上抬
-    const heavy = this.allFloors && this.viewMode !== 'plan';
-    // 关键：以前这里是 Math.max(1, …)，而缩放率又被 lo 兜在 1 以上，
-    // 于是 devicePixelRatio=1 的显示器（Windows 100% 缩放最常见）上 heavyK 完全失效，
-    // 整宅照样按 1504×1000 出图 —— 填充率翻倍，转起来自然卡。
-    // 整宅 3D 单独给一份更小的总预算，允许跌破 1:1（离屏那 4 倍超采样还在，边缘不糊）
-    const heavyBudget = 1.9e6;
-    const base = heavy
-      ? Math.max(0.7, Math.min(dprCap, Math.sqrt(heavyBudget / Math.max(1, w * h))))
-      : Math.max(1, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
-    // 整宅原来压到 0.5（716×672），五层玻璃壳被放大到画布上就"糊成一片"。
-    // 抬到 0.72：像素量翻倍左右，但离屏目标免掉了 MSAA 的解析开销，
-    // 实测拖动仍在 55~60 帧；真机跑不动时自适应会把档位再压回去
-    const heavyK = heavy ? 0.64 : 1;
-    // 分辨率分两档：静止看的是清晰度，手在动要的是帧率。
-    // 停手时永远给满档（heavyK），只有拖动的那几秒乘 _dragScale 往下压
-    // （_settleQuality 按上一次拖动的表现学出来，见 _applyDragRatio）。
-    // 拖动时允许压到 1 以下：画面在动，人眼看的是轨迹不是像素，
-    // 这一档能把这台核显的填充率省下三到四成，换来的正是"转起来跟手"
+    // 像素比按「总像素预算」封顶：绘制缓冲本身就是显存，深度缓冲也按同尺寸走。
+    // 整宅以前是 1.9e6 × 0.64（1024 宽的容器只出 920 px 的缓冲），
+    // 再被放大到 2 倍屏上就是"糊成一片"。实测把缓冲从 0.9 倍抬到 1.5 倍，
+    // 单帧只多 3.8 ms，而转视角那边合批省下来的是 20 ms 级 —— 这笔换得值。
+    // 现在按 4.6e6 像素封顶、上限直接放到屏幕自己的 2 倍：合批之后转视角只要
+    // 3 ms 量级（整宅 496 次绘制 → 20 次左右），分辨率才是"糊不糊"的唯一变量
+    const dprNow = window.devicePixelRatio || 1;
+    const dprCap = Math.min(dprNow, 2);
+    const lo = Math.min(1.15, dprNow);
+    const budget = 4.6e6;
+    const base = Math.max(lo, Math.min(dprCap, Math.sqrt(budget / Math.max(1, w * h))));
     this._baseRatio = base;
-    this._heavyK = heavyK;
+    this._heavyK = 1;
     // 手在动和静止用同一个像素比：以前按下就降档、松手再升档，
     // 每换一次都要 setSize + 重建三张帧缓冲，实测那一下就是 100~180 ms 的白帧——
     // 手感上正是"一按下去就顿一下"。降档换来的那点帧率，远不如这一次卡顿显眼；
     // 而且降档后分辨率掉到 1:1 以下，画布本身没开 MSAA，边线立刻变成楼梯。
-    // 所以档位只跟"视图"走（整宅 / 单层），跟"手在不在动"无关：拖动期间不重建缓冲
-    const lo = heavy ? 0.64 : 1;
-    const full = Math.round(base * heavyK * 20) / 20;
-    const ratio = Math.max(lo, full);
+    // 档位只跟"视图"走（整宅 / 单层），跟"手在不在动"无关：拖动期间绝不重建缓冲
+    const full = Math.round(base * this._heavyK * 20) / 20;
+    const ratio = Math.max(lo, Math.min(dprCap, full));
     if (!this._ratio || Math.abs(ratio - this._ratio) > 0.06 || force) {
       this._ratio = ratio;
       this.renderer.setPixelRatio(ratio);
@@ -1653,6 +1634,11 @@ class RoomScene {
       o.userData.batchHeld = false;
     });
     this._mBatchOrig = [];
+    (this._mBatchGhost || []).forEach((o) => {
+      o.visible = true;
+    });
+    this._mBatchGhost = [];
+    this._batchState = false;
     const g = this._mBatchGroup;
     if (!g) return;
     g.traverse((o) => {
@@ -1665,44 +1651,78 @@ class RoomScene {
     this._mBatchGroup = null;
   }
 
-  // 把一批网格按同一份材质合成一块：世界坐标（相对外壳）烘进顶点，颜色烘进顶点色
-  _bakeBatch(items, opts, useUv) {
+  /* 把一批网格合成一块：世界坐标（相对外壳）烘进顶点，颜色烘进顶点色。
+     顶点直接用预分配的 Float32Array 写：整宅要烘十几万个顶点，
+     以前"clone → toNonIndexed → 一个个 push 进普通数组"光是搬数据就一百多毫秒，
+     现在是两趟：先数总数、再按下标写，连几何体都不用复制 */
+  _bakeBatch(items, mat, useUv) {
     if (!items.length) return null;
-    const P = [];
-    const N = [];
-    const U = [];
-    const C = [];
+    const srcCount = (g) => (g.index ? g.index.count : g.attributes.position.count);
+    let total = 0;
     items.forEach((it) => {
-      let geo = it.geo.clone();
-      if (geo.index) {
-        const flat = geo.toNonIndexed();
-        geo.dispose();
-        geo = flat;
+      total += srcCount(it.geo);
+    });
+    if (!total) return null;
+    const P = new Float32Array(total * 3);
+    const N = new Float32Array(total * 3);
+    const C = new Float32Array(total * 3);
+    const U = useUv ? new Float32Array(total * 2) : null;
+    const v = new THREE.Vector3();
+    const nm = new THREE.Matrix3();
+    let o3 = 0;
+    let o2 = 0;
+    items.forEach((it) => {
+      const g = it.geo;
+      const posA = g.attributes.position;
+      if (!posA) return;
+      const norA = g.attributes.normal;
+      const uvA = g.attributes.uv;
+      const colA = g.attributes.color;
+      const idx = g.index;
+      const cnt = idx ? idx.count : posA.count;
+      nm.getNormalMatrix(it.mtx);
+      for (let i = 0; i < cnt; i += 1) {
+        const vi = idx ? idx.getX(i) : i;
+        v.fromBufferAttribute(posA, vi).applyMatrix4(it.mtx);
+        P[o3] = v.x;
+        P[o3 + 1] = v.y;
+        P[o3 + 2] = v.z;
+        if (norA) {
+          v.fromBufferAttribute(norA, vi).applyMatrix3(nm).normalize();
+          N[o3] = v.x;
+          N[o3 + 1] = v.y;
+          N[o3 + 2] = v.z;
+        }
+        if (colA) {
+          // 顶点色要乘上材质色（和材质不透明度）：灯罩/玻璃是"白色 + 0.14 不透明度"，
+          // 只取顶点色会把这层 0.14 丢掉，整片变成刺眼的白
+          C[o3] = colA.getX(vi) * it.color.r;
+          C[o3 + 1] = colA.getY(vi) * it.color.g;
+          C[o3 + 2] = colA.getZ(vi) * it.color.b;
+        } else {
+          C[o3] = it.color.r;
+          C[o3 + 1] = it.color.g;
+          C[o3 + 2] = it.color.b;
+        }
+        if (U) {
+          U[o2] = uvA ? uvA.getX(vi) : 0;
+          U[o2 + 1] = uvA ? uvA.getY(vi) : 0;
+          o2 += 2;
+        }
+        o3 += 3;
       }
-      geo.applyMatrix4(it.mtx);
-      const pos = geo.attributes.position;
-      const nor = geo.attributes.normal;
-      const uv = geo.attributes.uv;
-      const col = geo.attributes.color;
-      for (let i = 0; i < pos.count; i += 1) {
-        P.push(pos.getX(i), pos.getY(i), pos.getZ(i));
-        if (nor) N.push(nor.getX(i), nor.getY(i), nor.getZ(i));
-        if (useUv) U.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
-        if (col) C.push(col.getX(i), col.getY(i), col.getZ(i));
-        else C.push(it.color.r, it.color.g, it.color.b);
-      }
-      geo.dispose();
     });
     const merged = new THREE.BufferGeometry();
-    merged.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-    if (N.length) merged.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
-    if (useUv) merged.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
-    merged.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    merged.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+    if (U) merged.setAttribute('uv', new THREE.BufferAttribute(U, 2));
+    merged.setAttribute('color', new THREE.BufferAttribute(C, 3));
     merged.computeBoundingSphere();
-    const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial(opts));
-    mesh.receiveShadow = true;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.receiveShadow = !mat.transparent;
     mesh.castShadow = false;
     mesh.matrixAutoUpdate = false;
+    mesh.frustumCulled = false;
     mesh.userData.motionBatch = true;
     return mesh;
   }
@@ -1755,26 +1775,34 @@ class RoomScene {
   }
 
   _buildMotionBatches() {
+    if (this._interacting || this._gliding) {
+      // 手正在动的时候别重建：这一下要遍历整栋、烘十几万顶点，
+      // 正好撞在用户拖拽的那一帧上就是一次硬卡。等手停下来再烘
+      this._mBatchStale = true;
+      return;
+    }
     this._dropMotionBatches();
     this._mBatchVer = this._roomVer;
     const shell = this.shell;
     if (!shell) return;
-    shell.updateMatrixWorld(true);
+    this.scene.updateMatrixWorld(true);
     const inv = new THREE.Matrix4().copy(shell.matrixWorld).invert();
     const lit = [];
-    const shade = [];
+    const soft = new Map();
     const addLines = [];
     const plainLines = [];
     const orig = [];
+    const ghost = [];
     const tmp = new THREE.Matrix4();
-    shell.traverse((o) => {
+    const take = (o) => {
       if (Array.isArray(o.material)) return;
+      if (!o.visible || !o.material) return;
+      const m = o.material;
       o.updateWorldMatrix(true, false);
       tmp.multiplyMatrices(inv, o.matrixWorld);
-      const m = o.material;
       // 描边线：房间轮廓/墙棱/顶线，全部静止，按混合模式分两类合成
       if (o.isLine || o.isLineSegments || o.isLineLoop) {
-        if (!o.visible || !m.color || !o.geometry?.attributes?.position) return;
+        if (!m.color || !o.geometry?.attributes?.position) return;
         const col = m.color.clone().multiplyScalar(m.opacity ?? 1);
         const item = {
           geo: o.geometry,
@@ -1787,59 +1815,108 @@ class RoomScene {
         orig.push(o);
         return;
       }
-      if (!o.isMesh) return;
-      // 只收家具件内部的网格：房间壳、设备、灯罩这些每帧还在动，不能烘
-      let p = o.parent;
-      let isFurn = false;
-      while (p && p !== shell) {
-        if (p.userData && p.userData.fkey) {
-          isFurn = true;
-          break;
-        }
-        p = p.parent;
+      // 精灵光晕：转视角时直接收起来（运动帧本来就不走泛光，光点只剩几个像素）
+      if (o.isSprite) {
+        ghost.push(o);
+        return;
       }
-      if (!isFurn || !o.visible) return;
-      const item = { geo: o.geometry, mtx: tmp.clone(), color: m.color || { r: 1, g: 1, b: 1 } };
-      // 接触阴影是"贴图 + 透明"的那一片，单独合成一块用同一份贴图
-      if (m.map === SHADOW_TEX) {
-        shade.push(item);
+      if (!o.isMesh || !o.geometry?.attributes?.position) return;
+      // 不透明：墙、地板、家具、设备本体 —— Standard/Phong 都并到同一块 Standard 上，
+      // 颜色烘进顶点色（几何自带的顶点色照样乘进去，见 _bakeBatch）
+      if (
+        !m.map &&
+        !m.transparent &&
+        (m.isMeshStandardMaterial || m.isMeshPhongMaterial || m.isMeshLambertMaterial)
+      ) {
+        lit.push({ geo: o.geometry, mtx: tmp.clone(), color: m.color || { r: 1, g: 1, b: 1 } });
+        o.userData.batchHeld = true;
         orig.push(o);
         return;
       }
-      // 玻璃桌面、窗帘、灯带这些透明件不参与合成：保持原样，否则混色会变
-      if (m.transparent || m.map) return;
-      lit.push(item);
-      orig.push(o);
-    });
-    if (!lit.length && !shade.length && !addLines.length && !plainLines.length) return;
+      // 其余（灯罩、灯带、光池、光斑、玻璃隔断、接触阴影、带贴图的地毯织物）：
+      // 一律照原材质的"贴图 / 单双面 / 混合模式 / 是否半透 / 不透明度"分桶，
+      // 材质直接克隆原件 —— 少一样都可能让画面变样：
+      // 丢掉光池那张径向贴图，整块面就成了刺眼的白六棱块；透明度没带过去，
+      // 0.14 的灯罩口会变成实心白；强制双面会让加色面亮一倍
+      if (m.color || m.map) {
+        const key = [
+          m.map ? m.map.uuid : '-',
+          m.side,
+          m.blending,
+          m.transparent ? 1 : 0,
+          (m.opacity ?? 1).toFixed(2),
+        ].join('|');
+        let bucket = soft.get(key);
+        if (!bucket) {
+          bucket = { base: m, items: [] };
+          soft.set(key, bucket);
+        }
+        bucket.items.push({ geo: o.geometry, mtx: tmp.clone(), color: m.color || { r: 1, g: 1, b: 1 } });
+        o.userData.batchHeld = true;
+        orig.push(o);
+        return;
+      }
+      // 其余（自定义着色器的光锥之类）不参与合批，原样留着画
+    };
+    // 从场景根往下走：房间在 shell 里，设备组和灯罩却是直接挂在场景上的，
+    // 只遍历 shell 会漏掉四十台设备的二百来个零件（实测漏掉后仍有 242 次绘制）
+    const walk = (node) => {
+      const kids = node.children;
+      for (let i = 0; i < kids.length; i += 1) {
+        const o = kids[i];
+        if (!o.visible) continue;
+        if (o === this.sky) continue;
+        if (o.userData && (o.userData.noBatch || o.userData.motionBatch)) continue;
+        if (!Array.isArray(o.material)) take(o);
+        if (o.children.length) walk(o);
+      }
+    };
+    walk(this.scene);
+    if (!lit.length && !soft.size && !addLines.length && !plainLines.length) {
+      this._mBatchGhost = ghost;
+      return;
+    }
     const group = new THREE.Group();
     const made = [];
-    const a = this._bakeBatch(lit, { vertexColors: true, roughness: 0.84, metalness: 0.06 });
-    if (a) made.push(a);
-    const b = this._bakeBatch(
-      shade,
-      {
-        map: SHADOW_TEX,
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.28,
-        depthWrite: false,
-      },
-      true
+    const a = this._bakeBatch(
+      lit,
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.76, metalness: 0.08 })
     );
-    if (b) made.push(b);
+    if (a) made.push(a);
     const la = this._bakeLineBatch(addLines, true);
     if (la) made.push(la);
     const lp = this._bakeLineBatch(plainLines, false);
     if (lp) made.push(lp);
+    // 其它材质一律"克隆原件 + 打开顶点色"：贴图、混合模式、单双面、透明度
+    // 全都照原样，只有几何被并起来。vColor 只带材质色（不预乘不透明度），
+    // 透明度留在材质上，半透和加色面的衰减才和原件一模一样
+    soft.forEach((bucket) => {
+      const base = bucket.base;
+      const mat = base.clone();
+      mat.userData = {}; // 克隆体自己负责回收（原件那份是共享缓存的，不能 Dispose 它）
+      mat.vertexColors = true;
+      const mesh = this._bakeBatch(bucket.items, mat, !!base.map);
+      if (mesh) made.push(mesh);
+    });
     made.forEach((mesh) => {
       mesh.visible = false;
+      // 半透/加色的后画：不透明那块先铺深度，替身这一帧的遮挡关系才对
+      if (mesh.material.transparent) mesh.renderOrder = 2;
       group.add(mesh);
     });
     shell.add(group);
     this._mBatchGroup = group;
     this._mBatchMeshes = made;
     this._mBatchOrig = orig;
+    this._mBatchGhost = ghost;
+    // 预热：这十几块替身材质的着色器第一次上屏要现场编译，实测能顶到几百毫秒。
+    // 趁现在手还没动、刚烘完的空档先画一帧把它编出来，
+    // 用户第一次按下拖动时就不会再撞上那一下
+    if (made.length) {
+      this._batchOn(true);
+      this._draw();
+      this._batchOn(false);
+    }
   }
 
   // 转视角/平移期间换成合批替身；手一停（tick 里判到不再动）换回原件
@@ -1852,6 +1929,9 @@ class RoomScene {
       m.visible = on;
     });
     (this._mBatchOrig || []).forEach((o) => {
+      o.visible = !on;
+    });
+    (this._mBatchGhost || []).forEach((o) => {
       o.visible = !on;
     });
   }
@@ -1951,11 +2031,15 @@ class RoomScene {
           tBloom: { value: null },
           strength: { value: 0.85 },
           exposure: { value: 0.95 },
+          uTexel: { value: new THREE.Vector2(1 / 1024, 1 / 1024) },
+          uAA: { value: 0 },
         },
         vertexShader: vs,
         fragmentShader: `
           uniform sampler2D tColor; uniform sampler2D tBloom;
-          uniform float strength; uniform float exposure; varying vec2 vUv;
+          uniform float strength; uniform float exposure;
+          uniform vec2 uTexel; uniform float uAA;
+          varying vec2 vUv;
           vec3 aces(vec3 x) {
             return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
           }
@@ -1963,8 +2047,39 @@ class RoomScene {
             c = max(c, vec3(0.0));
             return mix(1.055 * pow(c, vec3(0.41666)) - 0.055, c * 12.92, step(c, vec3(0.0031308)));
           }
+          /* 运动帧没有 MSAA（那张目标是为了省掉全屏 resolve 特意不开采样的），
+             边缘就会是一级级台阶。这里补一道紧凑的 FXAA：只在 uAA=1（手在动）时
+             采样四邻域、按亮度差找边方向，沿边做一次加权平均。静止帧 uAA=0，
+             一个额外采样都不做，清晰度不受影响。9 次纹理取值在核显上约 0.4 ms */
+          vec3 edgeAA(vec2 uv) {
+            vec3 m = texture2D(tColor, uv).rgb;
+            if (uAA < 0.5) return m;
+            vec3 nw = texture2D(tColor, uv + vec2(-1.0, -1.0) * uTexel).rgb;
+            vec3 ne = texture2D(tColor, uv + vec2( 1.0, -1.0) * uTexel).rgb;
+            vec3 sw = texture2D(tColor, uv + vec2(-1.0,  1.0) * uTexel).rgb;
+            vec3 se = texture2D(tColor, uv + vec2( 1.0,  1.0) * uTexel).rgb;
+            vec3 lum = vec3(0.299, 0.587, 0.114);
+            float lM = sqrt(max(dot(m, lum), 0.0));
+            float lNW = sqrt(max(dot(nw, lum), 0.0));
+            float lNE = sqrt(max(dot(ne, lum), 0.0));
+            float lSW = sqrt(max(dot(sw, lum), 0.0));
+            float lSE = sqrt(max(dot(se, lum), 0.0));
+            float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+            float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+            if (lMax - lMin < 0.055 * lMax + 0.008) return m;
+            vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+            float reduce = max((lNW + lNE + lSW + lSE) * 0.031, 1.0 / 128.0);
+            float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+            dir = clamp(dir * rcp, vec2(-8.0), vec2(8.0)) * uTexel;
+            vec3 a = 0.5 * (texture2D(tColor, uv + dir * (1.0 / 3.0 - 0.5)).rgb
+                          + texture2D(tColor, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+            vec3 b = a * 0.5 + 0.25 * (texture2D(tColor, uv - dir * 0.5).rgb
+                                     + texture2D(tColor, uv + dir * 0.5).rgb);
+            float lb = sqrt(max(dot(b, lum), 0.0));
+            return (lb < lMin || lb > lMax) ? a : b;
+          }
           void main() {
-            vec3 c = texture2D(tColor, vUv).rgb + texture2D(tBloom, vUv).rgb * strength;
+            vec3 c = edgeAA(vUv) + texture2D(tBloom, vUv).rgb * strength;
             gl_FragColor = vec4(toSRGB(aces(c * exposure)), 1.0);
           }
         `,
@@ -1985,11 +2100,46 @@ class RoomScene {
 
   _draw() {
     const r = this.renderer;
+    // 抗锯齿只在"手在动"的那几帧开：静止帧走的是开了采样的目标，再叠一道
+    // 边缘平均只会把画面磨软，那正是用户说的"糊"
+    if (this._matComp && this._rtMain) {
+      const u = this._matComp.uniforms;
+      u.uAA.value = this._interacting || this._gliding || this._windOnly ? 1 : 0;
+      u.uTexel.value.set(1 / this._rtMain.width, 1 / this._rtMain.height);
+    }
+    // 泛光流程（提亮 + 横竖两遍模糊 + 合成）：静止帧和运动帧共用同一套，
+    // 这样按下/松手只是"降采样 + 省一次 resolve"，亮度和颜色不会跳
+    const bloomComp = (srcTex, strength) => {
+      if (this.viewMode === 'plan' || !strength) {
+        this._matComp.uniforms.tColor.value = srcTex;
+        this._matComp.uniforms.tBloom.value = srcTex;
+        this._matComp.uniforms.strength.value = 0;
+        this._matComp.uniforms.exposure.value = r.toneMappingExposure || 0.95;
+        this._blit(this._matComp, null);
+        return;
+      }
+      this._matBright.uniforms.tDiffuse.value = srcTex;
+      this._blit(this._matBright, this._rtA);
+      const px = 1 / this._rtA.width;
+      const py = 1 / this._rtA.height;
+      this._matBlur.uniforms.tDiffuse.value = this._rtA.texture;
+      this._matBlur.uniforms.dir.value.set(px * 1.4, 0);
+      this._blit(this._matBlur, this._rtB);
+      this._matBlur.uniforms.tDiffuse.value = this._rtB.texture;
+      this._matBlur.uniforms.dir.value.set(0, py * 1.4);
+      this._blit(this._matBlur, this._rtA);
+      this._matComp.uniforms.tColor.value = srcTex;
+      this._matComp.uniforms.tBloom.value = this._rtA.texture;
+      this._matComp.uniforms.strength.value = strength;
+      this._matComp.uniforms.exposure.value = r.toneMappingExposure || 0.95;
+      this._blit(this._matComp, null);
+    };
+    this._bloomComp = bloomComp;
     // 手在动 / 惯性滑行：场景画进"不开 MSAA"的那张目标，再一道合成贴到屏幕。
     // 分辨率跟静止时一样（不再降档，所以拖动时不会满屏楼梯），省掉的只是
     // 每帧一次的全屏 resolve；更重要的是它和静止走的是同一套着色器变体，
     // 按下、松手都不再因为"直出画布 ↔ 离屏"切换而现编译（那一下就是 30~100 ms）
-    const fast = (this._interacting || this._gliding) && this._rtFast;
+    const fast = (this._interacting || this._gliding || this._windOnly) && this._rtFast;
     if (fast) {
       r.setRenderTarget(this._rtFast);
       r.clear();
@@ -2003,11 +2153,7 @@ class RoomScene {
       }
       this._sceneCalls = r.info.render.calls;
       this._sceneTris = r.info.render.triangles;
-      this._matComp.uniforms.tColor.value = this._rtFast.texture;
-      this._matComp.uniforms.tBloom.value = this._rtFast.texture;
-      this._matComp.uniforms.strength.value = 0;
-      this._matComp.uniforms.exposure.value = r.toneMappingExposure || 0.95;
-      this._blit(this._matComp, null);
+      bloomComp(this._rtFast.texture, this.allFloors ? 0.9 : 0.8);
       this._tap('d2', __d);
       return;
     }
@@ -2027,33 +2173,10 @@ class RoomScene {
 
     if (this.viewMode === 'plan') {
       // 平面图纸不需要氛围光，合成时强度 0 = 只过一遍色调映射
-      this._matComp.uniforms.tColor.value = this._rtMain.texture;
-      this._matComp.uniforms.tBloom.value = this._rtMain.texture;
-      this._matComp.uniforms.strength.value = 0;
-      this._matComp.uniforms.exposure.value = r.toneMappingExposure || 0.95;
-      this._blit(this._matComp, null);
+      bloomComp(this._rtMain.texture, 0);
       return;
     }
-
-    this._matBright.uniforms.tDiffuse.value = this._rtMain.texture;
-    this._blit(this._matBright, this._rtA);
-
-    const px = 1 / this._rtA.width;
-    const py = 1 / this._rtA.height;
-    this._matBlur.uniforms.tDiffuse.value = this._rtA.texture;
-    this._matBlur.uniforms.dir.value.set(px * 1.4, 0);
-    this._blit(this._matBlur, this._rtB);
-    this._matBlur.uniforms.tDiffuse.value = this._rtB.texture;
-    this._matBlur.uniforms.dir.value.set(0, py * 1.4);
-    this._blit(this._matBlur, this._rtA);
-
-    this._matComp.uniforms.tColor.value = this._rtMain.texture;
-    this._matComp.uniforms.tBloom.value = this._rtA.texture;
-    this._matComp.uniforms.strength.value = this.allFloors ? 0.9 : 0.8;
-    // 场景画进离屏目标时 three 不做色调映射，统一在这里补上；
-    // 曝光跟着场景的钟点设置走，别再写死一个数
-    this._matComp.uniforms.exposure.value = r.toneMappingExposure || 0.95;
-    this._blit(this._matComp, null);
+    bloomComp(this._rtMain.texture, this.allFloors ? 0.9 : 0.8);
   }
 
   /* ---- 拖动档位：转动视角时按"能动就行"渲染，松手立刻回满画质 ---- */
@@ -2528,8 +2651,15 @@ class RoomScene {
     this._applyViewVisuals();
     this._fitCamera();
     this._paintRooms();
-    // 户型刚建好：顺手把"转视角用的家具合批"烘一份，别等到按下鼠标那一下再算
-    this._buildMotionBatches();
+    // 户型刚建好：整宅合批要遍历几百个对象、烘十几万顶点（实测 60~120 ms），
+    // 直接在这里做会把"切楼层/进页面"本身拖慢一拍。放到画面画完之后再烘，
+    // 烘好之前转视角只是没替身可用，功能不受影响
+    clearTimeout(this._mBatchBuildTimer);
+    this._mBatchBuildTimer = setTimeout(() => {
+      this._mBatchBuildTimer = null;
+      if (!this.renderer) return;
+      this._buildMotionBatches();
+    }, 320);
     const tC = performance.now();
     if (this._tParts) {
       this._tParts.shell = Math.round(tB - tA);
@@ -5150,7 +5280,7 @@ class RoomScene {
         this._mBatchStale = false;
         this._buildMotionBatches();
         this._kick();
-      }, 320);
+      }, 900);
     }
     return { room, x: lx, z: lz };
   }
@@ -5490,6 +5620,12 @@ class RoomScene {
         const wind = this.devices.filter((d) => d.air && d.level > 0.02).length;
         const fade = this.devices.filter((d) => Math.abs(d.target - d.level) > 0.004 || d.flash > 0).length;
         this._animWhy = { cam, wind, fade, shocks: this.shocks.length };
+        // 只是"空调风感"在动（没有转视角、没有亮度过渡、没有点击涟漪）时：
+        // 这种帧一天到晚都在跑，却只动几缕看不见的气流。走合批替身那条便宜的路，
+        // 每帧从 20~35 ms 掉到 3 ms，页面才不会"什么都没干也一直发烫"
+        this._windOnly = !cam && !fade && this.shocks.length === 0 && wind > 0;
+      } else {
+        this._windOnly = false;
       }
       // 全静止时不再空转：先降到 1 帧/秒，再彻底停掉 rAF。
       // 静态页面挂着半小时也不该吃掉半个核，重画交给 _kick()/wake() 按需触发
@@ -5726,8 +5862,10 @@ class RoomScene {
         Math.abs(this.targetYaw - this.viewYaw) > 0.002 ||
         Math.abs(this.targetPitch - this.viewPitch) > 0.002;
       // 彻底停住（连惯性滑行都结束）才把家具从合批替身换回原件：
-      // 滑行期间仍在动，换回去就等于把"每帧 224 个对象"重新扛上
-      if (this._batchState && !this._interacting && !this._gliding) this._batchOn(false);
+      // 滑行期间仍在动，换回去就等于把"每帧 224 个对象"重新扛上。
+      // 只有风感在动的帧也留着替身：那种帧一秒要画十几次，原件一次就是 20~35 ms
+      if (!this._interacting && !this._gliding && this._windOnly) this._batchOn(true);
+      if (this._batchState && !this._interacting && !this._gliding && !this._windOnly) this._batchOn(false);
       // 画面停住之后再把名字标签放回来：松手瞬间"泛光恢复 + 66 个标签重排"挤在
       // 同一帧会连掉两三帧，看着就是手一松顿一下。标签本身有 0.08s 淡入，晚一点没感觉
       if (this._labelsBack && !this._interacting && !this._gliding) {
@@ -5875,7 +6013,13 @@ class RoomScene {
     // 这里以前会"预热关阴影的着色器变体"（整场景再画一遍，实测 54 ms）：
     // 现在拖动全程都开着阴影，不存在那套变体，这次预渲染纯粹是一帧的白卡
     try {
+      // 这一帧也走合批替身：数据推送（传感器、灯光状态）很频繁，
+      // 每次都把整栋 496 个对象直接画一遍就是 20~35 ms 的硬卡，
+      // 而下一帧主循环本来就会按当前状态重画一次
+      const canBatch = (this._mBatchMeshes || []).length > 0;
+      if (canBatch) this._batchOn(true);
       this.renderer.render(this.scene, this.camera);
+      if (canBatch) this._batchOn(false);
       const wG = performance.now();
       this._updateLabels();
       if (this._tParts) {
@@ -5942,6 +6086,10 @@ class RoomScene {
     if (this._mBatchTimer) {
       clearTimeout(this._mBatchTimer);
       this._mBatchTimer = null;
+    }
+    if (this._mBatchBuildTimer) {
+      clearTimeout(this._mBatchBuildTimer);
+      this._mBatchBuildTimer = null;
     }
     // 看门狗/复检定时器要一起收掉，否则场景销毁后还会被拉起来画
     if (this._watchdog) {
