@@ -158,6 +158,10 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """建立 LINK 连接并加载平台。"""
+    # 删掉最后一条条目时侧边栏面板会被摘掉，重新接入要能自己回来，
+    # 不能等到重启（async_setup 只在集成首次加载时跑一次）
+    await _async_register_panel(hass)
+
     coordinator = HdlCoordinator(hass, entry)
 
     try:

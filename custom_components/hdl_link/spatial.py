@@ -746,6 +746,29 @@ def _empty_site() -> dict[str, Any]:
     }
 
 
+def _site_is_hollow(site: Any) -> bool:
+    """没有网关、没有条目、没有设备落位的空壳空间。
+
+    删掉最后一条配置条目时存储会兜底落一个默认空间，重新接入后它就白占
+    着空间下拉一项（界面显示「空间 1 / 0 个房间」）。
+    """
+    if not isinstance(site, dict):
+        return True
+    if site.get("gws") or site.get("entry_ids") or site.get("parked"):
+        return False
+    floors = site.get("floors")
+    for floor in (floors.values() if isinstance(floors, dict) else []):
+        if not isinstance(floor, dict):
+            continue
+        rooms = floor.get("rooms")
+        for room in (rooms.values() if isinstance(rooms, dict) else []):
+            if not isinstance(room, dict):
+                continue
+            if room.get("placed") or room.get("furniture") or room.get("devices"):
+                return False
+    return True
+
+
 def _normalize_space(data: Any) -> dict[str, Any]:
     """把一份空间整理成 floors/order/active/parked/cloud，兼容 1.x 单房间结构。"""
     if not isinstance(data, dict):
@@ -961,6 +984,14 @@ class SpatialStore:
             self._data = site
 
         changed = created
+        # 删过网关留下的空壳默认空间：一有真空间就撤掉，别让它占着下拉
+        if sid != DEFAULT_SITE_ID and self._site != DEFAULT_SITE_ID:
+            hollow = self._doc["sites"].get(DEFAULT_SITE_ID)
+            if hollow is not None and _site_is_hollow(hollow):
+                self._doc["sites"].pop(DEFAULT_SITE_ID, None)
+                if self._doc.get("active_site") == DEFAULT_SITE_ID:
+                    self._doc["active_site"] = sid
+                changed = True
         if name and not self._data.get("name"):
             self._data["name"] = str(name)
             changed = True
