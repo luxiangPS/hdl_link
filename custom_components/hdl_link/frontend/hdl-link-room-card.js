@@ -831,8 +831,11 @@ const NEON_SCENE = {
   wallOut: 0x121a24,
   wallSide: 0x0e1520,
   wallTop: 0x27384a,
-  floor: 0x8a97a7,
-  tile: 0x7c8898,
+  floor: 0x44505c,
+  tile: 0x525d68,
+  // 平面图是图纸不是场景：地面提回原来的亮度，房间轮廓和家具才看得清
+  floorPlan: 0x6e7a86,
+  tilePlan: 0x77838f,
   edge: 0x4fe3ff,
   planFill: 0x0a1017,
   // 墙体当成"玻璃盒子"：极低不透明度 + 只留棱线，整栋楼能一眼看穿，
@@ -903,7 +906,10 @@ function makeCone(radius, height, color, strength) {
         gl_FragColor = vec4(uColor, a * uStrength * uOpacity);
       }`,
   });
-  return new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(geo, mat);
+  // 光柱排在墙、地面光斑之上：它是"光"，任何实体面都不该把它截断
+  mesh.renderOrder = 6;
+  return mesh;
 }
 
 /* ---------------- 流动风 ----------------
@@ -2878,6 +2884,7 @@ class RoomScene {
     );
     tray.position.set(cx, -0.065, cz);
     tray.receiveShadow = true;
+    tray.renderOrder = -12;
     group.add(tray);
     // 底板外沿一圈亮线，整栋楼在暗场里有了"轮廓线"
     const trayEdge = new THREE.LineLoop(
@@ -2896,6 +2903,7 @@ class RoomScene {
       })
     );
     group.add(trayEdge);
+    trayEdge.renderOrder = -11;
 
     // 3D 整宅：每层套一个线框盒子（上下各一圈 + 四角竖线）。
     // 房间本来就会互相压、层层叠上去又是一片，只有先把"这一层从哪到哪"的框画出来，
@@ -2921,18 +2929,18 @@ class RoomScene {
         // 只描一圈"楼板边"，不画柱子：画了立线整栋楼就像搭了脚手架
         quad(y1);
         if (b.by <= 0.02) quad(y0);
-        group.add(
-          new THREE.LineSegments(
-            new THREE.BufferGeometry().setFromPoints(pts),
-            new THREE.LineBasicMaterial({
-              color: NEON_SCENE.edge,
-              transparent: true,
-              opacity: 0.5,
-              blending: THREE.AdditiveBlending,
-              depthWrite: false,
-            })
-          )
+        const lvBox = new THREE.LineSegments(
+          new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.LineBasicMaterial({
+            color: NEON_SCENE.edge,
+            transparent: true,
+            opacity: 0.5,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
         );
+        lvBox.renderOrder = -10;
+        group.add(lvBox);
       });
     }
 
@@ -2967,7 +2975,8 @@ class RoomScene {
           })
         );
         slab.position.set(rcx, R.y, rcz);
-        slab.renderOrder = 2;
+        // 顶盖是整栋最后一道透明面：它压在所有楼层与灯光之上
+        slab.renderOrder = 9;
         group.add(slab);
 
         // 顶面面板格：横平竖直的细分线，玻璃顶盖才不像一块黑板
@@ -2980,18 +2989,18 @@ class RoomScene {
           gp.push(new THREE.Vector3(R.x0, R.y + 0.001, gz), new THREE.Vector3(R.x1, R.y + 0.001, gz));
         }
         if (gp.length) {
-          group.add(
-            new THREE.LineSegments(
-              new THREE.BufferGeometry().setFromPoints(gp),
-              new THREE.LineBasicMaterial({
-                color: 0x3f6a86,
-                transparent: true,
-                opacity: 0.55,
-                blending: THREE.AdditiveBlending,
-                depthWrite: false,
-              })
-            )
+          const roofGrid = new THREE.LineSegments(
+            new THREE.BufferGeometry().setFromPoints(gp),
+            new THREE.LineBasicMaterial({
+              color: 0x3f6a86,
+              transparent: true,
+              opacity: 0.55,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+            })
           );
+          roofGrid.renderOrder = 8;
+          group.add(roofGrid);
         }
         // 屋檐一圈亮线
         const rim = [];
@@ -3003,18 +3012,18 @@ class RoomScene {
         ].forEach(([px, pz]) => {
           rim.push(new THREE.Vector3(px, R.y + 0.002, pz));
         });
-        group.add(
-          new THREE.LineLoop(
-            new THREE.BufferGeometry().setFromPoints(rim),
-            new THREE.LineBasicMaterial({
-              color: NEON_SCENE.edge,
-              transparent: true,
-              opacity: 0.75,
-              blending: THREE.AdditiveBlending,
-              depthWrite: false,
-            })
-          )
+        const eave = new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints(rim),
+          new THREE.LineBasicMaterial({
+            color: NEON_SCENE.edge,
+            transparent: true,
+            opacity: 0.75,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
         );
+        eave.renderOrder = 8;
+        group.add(eave);
       }
     }
 
@@ -3031,6 +3040,11 @@ class RoomScene {
     );
     base.rotation.x = -Math.PI / 2;
     base.position.set(cx, -0.2, cz);
+    // 这块托底板比整栋房子大一圈，中心点又正好在房子中间：不指定顺序时
+    // three 按距离排透明队列，它会被排到墙和灯光晕后面再画一遍，
+    // 于是深绿的场地平面直接糊在房间中段，把玻璃墙、光锥、灯罩光晕整块切掉。
+    // 场地永远第一个上屏，剩下的东西才叠得上去
+    base.renderOrder = -20;
     group.add(base);
 
     // 网格：片元里 fract + fwidth 画等距细线，越靠外越淡，边缘自然消融进背景
@@ -3073,6 +3087,7 @@ class RoomScene {
     );
     grid.rotation.x = -Math.PI / 2;
     grid.position.set(cx, -0.185, cz);
+    grid.renderOrder = -19;
     group.add(grid);
 
     this.scene.add(group);
@@ -3098,6 +3113,7 @@ class RoomScene {
         })
       );
       group.add(lawnEdge);
+      lawnEdge.renderOrder = -11;
     }
   }
 
@@ -3175,9 +3191,14 @@ class RoomScene {
 
     // 房间做成一块有厚度的板：模型感来自这层实体边，而不是贴一张平面
     const slabH = 0.14;
+    // 板顶只是"地板下面的承托面"：地板比板小 2cm，四处会露出 1cm 的边，
+    // 这层边必须压成暗色，否则米白顶面会在房间四周压出一道亮裙边，
+    // 看起来就像地板盖住了墙根和隔壁房的地面
+    const slabSide = std(neon ? 0x0c131c : 0xd8d3ca, { roughness: 0.95 });
+    const slabTop = std(neon ? 0x070d13 : 0x2f2b26, { roughness: 0.99 });
     const slab = new THREE.Mesh(
       new THREE.BoxGeometry(w, slabH, d),
-      std(neon ? 0x0c131c : 0xd8d3ca, { roughness: 0.95 })
+      [slabSide, slabSide, slabTop, slabSide, slabSide, slabSide]
     );
     slab.position.y = -slabH / 2;
     slab.receiveShadow = true;
@@ -3206,16 +3227,24 @@ class RoomScene {
     const floor = new THREE.Mesh(
       floorGeo,
       new THREE.MeshPhongMaterial({
-        color: neon ? (flat ? 0x39464f : storageRoom ? 0x565d64 : useTile ? NEON_SCENE.tile : NEON_SCENE.floor) : 0xffffff,
+        color: neon
+          ? (this.viewMode === 'plan'
+            ? (useTile ? NEON_SCENE.tilePlan : NEON_SCENE.floorPlan)
+            : flat ? 0x39464f : storageRoom ? 0x565d64 : useTile ? NEON_SCENE.tile : NEON_SCENE.floor)
+          : 0xffffff,
         map: flat ? null : useTile ? TILE_TEX : FLOOR_TEX,
-        // 霓虹皮肤下地面当抛光面处理：给一点窄高光才有灯光的反光，木纹不再抢戏
-        shininess: neon ? (flat ? 70 : 45) : 14,
-        specular: new THREE.Color(neon ? 0x2d3d47 : 0x121212),
+        // 霓虹皮肤下地面当抛光面处理：给一点窄高光才有灯光的反光。
+        // 高光要收着给（原来 45/70 的锐度一被吸顶灯直射就整片泛白，
+        // 地面的光斑和墙脚的分界全被冲掉，只剩一块发白的地板）
+        shininess: neon ? (flat ? 46 : 18) : 14,
+        specular: new THREE.Color(neon ? 0x18232b : 0x121212),
       })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = 0.003;
     floor.receiveShadow = true;
+    // 地板永远是这块画面的最底：先画、写深度，光斑/光锥/墙线都叠在它上面
+    floor.renderOrder = 0;
     g.add(floor);
 
     // 房间地脚一圈亮线（霓虹皮肤）：效果图里那种"玻璃盒子里透出来的地面轮廓"，
@@ -3237,6 +3266,8 @@ class RoomScene {
           depthWrite: false,
         })
       );
+      // 地脚线压在地面之上、光斑之下：地面轮廓先立住，光再铺上来
+      rim.renderOrder = 2;
       g.add(rim);
     }
 
@@ -3329,6 +3360,8 @@ class RoomScene {
       // 玻璃墙不投影：0.14 不透明度的墙投出来是一整块实心黑影，比不投影更脏
       mesh.castShadow = !neon;
       mesh.receiveShadow = !neon;
+      // 墙排在场地之后：场地那块托底大板再大，也不该盖到墙上来
+      mesh.renderOrder = 3;
       g.add(mesh);
       // 每块墙体的棱边补一道细亮线，透明面才有轮廓，否则整栋楼糊成一团雾
       if (neon) {
@@ -3343,6 +3376,7 @@ class RoomScene {
             depthWrite: false,
           })
         );
+        edgeLine.renderOrder = 4;
         g.add(edgeLine);
       }
       return mesh;
@@ -3363,15 +3397,17 @@ class RoomScene {
       ]),
     ];
 
-    // 踢脚线：墙脚一圈 9 cm 白条，这是"这是间真房间"最便宜的视觉线索。四条合成一块
-    const skirtMat = std(0xf5f2ec, { roughness: 0.6 });
+    // 踢脚线：墙脚一圈白条，这是"这是间真房间"最便宜的视觉线索。四条合成一块。
+    // 霓虹皮肤下这圈亮白会把墙根和地面光斑一起压平，看着就像地板托出来一道白边，
+    // 所以深色皮肤里压成暗色、矮一半，只留一条"地面到墙面"的收口
+    const skirtMat = std(neon ? 0x18242e : 0xf5f2ec, { roughness: neon ? 0.85 : 0.6 });
     const skirtBoxes = [];
     const skirt = (sw, sh, sd, sx, sy, sz) => {
       const box = new THREE.BoxGeometry(sw, sh, sd).toNonIndexed();
       box.translate(sx, sy, sz);
       skirtBoxes.push(box);
     };
-    const skH = 0.09;
+    const skH = neon ? 0.055 : 0.09;
     skirt(w, skH, 0.016, 0, skH / 2, Z0 + 0.008);
     skirt(0.016, skH, d, X0 + 0.008, skH / 2, 0);
     skirt(w, skH, 0.016, 0, skH / 2, Z1 - 0.008);
@@ -3398,6 +3434,9 @@ class RoomScene {
         geo,
         new THREE.LineBasicMaterial({ color, transparent: true, opacity })
       );
+      // 房间里的线（地脚、墙顶、墙角竖线）都压在墙玻璃之上：
+      // 墙是 0.14 不透明度的玻璃盒，它不该把轮廓线吃掉
+      obj.renderOrder = 4;
       g.add(obj);
       if (isTop) topLines.push(obj);
     };
@@ -3419,6 +3458,7 @@ class RoomScene {
           blending: THREE.AdditiveBlending, depthWrite: false,
         })
       );
+      edge.renderOrder = 4;
       g.add(edge);
 
       // 墙顶再压一道更淡的轮廓："整体是个发光盒子"的感觉全靠这几条线
@@ -3443,6 +3483,7 @@ class RoomScene {
           blending: THREE.AdditiveBlending, depthWrite: false,
         })
       );
+      rim.renderOrder = 4;
       g.add(rim);
     }
 
@@ -3829,6 +3870,8 @@ class RoomScene {
         })
       );
       halo.scale.setScalar(1.45);
+      // 灯罩光晕放在最上一层：场地、墙、光斑、光柱之后
+      halo.renderOrder = 7;
       g.add(halo);
       dev.halo = halo;
 
@@ -3900,6 +3943,7 @@ class RoomScene {
         );
         halo.scale.setScalar(0.9);
         halo.position.set(0, -0.11, 0.19);
+        halo.renderOrder = 7;
         g.add(halo);
         dev.halo = halo;
 
@@ -3971,6 +4015,7 @@ class RoomScene {
         );
         halo.scale.setScalar(1.5);
         halo.position.y = 1.57;
+        halo.renderOrder = 7;
         g.add(halo);
         dev.halo = halo;
 
@@ -4136,6 +4181,8 @@ class RoomScene {
       })
     );
     m.rotation.x = -Math.PI / 2;
+    // 地面光斑压在地板之上、光锥之下：地板 → 光斑 → 光柱 → 灯光晕
+    m.renderOrder = 5;
     return m;
   }
 
@@ -5078,7 +5125,9 @@ class RoomScene {
       const bad = this._overlapRoom && this._overlapRoom.id === id && this._overlaps(this._overlapRoom) > 0.02;
       // 地板有木纹/瓷砖贴图，color 只做整体染色：常态纯白=原贴图色，选中/重叠各偏一点暖
       const neon = this.skin === 'neon';
-      const restFloor = neon ? NEON_SCENE.floor : 0xffffff;
+      const restFloor = neon
+        ? (this.viewMode === 'plan' ? NEON_SCENE.floorPlan : NEON_SCENE.floor)
+        : 0xffffff;
       shell.floor?.material.color.set(
         bad ? (neon ? 0x7a3b46 : 0xffd9cf) : on ? (neon ? 0x7b8b9f : 0xfff3df) : restFloor
       );
@@ -5252,7 +5301,7 @@ class RoomScene {
         side: THREE.DoubleSide,
       });
       this._pivotRing = new THREE.Mesh(g, m);
-      this._pivotRing.renderOrder = 3;
+      this._pivotRing.renderOrder = 10;
       this.scene.add(this._pivotRing);
     }
     const ring = this._pivotRing;
@@ -6216,7 +6265,9 @@ function furnBox(w, h, d, x, y, z, color, opt) {
     geo,
     std(color ?? F_BODY, { roughness: o.rough ?? 0.74, metalness: o.metal ?? 0.04 })
   );
-  m.position.set(x, y + h / 2, z);
+  // roundBoxGeo 出来的几何底边已经在 y=0（挤出后压回过），这里的 y 就是底面高度；
+  // 再加 h/2 会让每块盒体整体抬高半层身高，矮柜就成了浮在半空的柜子
+  m.position.set(x, y, z);
   m.castShadow = true;
   m.receiveShadow = true;
   if (o.rx) m.rotation.x = o.rx;
@@ -7637,8 +7688,10 @@ class RoomView {
 
   _openSide(tab) {
     this.el.wrap.classList.toggle('sided', !!tab);
-    // 整宅视图的楼层浮标会压在右侧面板下面，面板一开就让开
-    this.floorTags.forEach((t) => {
+    // 整宅视图的楼层浮标会压在右侧面板下面，面板一开就让开。
+    // 浮标挂在场景上（RoomScene.floorTags），视图层没有这份数据，
+    // 原来直接读 this.floorTags 会在这里抛 undefined，切视图就断掉
+    (this.scene?.floorTags || []).forEach((t) => {
       if (t.el) t.el.style.visibility = tab ? 'hidden' : '';
     });
     // 面板 252 + 左 14 + 间隙 20：平面图取景避开这块
