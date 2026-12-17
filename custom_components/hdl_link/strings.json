@@ -15,7 +15,7 @@
       },
       "entities": {
         "title": "第 3 / 3 步 · 选择功能点与场景",
-        "description": "{host}：{supported} 个功能点、{scene_count} 个场景{stats_note}。\n\n密钥：{key_state}\n\n{hint}",
+        "description": "{host}：{supported} 个功能点、{scene_count} 个场景{stats_note}。\n\n{key_line}{hint}",
         "menu_options": {
           "bulk_finish_both": "全部接入（功能点 + 场景）",
           "bulk_finish_entities": "只接入功能点",

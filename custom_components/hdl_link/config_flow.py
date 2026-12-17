@@ -625,6 +625,10 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             if unsupported
             else ""
         )
+        # 密钥正常取到时不必占一行，只有没拿到时才需要提示怎么补
+        key_line = "" if self._key_state == "auto" else self._t(
+            f"密钥：{self._key_text()}\n\n", f"Key: {self._key_text()}\n\n"
+        )
         return {
             "host": self._info.host,
             "oid": self._info.oid,
@@ -637,7 +641,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             "e_total": str(len(supported)),
             "s_chosen": str(n_s),
             "s_total": str(len(scene_options)),
-            "key_state": self._key_text(),
+            "key_line": key_line,
             "hint": hint,
         }
 

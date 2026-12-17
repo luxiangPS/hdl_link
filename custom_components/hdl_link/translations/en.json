@@ -15,7 +15,7 @@
       },
       "entities": {
         "title": "Step 3 of 3 - Choose functions and scenes",
-        "description": "{host}: {supported} functions, {scene_count} scenes{stats_note}.\n\nKey: {key_state}\n\n{hint}",
+        "description": "{host}: {supported} functions, {scene_count} scenes{stats_note}.\n\n{key_line}{hint}",
         "menu_options": {
           "bulk_finish_both": "Add everything (functions + scenes)",
           "bulk_finish_entities": "Add functions only",
