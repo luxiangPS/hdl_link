@@ -65,15 +65,7 @@
         "description": "使用 HDL App 的账号登录，密码仅用于换取网关密钥，不做保存。",
         "data": {
           "account": "HDL 账号（手机号 / 邮箱）",
-          "password": "HDL 账号密码",
-          "skip_login": "没有 HDL 账号，跳过登录（改填部署密钥）"
-        }
-      },
-      "auth_manual": {
-        "title": "填写网关密钥",
-        "description": "填入部署方提供的 16 位本地密钥。留空等同跳过，只按轮询周期取状态。",
-        "data": {
-          "local_secret": "本地加密密钥（16 位）"
+          "password": "HDL 账号密码"
         }
       }
     },

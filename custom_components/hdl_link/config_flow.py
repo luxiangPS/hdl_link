@@ -63,15 +63,11 @@ BACK_FIELD = "back"
 #: 菜单里的「返回上一步」项（菜单项 id 必须同时是 async_step_<id> 方法名）
 BACK_STEP = "step_back"
 
-#: 登录页上的"我没有账号，跳过登录"开关：关掉就按普通账号登录，打开则直接去填密钥
+#: 第一步：必须用 HDL 账号登录，没有跳过通道
 AUTH_CLOUD = "auth_cloud"
-AUTH_MANUAL = "auth_manual"
-AUTH_SKIP = "auth_skip"
-AUTH_OPTIONS = (AUTH_CLOUD, AUTH_MANUAL, AUTH_SKIP)
 
 CONF_CLOUD_ACCOUNT = "account"
 CONF_CLOUD_PASSWORD = "password"
-CONF_SKIP_LOGIN = "skip_login"
 
 #: 云端错误码 → 表单错误键（这几个都会显示成中文提示）
 CLOUD_ERRORS = {
@@ -721,9 +717,6 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         """登录 HDL 账号；令牌存下来，有效期内不再要求重复登录。"""
         errors: dict[str, str] = {}
         if user_input is not None:
-            if bool(user_input.get(CONF_SKIP_LOGIN)):
-                # 没有账号的人也得有出口：去填部署方给的 16 位密钥，留空就只用轮询
-                return await self.async_step_auth_manual()
             account = str(user_input.get(CONF_CLOUD_ACCOUNT) or "").strip()
             password = str(user_input.get(CONF_CLOUD_PASSWORD) or "")
             # 失败后重绘表单时要带着账号，省得用户每次重输一遍；密码不回填
@@ -756,7 +749,6 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Required(CONF_CLOUD_PASSWORD): selector.TextSelector(
                         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                     ),
-                    vol.Optional(CONF_SKIP_LOGIN, default=False): selector.BooleanSelector(),
                 }
             ),
             errors=errors,
@@ -806,28 +798,6 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             LOGGER.debug("按网关 mac 反查住宅失败: %s %s", err.code, err.message)
             return ""
         return str(home.get("homeId") or "").strip()
-
-    async def async_step_auth_manual(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """手动填部署方给的 16 位密钥。"""
-        if user_input is not None:
-            self._local_secret = str(user_input.get(CONF_LOCAL_SECRET) or "").strip()
-            self._key_state = "manual" if self._local_secret else "none"
-            return await self.async_step_gateway()
-        return self.async_show_form(
-            step_id=AUTH_MANUAL,
-            data_schema=vol.Schema({vol.Optional(CONF_LOCAL_SECRET, default=""): str}),
-            errors={},
-        )
-
-    async def async_step_auth_skip(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """不设密钥：只用轮询拿状态。"""
-        self._local_secret = ""
-        self._key_state = "none"
-        return await self.async_step_gateway()
 
     def _lang(self) -> str:
         """这段文案用哪种语言。

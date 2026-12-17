@@ -65,15 +65,7 @@
         "description": "Sign in with your HDL App account. The password is only used to fetch the gateway key and is never stored.",
         "data": {
           "account": "HDL account (phone / e-mail)",
-          "password": "HDL password",
-          "skip_login": "No HDL account - skip sign-in (enter the installer key instead)"
-        }
-      },
-      "auth_manual": {
-        "title": "Enter the gateway key",
-        "description": "Fill in the 16-character local key provided by the installer. Leaving it empty is the same as skipping: polling only.",
-        "data": {
-          "local_secret": "Local key (16 characters)"
+          "password": "HDL password"
         }
       }
     },
