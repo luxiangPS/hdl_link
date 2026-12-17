@@ -656,7 +656,7 @@ const OFFLINE = new THREE.Color(0xece9e3);
 // 光池底色：每帧 new Color 会一直制造垃圾对象，这里固定一份循环复用
 const POOL_BASE = new THREE.Color(0xffe6c8);
 // 窗帘布料：墙面是米色，布料必须偏冷偏深才看得出帘子在哪、开到什么程度
-const CURTAIN = new THREE.Color(0x4a6580);
+const CURTAIN = new THREE.Color(0x74899f); // 比墙亮一档，深色皮肤下也分得清是布不是墙
 
 /* ---------------- 灯的实际颜色 ----------------
    3D 里的灯以前一律发暖白光，调色只改了网关、画面不动，看不出灯是什么颜色。
@@ -3675,6 +3675,26 @@ class RoomScene {
     const tDev = performance.now();
     const keep = new Map(this.devices.map((d) => [d.entity_id, d]));
     const next = [];
+    // 同一面墙上常常并排挂着好几路遮阳，布幅得按最近的邻居收窄。逐台建模型时
+    // this.devices 还没装齐，先把这一批的挂点和所在墙面算好，布局时照它找邻居
+    this._coverPeers = list
+      .filter((it) => it.domain === 'cover')
+      .map((it) => {
+        const rm = this.roomById(it.room_id) || { x: 0, z: 0, w: 3, d: 3 };
+        const wp = this._worldPos(rm, it);
+        const sf = it.surface || '';
+        return {
+          id: it.entity_id,
+          s: sf,
+          ax: sf === 'wall' || sf === 'back' || sf === 'front',
+          x: wp.x,
+          z: wp.z,
+          w: Number(rm.w) || 3,
+          d: Number(rm.d) || 3,
+          cx: Number(rm.x) || 0,
+          cz: Number(rm.z) || 0,
+        };
+      });
 
     list.forEach((item) => {
       const room = this.roomById(item.room_id) || { x: 0, z: 0, h: 2.8 };
@@ -4087,11 +4107,21 @@ class RoomScene {
       const alongX = dev.surface === 'wall' || dev.surface === 'back' || dev.surface === 'front';
       for (let i = 0; i < 4; i += 1) {
         const m = new THREE.MeshStandardMaterial({
-          color: CURTAIN, roughness: 0.9, metalness: 0.0,
+          color: CURTAIN, roughness: 0.92, metalness: 0.0,
           side: THREE.DoubleSide, transparent: true, opacity: 0.9,
-          emissive: 0x0d1a24, emissiveIntensity: 0.35,
+          emissive: 0x18242f, emissiveIntensity: 0.4,
         });
-        const panel = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), m);
+        // 帘面带正弦褶皱：四片的相位首尾相接，合起来是一整幅起伏的布，
+        // 而不是四块贴着墙的平板
+        const geo = new THREE.PlaneGeometry(1, 1, 10, 1);
+        const pa = geo.attributes.position;
+        for (let v = 0; v < pa.count; v += 1) {
+          const u = pa.getX(v) + 0.5;
+          pa.setZ(v, Math.sin(((i + u) / 4) * Math.PI * 4) * 0.026);
+        }
+        pa.needsUpdate = true;
+        geo.computeVertexNormals();
+        const panel = new THREE.Mesh(geo, m);
         panel.rotation.y = alongX ? 0 : Math.PI / 2;
         panel.userData.idx = i;
         g.add(panel);
@@ -4140,35 +4170,69 @@ class RoomScene {
   _layoutCover(dev) {
     if (!dev.panels) return;
     const h = dev.room.h;
-    // 帘子从设备挂点往下垂到地面：height 用挂点高度，底边压到 0.06 以内
-    const top = Math.min(dev.targetPos?.y ?? h - 0.2, h - 0.06);
-    const hh = Math.max(0.8, Math.min(2.4, top - 0.1));
-    // 布幅随墙面长度走：固定 1 米挂在 3.4 米墙上看起来像面小旗，远看根本认不出是帘子
-    const wallLen = (dev.coverAlongX ? Number(dev.room.w) : Number(dev.room.d)) || 3;
-    const FULL = Math.max(0.9, wallLen * 0.78);
+    // 帘子按墙高垂下来：挂点只决定窗帘挂在墙面的哪个位置，高度跟着天花走。
+    // 以前按挂点高度算，设备摆在 1.5 米就只剩半截帘，像墙上贴了块板
+    const topW = Math.max(1.2, h - 0.12);
+    const botW = 0.08;
+    const hh = Math.max(0.6, Math.min(2.65, topW - botW));
+    const cy = (topW + botW) / 2 - dev.targetPos.y;
+    // 布幅随墙面长度走，但同一面墙上往往挂着好几路遮阳：按最近邻间距收窄，
+    // 否则每路都摊满整面墙——邻居互相压，最外侧还会穿出墙体
+    const alongX = !!dev.coverAlongX;
+    const room = dev.room || {};
+    const wallLen = (alongX ? Number(room.w) : Number(room.d)) || 3;
+    const centerW = alongX ? Number(room.x) || 0 : Number(room.z) || 0;
+    const me = alongX ? dev.targetPos.x : dev.targetPos.z;
+    let gap = Infinity;
+    (this._coverPeers || []).forEach((o) => {
+      if (!o || o.id === dev.entity_id) return;
+      if (o.ax !== alongX || o.s !== (dev.surface || '')) return;
+      // 同一间房 = 同一套房间尺寸和中心
+      if (alongX ? o.w !== wallLen || o.cx !== centerW : o.d !== wallLen || o.cz !== centerW) return;
+      const om = alongX ? o.x : o.z;
+      gap = Math.min(gap, Math.abs(om - me));
+    });
+    // 三种上限取小：墙长七成八、离邻居一半再留缝、墙长本身减一道端距
+    // 邻居间距略加成 1.04：相邻两幅窗帘边缘叠一点，缝合起来才像一整面窗帘
+    const span = Math.min(wallLen * 0.78, Number.isFinite(gap) ? gap * 1.04 : Infinity, wallLen - 0.12);
+    const FULL = Math.max(0.32, span);
     // current_position：100 = 全开、0 = 全关。用开合度决定帘子摊开多宽：
     // 全关铺满，越开越往两侧收，全开只剩两边两摞窄边——远看一眼就知道状态
     const pos = typeof dev.coverPos === 'number' && dev.coverPos >= 0 ? dev.coverPos : 0;
     const cover = Math.max(0, Math.min(1, 1 - pos / 100));
-    const w = Math.max(0.06, (cover * FULL) / 4);
+    const w = Math.max(0.04, (cover * FULL) / 4);
+    // 挂点贴着墙角时把帘子整体往房间里挪，而不是让布幅穿出去
+    const limit = Math.max(0, (wallLen - FULL) / 2 - 0.02);
+    // 帘子默认以挂点为中心；挂点靠墙角时才整体内移，移动量按"挂点实际偏移 vs 允许偏移"算
+    const pinned = Math.max(-limit, Math.min(limit, me - centerW));
+    const center = pinned - (me - centerW);
     // 布料离墙 12cm：贴太近会被墙体本身的深度挤掉（薄墙 + 设备落点只留 3cm 余量）
     const nx = dev.surface === 'left' ? 0.12 : dev.surface === 'right' ? -0.12 : 0;
     const nz = dev.surface === 'wall' || dev.surface === 'back' ? 0.12 : dev.surface === 'front' ? -0.12 : 0;
     dev.panels.forEach((panel, i) => {
       const side = i < 2 ? -1 : 1;
       const k = i % 2;
-      const off = side * (FULL / 2 - w * (k + 0.5));
-      if (dev.coverAlongX) panel.position.set(off, -hh / 2, nz);
-      else panel.position.set(nx, -hh / 2, off);
+      const off = center + side * (FULL / 2 - w * (k + 0.5));
+      // 褶皱已经做在几何里了，这里只管沿墙排开
+      if (alongX) panel.position.set(off, cy, nz);
+      else panel.position.set(nx, cy, off);
       panel.scale.set(w, hh, 1);
       // 关得越满布料越厚实；剩下窄边时略透，避免全开时还像一堵蓝色墙
       panel.material.opacity = 0.55 + 0.4 * cover;
     });
-    // 轨道跟着布幅一起伸缩
+    // 轨道跟着布幅一起伸缩，长度同样不能超墙
     if (dev.rod) {
-      const rl = (FULL + 0.12) / 1.94;
-      if (dev.coverAlongX) dev.rod.scale.set(rl, 1, 1);
-      else dev.rod.scale.set(1, 1, rl);
+      const rodLen = Math.min(FULL + 0.12, wallLen - 0.04);
+      const rl = rodLen / 1.94;
+      // 轨道挂在帘顶（天花下沿），不能还留在设备挂点那一米五的高度
+      const ry = topW - 0.05 - dev.targetPos.y;
+      if (alongX) {
+        dev.rod.scale.set(rl, 1, 1);
+        dev.rod.position.set(center, ry, 0);
+      } else {
+        dev.rod.scale.set(1, 1, rl);
+        dev.rod.position.set(0, ry, center);
+      }
     }
   }
 
