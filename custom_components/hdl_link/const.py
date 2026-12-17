@@ -8,6 +8,10 @@ DOMAIN: Final = "hdl_link"
 NAME: Final = "HDL LINK"
 MANUFACTURER: Final = "HDL（河东科技）"
 
+#: 取消勾选时被停用的实体都打这个标签：既能和用户自己停用的区分开，
+#: 也是「还留着落位、等着勾回来」的判据
+RETIRED_LABEL: Final = "hdl_link-retired"
+
 # ------------------------------------------------------------------ 配置键
 CONF_HOST: Final = "host"
 CONF_PORT: Final = "port"

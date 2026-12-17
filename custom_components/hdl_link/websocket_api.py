@@ -15,7 +15,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN
+from .const import DOMAIN, RETIRED_LABEL
 from .spatial import SpatialStore
 
 LOGGER = logging.getLogger(__name__)
@@ -56,6 +56,20 @@ def async_register(hass: HomeAssistant) -> SpatialStore:
             websocket_api.async_register_command(hass, handler)
 
     return store
+
+
+def _retired_ids(hass: HomeAssistant, store: SpatialStore) -> set[str]:
+    """本空间里暂时停用、等着勾回来的实体：它们的落位不能被当成幽灵清掉。"""
+    registry = er.async_get(hass)
+    entry_ids = store.site_entry_ids() or [
+        e.entry_id for e in hass.config_entries.async_entries(DOMAIN)
+    ]
+    out: set[str] = set()
+    for entry_id in entry_ids:
+        for item in er.async_entries_for_config_entry(registry, entry_id):
+            if RETIRED_LABEL in (getattr(item, "labels", None) or set()):
+                out.add(item.entity_id)
+    return out
 
 
 def _live(item) -> bool:
@@ -181,6 +195,19 @@ def _site_online(hass: HomeAssistant, store: SpatialStore) -> bool | None:
     return False if known else None
 
 
+def _rooms_with_counts(store: SpatialStore, payload: dict, placed: dict) -> dict:
+    """房间设备数按「当前看得见的设备」重算。
+
+    store 里还留着停用设备的旧落位，直接数会把已隐藏的设备算进房间。
+    """
+    per_room: dict[str, int] = {}
+    for _eid, (room_id, _pos) in placed.items():
+        per_room[room_id] = per_room.get(room_id, 0) + 1
+    for room in payload.get("rooms") or []:
+        room["count"] = per_room.get(room.get("id"), 0)
+    return payload
+
+
 def _payload(hass: HomeAssistant, store: SpatialStore) -> dict:
     entity_ids = _site_entity_ids(hass, store)
     allowed = set(entity_ids)
@@ -214,8 +241,8 @@ def _payload(hass: HomeAssistant, store: SpatialStore) -> dict:
             for fid in store.floor_order
             if fid in store.floors
         ],
-        "floor": store.floor_payload(),
-        "all_rooms": store.all_rooms_payload(),
+        "floor": _rooms_with_counts(store, store.floor_payload(), placed),
+        "all_rooms": _rooms_with_counts(store, {"rooms": store.all_rooms_payload()}, placed)["rooms"],
         "devices": _device_rows(hass, store, allowed),
         "unplaced": unplaced,
     }
@@ -236,7 +263,7 @@ async def ws_get(hass: HomeAssistant, connection, msg) -> None:
     floor_id = msg.get("floor_id")
     if floor_id:
         await store.async_floor_action("activate", floor_id, None, _site_entity_ids(hass, store))
-    await store.async_ensure(_site_entity_ids(hass, store))
+    await store.async_ensure(_site_entity_ids(hass, store), _retired_ids(hass, store))
     connection.send_result(msg["id"], _payload(hass, store))
 
 

@@ -1133,7 +1133,7 @@ class SpatialStore:
 
     # ---- 初始化 / 迁移 ----
 
-    async def async_ensure(self, entity_ids: list[str]) -> dict:
+    async def async_ensure(self, entity_ids: list[str], keep: set[str] | None = None) -> dict:
         """保证至少有一层。房间不预置：由用户自己加，或主动套用户型模板。"""
         await self.async_load()
 
@@ -1155,7 +1155,7 @@ class SpatialStore:
                 self._data["active"] = order[0]
 
         await self._distribute(entity_ids)
-        await self._drop_stale(entity_ids)
+        await self._drop_stale(entity_ids, keep)
         await self.async_save()
         return self._data
 
@@ -1226,6 +1226,7 @@ class SpatialStore:
         sid_map: dict[str, list[str]],
         entity_ids: list[str] | None = None,
         groups: dict[str, str] | None = None,
+        keep: set[str] | None = None,
     ) -> dict[str, int]:
         """重新整理空间：房间跟着平台走，设备重新落位，手动摆过的位置保留。
 
@@ -1236,7 +1237,7 @@ class SpatialStore:
         result = {"added": 0, "renamed": 0, "placed": 0, "kept": 0, "parked": 0}
         if not rows:
             return result
-        result["kept"] = self._drop_auto_devices()
+        result["kept"] = self._drop_auto_devices(keep)
         space, added, renamed = merge_cloud_space(rows, self._data)
         if not space["floors"]:
             return result
@@ -1274,6 +1275,7 @@ class SpatialStore:
         sid_map: dict[str, list[str]],
         entity_ids: list[str] | None = None,
         groups: dict[str, str] | None = None,
+        keep: set[str] | None = None,
     ) -> dict[str, Any]:
         """只算不落盘：这次整理会带来什么变化。
 
@@ -1301,7 +1303,7 @@ class SpatialStore:
         try:
             before = self._membership()
             names_before = self._room_names()
-            auto = self._drop_auto_devices()
+            auto = self._drop_auto_devices(keep)
             space, added, renamed = merge_cloud_space(rows, clone)
             if not space["floors"]:
                 return empty
@@ -1353,11 +1355,13 @@ class SpatialStore:
                 out[rid] = str(room.get("name") or rid)
         return out
 
-    def _drop_auto_devices(self) -> int:
+    def _drop_auto_devices(self, keep: set[str] | None = None) -> int:
         """摘掉自动落位的设备，返回摘掉的台数。
 
         带自动标记的、以及没有标记的老数据都算自动（老版本没写标记）；
         用户手动摆过的位置写了 auto=False，一律保留。
+        keep 里是「暂时停用、等着勾回来」的实体：它们的落位原样留着，
+        否则一次重新整理就把用户取消勾选的设备位置弄丢了。
         """
         removed = 0
         for floor in self.floors.values():
@@ -1366,7 +1370,8 @@ class SpatialStore:
                 for eid in [
                     e
                     for e, pos in devices.items()
-                    if not isinstance(pos, dict) or pos.get(AUTO_FLAG, True)
+                    if e not in (keep or ())
+                    and (not isinstance(pos, dict) or pos.get(AUTO_FLAG, True))
                 ]:
                     devices.pop(eid, None)
                     removed += 1
@@ -1582,12 +1587,12 @@ class SpatialStore:
         if auto and eid in auto:
             auto.remove(eid)
 
-    async def _drop_stale(self, entity_ids: list[str]) -> None:
+    async def _drop_stale(self, entity_ids: list[str], keep: set[str] | None = None) -> None:
         if not entity_ids:
             # 空集合说明「这次拿不到实体」，不是「全都没了」：
             # 多空间下取错空间时会拿到空列表，不能借此把整栋楼的落位清空
             return
-        alive = set(entity_ids)
+        alive = set(entity_ids) | (keep or set())
         for floor in self.floors.values():
             for room in (floor.get("rooms") or {}).values():
                 devices = room.get("devices") or {}

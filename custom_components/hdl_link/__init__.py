@@ -26,7 +26,15 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 
 from . import websocket_api as hdl_ws
-from .const import CONF_ENTITIES, CONF_GW_ID, CONF_HOME_ID, CONF_SCENES, DOMAIN, MANUFACTURER
+from .const import (
+    CONF_ENTITIES,
+    CONF_GW_ID,
+    CONF_HOME_ID,
+    CONF_SCENES,
+    DOMAIN,
+    MANUFACTURER,
+    RETIRED_LABEL,
+)
 from .coordinator import HdlCoordinator
 from .protocol import LinkError
 from .vad_export import VadExporter
@@ -230,11 +238,6 @@ def _sid_of(registry_item) -> str:
     return parts[1] if len(parts) >= 3 else ""
 
 
-#: 取消勾选时被停用的实体都打这个标签：既能和用户自己停用的区分开，
-#: 也是空间清理时「这台还留着落位、等着勾回来」的判据
-RETIRED_LABEL = "hdl_link-retired"
-
-
 @callback
 def _async_prune_orphan_entities(hass: HomeAssistant, entry: ConfigEntry) -> int:
     """把配置条目里已经没有映射的实体停用（不是删除）。
@@ -288,6 +291,19 @@ def _async_restore_retired_entities(hass: HomeAssistant, entry: ConfigEntry) -> 
     return restored
 
 
+def _retired_entities(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
+    """这条条目下「暂时停用、等着勾回来」的实体，它们的落位要留着。"""
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    return {
+        item.entity_id
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if RETIRED_LABEL in (item.labels or set())
+    }
+
+
+@callback
 def _spatial_store(hass: HomeAssistant):
     """取共享的空间存储实例。
 
@@ -506,7 +522,7 @@ async def async_resync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> d
             entry_id=entry.entry_id,
         )
         result = await store.async_resync_space(
-            home_id, rows, bindings, sid_map, entity_ids, groups
+            home_id, rows, bindings, sid_map, entity_ids, groups, _retired_entities(hass, entry)
         )
     except Exception as err:  # noqa: BLE001 - 存储异常不能连累集成
         LOGGER.warning("重新整理空间失败: %s", err)
@@ -559,7 +575,7 @@ async def async_preview_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> 
             entry_id=entry.entry_id,
         )
         return await store.async_preview_resync(
-            home_id, rows, bindings, sid_map, entity_ids, groups
+            home_id, rows, bindings, sid_map, entity_ids, groups, _retired_entities(hass, entry)
         )
     except Exception as err:  # noqa: BLE001 - 预览失败按「没有可预览的内容」处理
         LOGGER.debug("整理预览计算失败: %s", err)

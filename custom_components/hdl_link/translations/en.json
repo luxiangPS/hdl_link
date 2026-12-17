@@ -199,7 +199,8 @@
       "resync_done": "Functions and scenes synced. The integration is reloading.",
       "no_functions": "No functions or scenes were found on the gateway.",
       "cannot_connect": "Cannot reach the gateway. Check the address and network, then retry.",
-      "space_unavailable": "Could not read the home layout from platform or gateway. Nothing was changed."
+      "space_unavailable": "Could not read the home layout from platform or gateway. Nothing was changed.",
+      "space_resync_done": "Space re-laid out. Rooms and device positions are updated."
     }
   }
 }
