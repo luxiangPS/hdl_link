@@ -51,6 +51,12 @@ FRONTEND_JS = "hdl-link-room-card.js"
 PANEL_PATH = "hdl-room"
 PANEL_ELEMENT = "hdl-link-room-panel"
 
+# 仪表盘（侧边栏「HDL 设备」）：删掉集成时把它里面的 HDL 卡片一起收走
+DASHBOARD_ID = "hdl_devices"
+DASHBOARD_URL = "hdl-devices"
+DASHBOARD_STORE = "lovelace_dashboards"
+DASHBOARDS_STORE_VERSION = 1
+
 SERVICE_BIND = "bind"
 SERVICE_SCENE_LIST = "scene_list"
 SERVICE_SCENE_BRIDGE = "scene_bridge"
@@ -435,8 +441,255 @@ def _sid_entity_map(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, list[s
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """配置条目（网关）被删除：把它的设备从空间视图里一起清掉。"""
+    """配置条目（网关）被删除：这条集成留下的东西一并收走。
+
+    - 空间视图里这台网关的设备（原有行为）
+    - 侧边栏「HDL 空间」面板（只在最后一条条目被删时收）
+    - 侧边栏「HDL 设备」仪表盘里指向本集成实体的卡片；卡片被摘空了连仪表盘一起删
+
+    实体注册表要等这个钩子跑完才清，所以先在这里把实体 id 记下来。
+    """
+    entities = _entry_entity_ids(hass, entry)
     await _async_purge_spatial(hass)
+
+    if hass.config_entries.async_entries(DOMAIN):
+        return  # 还有别的网关在用，面板与仪表盘继续留着
+
+    await _async_remove_panel(hass)
+    await _async_clean_dashboard(hass, entities)
+
+
+def _entry_entity_ids(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
+    """这条条目当前占着的实体 id。"""
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    return {
+        item.entity_id
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+
+
+async def _async_remove_panel(hass: HomeAssistant) -> None:
+    """摘掉侧边栏「HDL 空间」。"""
+    hass.data.pop(f"{DOMAIN}_panel_ready", None)
+    try:
+        from homeassistant.components import frontend
+
+        frontend.async_remove_panel(hass, PANEL_PATH)
+    except (ImportError, KeyError, ValueError) as err:  # noqa: BLE001
+        LOGGER.debug("移除 HDL 空间面板跳过: %s", err)
+
+
+def _card_entities(card) -> set[str]:
+    """卡片直接引用的实体（tile / entities / glance / entity_id 等写法都覆盖）。"""
+    found: set[str] = set()
+    if not isinstance(card, dict):
+        return found
+    if isinstance(card.get("entity"), str):
+        found.add(card["entity"])
+    for key in ("entity_id", "entities"):
+        value = card.get(key)
+        if isinstance(value, str):
+            found.add(value)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    found.add(item)
+                elif isinstance(item, dict) and isinstance(item.get("entity"), str):
+                    found.add(item["entity"])
+    return found
+
+
+def _strip_cards(cards: list, ours: set[str]) -> tuple[list, int]:
+    """递归摘掉引用本集成实体的卡片，返回 (剩下的卡片, 摘掉的项数)。"""
+    kept: list = []
+    removed = 0
+    for card in cards:
+        if not isinstance(card, dict):
+            kept.append(card)
+            continue
+        if isinstance(card.get("cards"), list):
+            inner, count = _strip_cards(card["cards"], ours)
+            removed += count
+            card = {**card, "cards": inner}
+        new_card, count = _prune_card(card, ours)
+        removed += count
+        if new_card is not None:
+            kept.append(new_card)
+    return kept, removed
+
+
+def _prune_card(card: dict, ours: set[str]) -> tuple[dict | None, int]:
+    """单实体卡片整张摘掉；entities 列表只摘我们那几项，别的保留。"""
+    for key in ("entity", "entity_id"):
+        value = card.get(key)
+        if isinstance(value, str) and value in ours:
+            return None, 1
+
+    entities = card.get("entities")
+    if not isinstance(entities, list):
+        return card, 0
+
+    kept: list = []
+    dropped = 0
+    for item in entities:
+        name = (
+            item
+            if isinstance(item, str)
+            else item.get("entity") if isinstance(item, dict) else None
+        )
+        if isinstance(name, str) and name in ours:
+            dropped += 1
+            continue
+        kept.append(item)
+    if not dropped:
+        return card, 0
+    if not kept:
+        return None, dropped
+    return {**card, "entities": kept}, dropped
+
+
+def _drop_dangling_headings(cards: list) -> list:
+    """一组卡片里只剩标题（heading）时，把标题也去掉，别留个孤零零的分区名。"""
+    has_content = any(
+        isinstance(card, dict)
+        and card.get("type") != "heading"
+        and not (isinstance(card.get("cards"), list) and not card["cards"])
+        for card in cards
+    )
+    if has_content:
+        return cards
+    return [
+        card
+        for card in cards
+        if not (isinstance(card, dict) and card.get("type") == "heading")
+    ]
+
+
+def _clean_dashboard_config(config: dict, ours: set[str]) -> int:
+    """就地清理仪表盘配置，返回摘掉的卡片数。"""
+    removed = 0
+    for view in config.get("views") or []:
+        if not isinstance(view, dict):
+            continue
+        if isinstance(view.get("cards"), list):
+            kept, count = _strip_cards(view["cards"], ours)
+            removed += count
+            view["cards"] = _drop_dangling_headings(kept)
+        for section in view.get("sections") or []:
+            if not isinstance(section, dict) or not isinstance(section.get("cards"), list):
+                continue
+            kept, count = _strip_cards(section["cards"], ours)
+            removed += count
+            section["cards"] = _drop_dangling_headings(kept)
+    return removed
+
+
+def _dashboard_has_entities(config: dict) -> bool:
+    """仪表盘里还有没有任何引用实体的卡片。"""
+    for view in config.get("views") or []:
+        if not isinstance(view, dict):
+            continue
+        for card in view.get("cards") or []:
+            if _card_entities(card):
+                return True
+        for section in view.get("sections") or []:
+            if not isinstance(section, dict):
+                continue
+            for card in section.get("cards") or []:
+                if _card_entities(card):
+                    return True
+    return False
+
+
+async def _async_clean_dashboard(hass: HomeAssistant, ours: set[str]) -> None:
+    """把「HDL 设备」仪表盘里属于本集成的卡片摘掉；摘空了连仪表盘一起删。"""
+    if not ours:
+        return
+    try:
+        from homeassistant.components.lovelace.const import LOVELACE_DATA
+    except ImportError:  # 没启 Lovelace
+        return
+
+    data = hass.data.get(LOVELACE_DATA)
+    dashboards = getattr(data, "dashboards", None) or {}
+    dashboard = dashboards.get(DASHBOARD_URL)
+    if dashboard is None:
+        return
+
+    try:
+        config = await dashboard.async_load(force=True)
+    except Exception as err:  # noqa: BLE001
+        LOGGER.debug("读取「HDL 设备」仪表盘失败: %s", err)
+        return
+    if not isinstance(config, dict):
+        return
+
+    removed = _clean_dashboard_config(config, ours)
+    if not removed:
+        return
+
+    if _dashboard_has_entities(config):
+        try:
+            await dashboard.async_save(config)
+        except Exception as err:  # noqa: BLE001
+            LOGGER.warning("保存「HDL 设备」仪表盘失败: %s", err)
+            return
+        LOGGER.info("已从「HDL 设备」仪表盘移除 %d 张 HDL 卡片", removed)
+        return
+
+    await _async_delete_dashboard(hass, dashboard)
+    LOGGER.info("「HDL 设备」仪表盘只剩 HDL 卡片，已随集成一起删除（%d 张）", removed)
+
+
+async def _async_delete_dashboard(hass: HomeAssistant, dashboard) -> None:
+    """删掉整个仪表盘：内容、侧边栏面板、以及 lovelace_dashboards 里的元数据。"""
+    try:
+        await dashboard.async_delete()
+    except Exception as err:  # noqa: BLE001
+        LOGGER.debug("删除「HDL 设备」仪表盘内容失败: %s", err)
+
+    try:
+        from homeassistant.components.lovelace.const import LOVELACE_DATA
+
+        data = hass.data.get(LOVELACE_DATA)
+        if data is not None:
+            data.dashboards.pop(DASHBOARD_URL, None)
+    except ImportError:
+        pass
+
+    try:
+        from homeassistant.components import frontend
+
+        frontend.async_remove_panel(hass, DASHBOARD_URL)
+    except (ImportError, KeyError, ValueError) as err:  # noqa: BLE001
+        LOGGER.debug("移除 HDL 设备仪表盘面板跳过: %s", err)
+
+    # 侧边栏条目来自 lovelace_dashboards，不摘掉的话重启后会再冒出来（空仪表盘）
+    try:
+        from homeassistant.helpers.storage import Store
+
+        store = Store(hass, DASHBOARDS_STORE_VERSION, DASHBOARD_STORE)
+        raw = await store.async_load()
+        items = (raw or {}).get("items") if isinstance(raw, dict) else None
+        if isinstance(items, list):
+            kept = [
+                item
+                for item in items
+                if not (
+                    isinstance(item, dict)
+                    and (
+                        item.get("id") == DASHBOARD_ID
+                        or item.get("url_path") == DASHBOARD_URL
+                    )
+                )
+            ]
+            if len(kept) != len(items):
+                raw["items"] = kept
+                await store.async_save(raw)
+    except Exception as err:  # noqa: BLE001
+        LOGGER.debug("清理仪表盘元数据失败: %s", err)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
