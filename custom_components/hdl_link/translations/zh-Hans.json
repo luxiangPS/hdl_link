@@ -54,7 +54,7 @@
       },
       "gateway": {
         "title": "第 2 / 3 步 · 选择网关",
-        "description": "{account_note}\n\n选择要接入的网关；要手填 IP 或换账号，就选下拉里的对应项。",
+        "description": "{account_note}\n\n从局域网扫描结果中选择要接入的网关。",
         "data": {
           "gateway": "发现到的网关",
           "note": "备注（可选，留空用网关名）"

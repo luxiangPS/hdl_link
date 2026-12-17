@@ -54,7 +54,7 @@
       },
       "gateway": {
         "title": "Step 2 of 3 - Choose a gateway",
-        "description": "{account_note}\n\nPick the gateway to add; to enter an IP manually or switch accounts, choose the matching item.",
+        "description": "{account_note}\n\nSelect the gateway to add from the LAN scan results.",
         "data": {
           "gateway": "Discovered gateways",
           "note": "Note (optional, defaults to the gateway name)"
