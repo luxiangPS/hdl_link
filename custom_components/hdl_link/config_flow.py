@@ -82,10 +82,10 @@ CLOUD_ERRORS = {
 # 快捷操作用「菜单」实现：菜单项点击即提交，页面立刻按新勾选刷新，
 # 不需要先选下拉再点一次提交（HA 的表单不会因为改下拉而重绘）。
 QUICK = "quick"
-QUICK_ALL_ENTITIES = "全选功能"
+QUICK_ALL_ENTITIES = "全选功能点"
 QUICK_ALL_SCENES = "全选场景"
-QUICK_ALL_BOTH = "全选功能与场景"
-QUICK_CLEAR_ENTITIES = "清除已选功能"
+QUICK_ALL_BOTH = "全选功能点与场景"
+QUICK_CLEAR_ENTITIES = "清除已选功能点"
 QUICK_CLEAR_SCENES = "清除已选场景"
 QUICK_CLEAR_ALL = "全部清除已选"
 QUICK_OPTIONS = (
@@ -608,16 +608,16 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         if self._bulk and self._clearing:
             kept = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._bulk)
             gone = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
-            hint = f"已按「{self._action}」更新：{kept}全选、{gone}已清空，现为 {n_e} 个功能、{n_s} 个场景。"
+            hint = f"已按「{self._action}」更新：{kept}全选、{gone}已清空，现为 {n_e} 个功能点、{n_s} 个场景。"
         elif self._clearing:
             names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
-            hint = f"已清除「{names}」：现为 {n_e} 个功能、{n_s} 个场景。"
+            hint = f"已清除「{names}」：现为 {n_e} 个功能点、{n_s} 个场景。"
         elif self._bulk:
-            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景。"
+            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能点、{n_s} 个场景。"
         else:
-            hint = f"当前已选 {n_e} 个功能、{n_s} 个场景。"
+            hint = f"当前已选 {n_e} 个功能点、{n_s} 个场景。"
             if not n_e and not n_s:
-                hint = "选「全部接入」一步完成；也可以只接功能、只接场景，或手动挑。"
+                hint = "选「全部接入」一步完成；也可以只接功能点、只接场景，或手动挑。"
         return {
             "host": self._info.host,
             "oid": self._info.oid,
@@ -925,14 +925,21 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 if old_oid and info.oid and info.oid != old_oid:
                     errors["base"] = "wrong_gateway"
                 else:
+                    title = f"{NAME} {info.name} ({info.host})"
+                    updates = {
+                        CONF_HOST: host,
+                        CONF_GW_ID: info.oid,
+                        CONF_GW_NAME: info.name,
+                    }
+                    if entry.update_listeners:
+                        # 条目上挂着 update listener 时，改完 data 它就会自动重载；
+                        # 再走 async_update_reload_and_abort 会触发 HA 的弃用告警（2026.12 起不再隐式重载）
+                        self.hass.config_entries.async_update_entry(
+                            entry, title=title, data={**entry.data, **updates}
+                        )
+                        return self.async_abort(reason="reconfigure_successful")
                     return self.async_update_reload_and_abort(
-                        entry,
-                        title=f"{NAME} {info.name} ({info.host})",
-                        data_updates={
-                            CONF_HOST: host,
-                            CONF_GW_ID: info.oid,
-                            CONF_GW_NAME: info.name,
-                        },
+                        entry, title=title, data_updates=updates
                     )
 
         return self.async_show_form(
@@ -1058,7 +1065,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
             }
             self.hass.config_entries.async_update_entry(entry, data=new_data)
             LOGGER.info(
-                "已同步 HDL 功能清单：%d 个功能、%d 个场景", len(entities), len(new_data[CONF_SCENES])
+                "已同步 HDL 功能点清单：%d 个功能点、%d 个场景", len(entities), len(new_data[CONF_SCENES])
             )
             return self.async_abort(reason="resync_done")
 
@@ -1208,15 +1215,15 @@ class HdlLinkOptionsFlow(OptionsFlow):
             gone = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
             hint = (
                 f"已按「{self._action}」更新：{kept}全选、{gone}已清空，"
-                f"保存后为 {n_e} 个功能、{n_s} 个场景。"
+                f"保存后为 {n_e} 个功能点、{n_s} 个场景。"
             )
         elif self._clearing:
             names = "、".join(FIELD_TITLES[k] for k in ("entities", "scenes") if k in self._clearing)
-            hint = f"已清除「{names}」：保存后剩 {n_e} 个功能、{n_s} 个场景。"
+            hint = f"已清除「{names}」：保存后剩 {n_e} 个功能点、{n_s} 个场景。"
         elif self._bulk:
-            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能、{n_s} 个场景。"
+            hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能点、{n_s} 个场景。"
         else:
-            hint = f"当前已选 {n_e} 个功能、{n_s} 个场景。"
+            hint = f"当前已选 {n_e} 个功能点、{n_s} 个场景。"
         if self._ghosts:
             names = [f.name for f in self._functions if f.sid in self._ghosts]
             shown = "、".join(names[:4]) + ("…" if len(names) > 4 else "")

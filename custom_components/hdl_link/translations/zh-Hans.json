@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "添加 HDL 网关",
-        "description": "三步完成：登录 HDL 账号 → 选择网关 → 勾选要接入的功能与场景。\n\n没登录时点「添加网关」会先带你登录：登录成功会把令牌保存在本机，随即自动搜索局域网里的 HDL 网关，不用再手动找。令牌有效期内再添加网关不会重复登录。"
+        "description": "三步完成：登录 HDL 账号 → 选择网关 → 勾选要接入的功能点与场景。\n\n没登录时点「添加网关」会先带你登录：登录成功会把令牌保存在本机，随即自动搜索局域网里的 HDL 网关，不用再手动找。令牌有效期内再添加网关不会重复登录。"
       },
       "manual": {
         "title": "手动输入网关 IP",
@@ -13,19 +13,19 @@
         }
       },
       "entities": {
-        "title": "第 3 / 3 步 · 选择功能与场景",
-        "description": "{host}（{oid}）共 {total} 个功能，其中 {supported} 个可接入，{unsupported} 个类型暂不支持；另有 {scene_count} 个场景。\n\n本地密钥：{key_state}\n\n{hint}",
+        "title": "第 3 / 3 步 · 选择功能点与场景",
+        "description": "{host}（{oid}）共 {total} 个功能点，其中 {supported} 个可接入，{unsupported} 个类型暂不支持；另有 {scene_count} 个场景。\n\n本地密钥：{key_state}\n\n{hint}",
         "menu_options": {
-          "bulk_finish_both": "全部接入（功能 + 场景）",
-          "bulk_finish_entities": "只接入功能",
+          "bulk_finish_both": "全部接入（功能点 + 场景）",
+          "bulk_finish_entities": "只接入功能点",
           "bulk_finish_scenes": "只接入场景",
           "bulk_pick": "手动挑选"
         },
         "sections": {
           "功能": {
-            "name": "功能（已选 {e_chosen}/{e_total}）",
+            "name": "功能点（已选 {e_chosen}/{e_total}）",
             "data": {
-              "entities": "勾选的功能"
+              "entities": "勾选的功能点"
             }
           },
           "场景": {
@@ -45,7 +45,7 @@
       },
       "reconfigure": {
         "title": "修改网关地址",
-        "description": "当前接入 {gw}（{host}，{count} 个功能）。网关换了 IP 或网段变更后，在这里改地址即可；集成会重新连接并校验网关身份，已接入的功能与实体不受影响。",
+        "description": "当前接入 {gw}（{host}，{count} 个功能点）。网关换了 IP 或网段变更后，在这里改地址即可；集成会重新连接并校验网关身份，已接入的功能点不受影响。",
         "data": {
           "host": "网关 IP"
         }
@@ -78,8 +78,8 @@
     },
     "error": {
       "cannot_connect": "无法连接该网关：请确认 IP 正确、网络互通并允许本地连接。",
-      "no_functions": "已连上网关，但网关内没有读到任何功能。请确认网关工程已配置设备功能。",
-      "no_selection": "请至少勾选一个功能。",
+      "no_functions": "已连上网关，但网关内没有读到任何功能点。请确认网关工程已配置设备功能。",
+      "no_selection": "请至少勾选一个功能点。",
       "need_host": "请从列表选择一台网关，或在「网关 IP 或网段」里填写地址。",
       "invalid_host": "填写的地址无法识别，请填 IP（如 192.168.1.10）或网段（如 192.168.1.0/24）。",
       "wrong_gateway": "这个地址上是另一台 HDL 网关（网关编号不一致）。请填写原网关的新地址，或改用「添加网关」接入这台新网关。",
@@ -95,39 +95,39 @@
     "abort": {
       "already_configured": "该网关已经完成接入。",
       "reconfigure_successful": "网关地址已更新，集成已重新加载。",
-      "resync_done": "功能与场景已同步，集成正在重新加载。",
-      "no_functions": "网关里没有读到任何功能或场景。"
+      "resync_done": "功能点与场景已同步，集成正在重新加载。",
+      "no_functions": "网关里没有读到任何功能点或场景。"
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "HDL LINK 选项",
-        "description": "网关 {host}，当前接入 {count} 个功能。选择要修改的内容：",
+        "description": "网关 {host}，当前接入 {count} 个功能点。选择要修改的内容：",
         "menu_options": {
           "cloud": "用 HDL 账号获取设备密钥",
-          "rescan": "同步新功能与场景",
+          "rescan": "同步新功能点与场景",
           "basic": "轮询与本地密钥",
           "vad": "无驱动反向控制（Studio / 面板可控 HA）"
         }
       },
       "rescan": {
-        "title": "同步新功能与场景",
-        "description": "重新读取网关 {host} 的清单：现有 {existing} 个已接入功能，本次发现 {total} 个可用功能、{scenes} 个场景，其中新增 {new} 项。\n勾选项即最终保留的功能与场景，取消勾选会移除对应实体；保存后集成自动重载。\n{hint}",
+        "title": "同步新功能点与场景",
+        "description": "重新读取网关 {host} 的清单：现有 {existing} 个已接入功能点，本次发现 {total} 个可用功能点、{scenes} 个场景，其中新增 {new} 项。\n勾选项即最终保留的功能点与场景，取消勾选会移除对应功能点；保存后集成自动重载。\n{hint}",
         "menu_options": {
-          "bulk_all_entities": "全选功能（清空场景）",
-          "bulk_all_scenes": "全选场景（清空功能）",
-          "bulk_all_both": "全选功能与场景",
-          "bulk_clear_entities": "清除已选功能",
+          "bulk_all_entities": "全选功能点（清空场景）",
+          "bulk_all_scenes": "全选场景（清空功能点）",
+          "bulk_all_both": "全选功能点与场景",
+          "bulk_clear_entities": "清除已选功能点",
           "bulk_clear_scenes": "清除已选场景",
           "bulk_clear_all": "全部清除已选",
           "bulk_pick": "手动逐个挑选"
         },
         "sections": {
           "功能": {
-            "name": "功能（已选 {e_chosen}/{e_total}）",
+            "name": "功能点（已选 {e_chosen}/{e_total}）",
             "data": {
-              "entities": "勾选的功能"
+              "entities": "勾选的功能点"
             }
           },
           "场景": {
@@ -181,11 +181,11 @@
       "cloud_error": "HDL 云端返回错误，请稍后重试",
       "cloud_rate_limited": "HDL 云端限流了，请等一会儿再试",
       "cloud_not_configured": "缺少云端签名凭据：请把凭据放在配置目录的 hdl_link_cloud.json",
-      "no_selection": "至少要勾选一个功能或场景，或者用「全部清除已选」明确清空。"
+      "no_selection": "至少要勾选一个功能点或场景，或者用「全部清除已选」明确清空。"
     },
     "abort": {
-      "resync_done": "功能与场景已同步，集成正在重新加载。",
-      "no_functions": "网关里没有读到任何功能或场景。",
+      "resync_done": "功能点与场景已同步，集成正在重新加载。",
+      "no_functions": "网关里没有读到任何功能点或场景。",
       "cannot_connect": "连不上网关，请检查地址和网络后重试。"
     }
   }
