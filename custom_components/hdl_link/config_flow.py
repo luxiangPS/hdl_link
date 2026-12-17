@@ -305,10 +305,11 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             self._found = await async_scan([])
 
         if user_input is not None:
-            if bool(user_input.get(BACK_FIELD)):
-                return await self.async_step_auth_cloud()
             self._note = str(user_input.get("note") or "").strip()[:48]
             picked = str(user_input.get("gateway") or "")
+            # 返回上一步做成下拉里的一项：选它提交就回登录页，不用再找一个开关
+            if picked == BACK_STEP:
+                return await self.async_step_auth_cloud()
             if picked == MANUAL_HOST:
                 return await self.async_step_manual()
             if not picked:
@@ -330,6 +331,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 label += f" · {gateway.model}"
             options.append(selector.SelectOptionDict(value=gateway.host, label=label))
         options.append(selector.SelectOptionDict(value=MANUAL_HOST, label="手动输入网关 IP / 网段"))
+        options.append(selector.SelectOptionDict(value=BACK_STEP, label="← 返回上一步（换账号重新登录）"))
 
         schema = vol.Schema(
             {
@@ -342,7 +344,6 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Optional("note", default=self._note): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
                 ),
-                vol.Optional(BACK_FIELD, default=False): selector.BooleanSelector(),
             }
         )
         return self.async_show_form(

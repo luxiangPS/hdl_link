@@ -10,7 +10,7 @@
         "description": "填 HDL 主网关（MGWIP / LINK 网关）的局域网 IP；跨网段时可填网段让集成逐个探测，例如 192.168.1.0/24。",
         "data": {
           "host": "网关 IP 或网段",
-          "back": "返回上一步（重新选网关）"
+          "back": "返回上一步（打开后点提交）"
         }
       },
       "entities": {
@@ -54,11 +54,10 @@
       },
       "gateway": {
         "title": "第 2 / 3 步 · 选择网关",
-        "description": "{account_note}\n\n选择要接入的网关；列表里没有就选「手动输入网关 IP / 网段」。",
+        "description": "{account_note}\n\n选择要接入的网关；要手填 IP 或换账号，就选下拉里的对应项。",
         "data": {
           "gateway": "发现到的网关",
-          "note": "备注（可选，留空用网关名）",
-          "back": "返回上一步（换账号重新登录）"
+          "note": "备注（可选，留空用网关名）"
         }
       },
       "auth_cloud": {

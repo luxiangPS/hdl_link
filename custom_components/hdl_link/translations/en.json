@@ -10,7 +10,7 @@
         "description": "Enter the LAN IP of the HDL main gateway (MGWIP / LINK gateway), or a subnet to probe, e.g. 192.168.1.0/24.",
         "data": {
           "host": "Gateway IP or subnet",
-          "back": "Back (choose another gateway)"
+          "back": "Back (turn it on, then submit)"
         }
       },
       "entities": {
@@ -54,11 +54,10 @@
       },
       "gateway": {
         "title": "Step 2 of 3 - Choose a gateway",
-        "description": "{account_note}\n\nPick the gateway to add. Not in the list? Choose 'Enter gateway IP / subnet'.",
+        "description": "{account_note}\n\nPick the gateway to add; to enter an IP manually or switch accounts, choose the matching item.",
         "data": {
           "gateway": "Discovered gateways",
-          "note": "Note (optional, defaults to the gateway name)",
-          "back": "Back (sign in with another account)"
+          "note": "Note (optional, defaults to the gateway name)"
         }
       },
       "auth_cloud": {
