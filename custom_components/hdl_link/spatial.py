@@ -29,10 +29,33 @@ DEFAULT_ROOM_HEIGHT = 2.8
 DEFAULT_FLOOR_ID = "f1"
 ROOM_GAP = 0.18
 
-# 云端空间只给名称和层级，不给尺寸：首次同步按这套默认值先铺开，用户在空间视图里再改
+# 云端空间只给名称和层级，不给尺寸：首次同步按房间类型给一套常见尺寸，用户在空间视图里再改
 CLOUD_ROOM_W = 3.6
 CLOUD_ROOM_D = 3.2
 CLOUD_ROW_COLS = 3
+
+# 房间类型 → 默认尺寸（宽, 深）。清一色方块会让整层比例失真，按类型给贴近实际的尺寸
+CLOUD_ROOM_SIZE: dict[str, tuple[float, float]] = {
+    "living": (5.2, 4.2),
+    "dining": (3.4, 3.0),
+    "master": (3.8, 3.4),
+    "bedroom": (3.6, 3.2),
+    "study": (3.0, 2.8),
+    "kitchen": (3.0, 2.6),
+    "bath": (2.4, 2.0),
+    "balcony": (3.0, 1.8),
+    "hall": (1.8, 3.6),
+    "storage": (2.2, 2.0),
+    "laundry": (2.6, 2.2),
+    "recreation": (4.0, 3.4),
+    "outdoor": (3.0, 2.6),
+}
+
+# 这些房间只收名字或绑定对得上的设备，不接收摊平的陌生设备（否则卫生间会变仓库）
+SMALL_ROOM_TYPES = {"bath", "storage", "balcony", "laundry"}
+
+# 自动落位的标记：重新整理时只动带这个标记的，用户手动摆过的位置一律保留
+AUTO_FLAG = "auto"
 
 # 实体域 → 默认贴附面。灯和风扇挂天花板，空调/开关上新墙，窗帘挂左墙。
 SURFACE_BY_DOMAIN: dict[str, str] = {
@@ -68,10 +91,13 @@ ROOM_KEYWORDS: dict[str, tuple[str, ...]] = {
     "bedroom": ("次卧", "客卧", "卧室", "bedroom", "儿童房"),
     "study": ("书房", "study", "工作间"),
     "kitchen": ("厨房", "kitchen", "餐厨"),
-    "bath": ("卫生间", "浴室", "洗手间", "主卫", "客卫", "bath"),
+    "bath": ("卫生间", "浴室", "洗手间", "主卫", "客卫", "公卫", "卫", "bath"),
     "balcony": ("阳台", "balcony"),
     "hall": ("走廊", "通道", "玄关", "过道", "hall"),
     "storage": ("储物", "储藏", "杂物", "衣帽间", "设备间", "工具间", "storage"),
+    "laundry": ("洗衣", "家政", "laundry"),
+    "recreation": ("休闲", "娱乐", "影音", "健身", "recreation"),
+    "outdoor": ("户外", "露台", "花园", "庭院", "outdoor"),
 }
 
 # 户型模板：每一行是从左到右的房间 (名称, 类型, 宽, 深)
@@ -190,6 +216,9 @@ def auto_layout(entity_ids: list[str], width: float, depth: float, height: float
                     "z": _r(-depth / 2 + 0.08),
                 }
 
+    # 打上自动落位标记：重新整理时只重排这些，用户手动摆过的位置保留
+    for item in layout.values():
+        item[AUTO_FLAG] = True
     return layout
 
 
@@ -226,8 +255,8 @@ def build_rooms(rows: list[list[tuple[str, str, float, float]]], height: float) 
 def build_cloud_space(rows: list[dict]) -> dict[str, Any]:
     """平台空间表（FLOOR / ROOM + parentId）→ 本地楼层与房间。
 
-    平台只给名称和层级，不给房间尺寸，所以每间房用同一套默认尺寸，
-    按 3 个一行铺开；房间名与楼层名直接沿用平台，用户在空间视图里可以再改。
+    平台只给名称和层级，不给房间尺寸：按房间类型套一套常见尺寸，
+    每层 3 间一行铺开；房间名与楼层名直接沿用平台，用户在空间视图里可以再改。
     每间房记住平台侧的 uid，后续按 uid 把设备对进来、避免重名房间串位。
     """
     floors_raw = [row for row in rows if str(row.get("roomType") or "").upper() == "FLOOR"]
@@ -251,6 +280,7 @@ def build_cloud_space(rows: list[dict]) -> dict[str, Any]:
                 parent_to_floor[parent] = fid
 
     counters = {fid: 0 for fid in order}
+    pending: dict[str, list[dict]] = {fid: [] for fid in order}
     for row in rooms_raw:
         # parentId 指向楼层；对不上就落到第一层，宁可位置不准也不丢房间
         fid = parent_to_floor.get(str(row.get("parentId") or "").strip()) or order[0]
@@ -258,22 +288,52 @@ def build_cloud_space(rows: list[dict]) -> dict[str, Any]:
         seq = counters[fid]
         rid = f"{fid}-r{seq}"
         name = _row_name(row) or f"房间 {seq}"
-        col = (seq - 1) % CLOUD_ROW_COLS
-        line = (seq - 1) // CLOUD_ROW_COLS
-        floors[fid]["rooms"][rid] = {
-            "id": rid,
-            "name": name,
-            "uid": _row_uid(row),
-            "type": _guess_type(name) or "room",
-            "w": CLOUD_ROOM_W,
-            "d": CLOUD_ROOM_D,
-            "h": DEFAULT_ROOM_HEIGHT,
-            "x": _r(col * (CLOUD_ROOM_W + ROOM_GAP) + CLOUD_ROOM_W / 2),
-            "z": _r(line * (CLOUD_ROOM_D + ROOM_GAP)),
-            "devices": {},
-        }
+        rtype = _guess_type(name) or "room"
+        width, depth = CLOUD_ROOM_SIZE.get(rtype, (CLOUD_ROOM_W, CLOUD_ROOM_D))
+        pending[fid].append(
+            {
+                "id": rid,
+                "name": name,
+                "uid": _row_uid(row),
+                "type": rtype,
+                "w": width,
+                "d": depth,
+                "h": DEFAULT_ROOM_HEIGHT,
+                "x": 0.0,
+                "z": 0.0,
+                "devices": {},
+            }
+        )
+
+    # 尺寸不一样了，位置要按实际宽深重算：每行各自累计宽度，行高取本行最深的房间
+    for fid in order:
+        _stack_rooms(pending[fid])
+        for room in pending[fid]:
+            floors[fid]["rooms"][room["id"]] = room
 
     return {"floors": floors, "order": order, "active": order[0] if order else None}
+
+
+def _stack_rooms(rooms: list[dict]) -> None:
+    """把一层的房间按 3 间一行重排坐标（原地改）：每行累计宽度，行高取本行最深那间。"""
+    if not rooms:
+        return
+    line_depth: dict[int, float] = {}
+    for index, room in enumerate(rooms):
+        line = index // CLOUD_ROW_COLS
+        line_depth[line] = max(line_depth.get(line, 0.0), float(room.get("d") or 0))
+    line_z: dict[int, float] = {}
+    cursor = 0.0
+    for line in sorted(line_depth):
+        line_z[line] = cursor
+        cursor += line_depth[line] + ROOM_GAP
+    line_x: dict[int, float] = {}
+    for index, room in enumerate(rooms):
+        line = index // CLOUD_ROW_COLS
+        width = float(room.get("w") or 0)
+        room["x"] = _r(line_x.get(line, 0.0) + width / 2)
+        room["z"] = _r(line_z[line])
+        line_x[line] = line_x.get(line, 0.0) + width + ROOM_GAP
 
 
 def _row_uid(row: dict) -> str:
@@ -836,6 +896,110 @@ class SpatialStore:
         await self.async_save()
         return {"added": added, "renamed": renamed, "placed": placed}
 
+    async def async_resync_space(
+        self,
+        home_id: Any,
+        rows: list[dict],
+        bindings: list[dict],
+        sid_map: dict[str, list[str]],
+        entity_ids: list[str] | None = None,
+        groups: dict[str, str] | None = None,
+    ) -> dict[str, int]:
+        """重新整理空间：房间跟着平台走，设备重新落位，手动摆过的位置保留。
+
+        和首次同步的区别：首次只补不搬，这里会把自动落位的设备摘下来重分，
+        房间还是旧默认方块的顺便换成按类型的尺寸。
+        """
+        await self.async_load()
+        result = {"added": 0, "renamed": 0, "placed": 0, "kept": 0, "parked": 0}
+        if not rows:
+            return result
+        result["kept"] = self._drop_auto_devices()
+        space, added, renamed = merge_cloud_space(rows, self._data)
+        if not space["floors"]:
+            return result
+        self._data["floors"] = space["floors"]
+        self._data["order"] = space["order"]
+        self._data["active"] = space["active"]
+        self._data.setdefault("parked", [])
+        self._refresh_room_sizes()
+        placed = self._apply_bindings(bindings, sid_map)
+        if entity_ids:
+            placed += await self._distribute(entity_ids, groups)
+        total = sum(len(floor.get("rooms") or {}) for floor in space["floors"].values())
+        self._data["cloud"] = {
+            "home_id": str(home_id),
+            "rooms": total,
+            "added": added,
+            "renamed": renamed,
+            "placed": placed,
+        }
+        await self.async_save()
+        return {
+            "added": added,
+            "renamed": renamed,
+            "placed": placed,
+            "kept": result["kept"],
+            "parked": len(self._data.get("parked") or []),
+            "rooms": total,
+        }
+
+    def _drop_auto_devices(self) -> int:
+        """摘掉自动落位的设备，返回摘掉的台数。
+
+        带自动标记的、以及没有标记的老数据都算自动（老版本没写标记）；
+        用户手动摆过的位置写了 auto=False，一律保留。
+        """
+        removed = 0
+        for floor in self.floors.values():
+            for room in (floor.get("rooms") or {}).values():
+                devices = room.get("devices") or {}
+                for eid in [
+                    e
+                    for e, pos in devices.items()
+                    if not isinstance(pos, dict) or pos.get(AUTO_FLAG, True)
+                ]:
+                    devices.pop(eid, None)
+                    removed += 1
+                # 设备空了别留下悬空的自动家具位置
+                if not devices:
+                    room["devices"] = {}
+        return removed
+
+    def _refresh_room_sizes(self) -> int:
+        """把还是旧默认方块（3.6×3.2）的房间换成按类型给的尺寸，改过的楼层重铺坐标。
+
+        用户自己调过尺寸的房间不动，免得把人家摆好的户型再打散。
+        """
+        changed_floors: set[str] = set()
+        count = 0
+        for fid, floor in self.floors.items():
+            for room in (floor.get("rooms") or {}).values():
+                try:
+                    width = float(room.get("w") or 0)
+                    depth = float(room.get("d") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if abs(width - CLOUD_ROOM_W) > 0.01 or abs(depth - CLOUD_ROOM_D) > 0.01:
+                    continue
+                room_type = str(room.get("type") or "")
+                # 早先同步的房间类型是兜底的 room，按名字重新认一次（公卫 / 洗衣房 / 户外）
+                if room_type in ("", "room"):
+                    guessed = _guess_type(str(room.get("name") or ""))
+                    if guessed:
+                        room_type = guessed
+                        room["type"] = guessed
+                size = CLOUD_ROOM_SIZE.get(room_type)
+                if not size:
+                    continue
+                room["w"], room["d"] = size
+                changed_floors.add(fid)
+                count += 1
+        for fid in changed_floors:
+            rooms = list(((self.floors.get(fid) or {}).get("rooms") or {}).values())
+            _stack_rooms(rooms)
+        return count
+
     def _apply_bindings(self, bindings: list[dict], sid_map: dict[str, list[str]]) -> int:
         """按房间绑定关系落位设备，返回新落位的设备数。"""
         sids_by_room = binding_sids(bindings)
@@ -875,7 +1039,9 @@ class SpatialStore:
             for index, entity_id in enumerate(fresh):
                 if index >= len(positions):
                     break
-                devices[entity_id] = positions[index]
+                pos = dict(positions[index])
+                pos[AUTO_FLAG] = True
+                devices[entity_id] = pos
                 placed += 1
         return placed
 
@@ -914,6 +1080,7 @@ class SpatialStore:
         # 全塞进第一间会让 3D 视图一个房间挤上百个设备
         load = {room["id"]: len(room.get("devices") or {}) for room in rooms}
         done: set[str] = set()
+        to_park: list[str] = []
         for eid in missing:
             if eid in done:
                 continue
@@ -934,17 +1101,37 @@ class SpatialStore:
                 if target:
                     break
             if not target:
+                # 场景按钮是动作，不是设备：名字里没有房间就别乱塞，收进设备库
+                if eid.startswith("button."):
+                    to_park.extend(members)
+                    continue
                 # 看不出位置的：摊到全楼最空的房间，但每间最多再收 SPREAD_CAP 台，
-                # 免得一层不常用的房间被塞成仓库、其余房间空着
+                # 卫生间 / 储物间 / 阳台不接收陌生设备，免得变成仓库
                 pool = rooms
                 if hint_floor:
                     pool = [room for room in rooms if floor_of.get(room["id"]) == hint_floor] or rooms
+                candidates = [
+                    room for room in pool if str(room.get("type") or "") not in SMALL_ROOM_TYPES
+                ]
+                if not candidates:
+                    candidates = [
+                        room
+                        for room in rooms
+                        if str(room.get("type") or "") not in SMALL_ROOM_TYPES
+                    ]
+                if not candidates:
+                    to_park.extend(members)
+                    continue
+
                 def _size(room: dict) -> int:
                     return load[room["id"]] + len(buckets[room["id"]])
-                roomy = [room for room in pool if _size(room) < SPREAD_CAP]
-                target = min(roomy or pool, key=_size)["id"]
+
+                roomy = [room for room in candidates if _size(room) < SPREAD_CAP]
+                target = min(roomy or candidates, key=_size)["id"]
             buckets[target].extend(members)
 
+        if to_park:
+            self._data["parked"] = sorted(parked | set(to_park))
         for room in rooms:
             eids = buckets.get(room["id"]) or []
             if not eids:
@@ -1182,12 +1369,14 @@ class SpatialStore:
                 for room in (floor.get("rooms") or {}).values():
                     if room is not target:
                         (room.get("devices") or {}).pop(eid, None)
-            target.setdefault("devices", {})[eid] = {
-                "surface": surface,
-                "x": _r(item.get("x", 0)),
-                "y": _r(item.get("y", 1.5)),
-                "z": _r(item.get("z", 0)),
-            }
+                target.setdefault("devices", {})[eid] = {
+                    "surface": surface,
+                    "x": _r(item.get("x", 0)),
+                    "y": _r(item.get("y", 1.5)),
+                    "z": _r(item.get("z", 0)),
+                    # 手动摆的位置：重新整理空间时保留
+                    AUTO_FLAG: False,
+                }
             # 手动放回来的设备，从「待摆」清单里摘掉
             parked = self._data.get("parked") or []
             if eid in parked:

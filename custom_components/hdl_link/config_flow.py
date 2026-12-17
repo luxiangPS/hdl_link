@@ -986,11 +986,31 @@ class HdlLinkOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_show_menu(
             step_id="init",
-            menu_options=["cloud", "rescan", "basic", "vad"],
+            menu_options=["cloud", "rescan", "space", "basic", "vad"],
             description_placeholders={
                 "host": str(self.config_entry.data.get(CONF_HOST, "")),
                 "count": str(len(self.config_entry.data.get(CONF_ENTITIES, []))),
             },
+        )
+
+    # ---------------------------------------------------------------- 重新整理空间
+    async def async_step_space(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """按平台空间表重排：自动落位的设备重新分房，用户手摆的保留。"""
+        placeholders = {
+            "host": str(self.config_entry.data.get(CONF_HOST, "")),
+            "count": str(len(self.config_entry.data.get(CONF_ENTITIES, []))),
+        }
+        if user_input is not None:
+            from . import async_resync_cloud_space
+
+            result = await async_resync_cloud_space(self.hass, self.config_entry)
+            if not result:
+                return self.async_abort(reason="cannot_connect")
+            return self.async_abort(reason="space_resync_done")
+        return self.async_show_form(
+            step_id="space",
+            data_schema=vol.Schema({}),
+            description_placeholders=placeholders,
         )
 
     # ---------------------------------------------------------------- 同步清单

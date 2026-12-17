@@ -296,16 +296,10 @@ async def _async_purge_spatial(hass: HomeAssistant) -> int:
     return removed
 
 
-async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """首次接入：按住宅把楼层房间和设备归属同步进来。
-
-    空间以平台为准（登录后按住宅拉）：平台没有记录时才退到网关直读。
-    「哪个设备在哪间房」两边都取一遍：平台设备表带房间 uid，网关的房间绑定
-    关系更新更及时；两处都没有归属的设备，按名字分一次房，不让它堆在设备库。
-    首次同步是合并：房间名跟随平台，尺寸、坐标和用户摆好的设备都保留。
-    - 没登录平台 / 没有 homeId：跳过平台这一步，网关侧照常同步
-    - 任何失败只记日志，绝不阻断网关连接
-    """
+async def _async_collect_space(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> tuple[str, list[dict], list[dict], dict[str, list[str]], list[str], dict[str, str]] | None:
+    """拉平台与网关的空间表、设备归属，供首次同步与重新整理共用。"""
     from .cloud import (
         HdlCloudError,
         async_load_session,
@@ -313,7 +307,6 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
         bindings_from_devices,
         room_refs,
     )
-    from .spatial import SpatialStore
 
     await async_warm_credentials(hass)
 
@@ -321,7 +314,7 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
     gateway = getattr(coordinator, "gateway", None)
     if gateway is None:
         LOGGER.debug("网关尚未连接，跳过空间同步")
-        return
+        return None
 
     home_id = str(entry.data.get(CONF_HOME_ID) or entry.data.get(CONF_GW_ID) or "").strip()
     platform_home = entry.data.get(CONF_HOME_ID)
@@ -341,7 +334,7 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
             LOGGER.debug("从网关读取空间表失败: %s", err)
     if not rows:
         LOGGER.debug("平台与网关都没有空间记录，跳过空间同步")
-        return
+        return None
 
     sid_map = _sid_entity_map(hass, entry)
     bindings: list[dict] = []
@@ -350,7 +343,7 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
         try:
             devices = await client.async_devices(platform_home)
         except HdlCloudError as err:
-            LOGGER.debug("从平台读取设备归属失败: %s %s", err.code, err.message)
+            LOGGER.warning("从平台读取设备归属失败: %s %s", err.code, err.message)
         else:
             bindings = bindings_from_devices(devices, room_refs(rows))
             groups = _device_groups(devices, sid_map)
@@ -364,8 +357,28 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
     if gateway_bindings:
         bindings = _merge_bindings(bindings, gateway_bindings)
 
-    store = SpatialStore(hass)
     entity_ids = [eid for ids in sid_map.values() for eid in ids]
+    return home_id, rows, bindings, sid_map, entity_ids, groups
+
+
+async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """首次接入：按住宅把楼层房间和设备归属同步进来。
+
+    空间以平台为准（登录后按住宅拉）：平台没有记录时才退到网关直读。
+    「哪个设备在哪间房」两边都取一遍：平台设备表带房间 uid，网关的房间绑定
+    关系更新更及时；两处都没有归属的设备，按名字分一次房，不让它堆在设备库。
+    首次同步是合并：房间名跟随平台，尺寸、坐标和用户摆好的设备都保留。
+    - 没登录平台 / 没有 homeId：跳过平台这一步，网关侧照常同步
+    - 任何失败只记日志，绝不阻断网关连接
+    """
+    from .spatial import SpatialStore
+
+    collected = await _async_collect_space(hass, entry)
+    if collected is None:
+        return
+    home_id, rows, bindings, sid_map, entity_ids, groups = collected
+
+    store = SpatialStore(hass)
     try:
         result = await store.async_sync_space(
             home_id, rows, bindings, sid_map, entity_ids, groups
@@ -383,6 +396,36 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
         )
     else:
         LOGGER.debug("住宅空间与本地一致，无需改动")
+    if bindings and not result["placed"]:
+        # 平台设备表没有房间归属、网关绑定又是旧编号时走到这里
+        LOGGER.info("平台与网关都没有可用的房间归属，设备按名称分房")
+
+
+async def async_resync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, int]:
+    """用户点「重新整理空间」：重拉空间表，自动落位的设备重新分房，手摆的保留。"""
+    from .spatial import SpatialStore
+
+    collected = await _async_collect_space(hass, entry)
+    if collected is None:
+        return {}
+    home_id, rows, bindings, sid_map, entity_ids, groups = collected
+
+    store = SpatialStore(hass)
+    try:
+        result = await store.async_resync_space(
+            home_id, rows, bindings, sid_map, entity_ids, groups
+        )
+    except Exception as err:  # noqa: BLE001 - 存储异常不能连累集成
+        LOGGER.warning("重新整理空间失败: %s", err)
+        return {}
+    LOGGER.info(
+        "重新整理空间完成：房间 %d 间，摘掉 %d 个自动落位设备，重放 %d 个，设备库留 %d 个",
+        result.get("rooms") or len(rows),
+        result.get("kept", 0),
+        result.get("placed", 0),
+        result.get("parked", 0),
+    )
+    return result
 
 
 def _merge_bindings(platform: list[dict], gateway_items: list[dict]) -> list[dict]:
