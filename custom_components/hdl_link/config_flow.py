@@ -976,6 +976,9 @@ class HdlLinkOptionsFlow(OptionsFlow):
         self._initialized = False
         # 指向已不存在物理模块的功能点 sid：同步时默认不接入，避免又造一批幽灵实体
         self._ghosts: set[str] = set()
+        # 取消勾选走两步：先把影响摊开给用户看，确认后才写进配置
+        self._pending: tuple[list[str], list[str]] | None = None
+        self._gone: dict[str, Any] = {}
         self._cloud_account = ""
         self._cloud_password = ""
         self._cloud_client: HdlCloud | None = None
@@ -995,11 +998,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
 
     # ---------------------------------------------------------------- 重新整理空间
     async def async_step_space(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """按平台空间表重排：自动落位的设备重新分房，用户手摆的保留。"""
-        placeholders = {
-            "host": str(self.config_entry.data.get(CONF_HOST, "")),
-            "count": str(len(self.config_entry.data.get(CONF_ENTITIES, []))),
-        }
+        """按平台空间表重排：先算一遍会动多少，确认后再落盘。"""
         if user_input is not None:
             from . import async_resync_cloud_space
 
@@ -1007,10 +1006,27 @@ class HdlLinkOptionsFlow(OptionsFlow):
             if not result:
                 return self.async_abort(reason="cannot_connect")
             return self.async_abort(reason="space_resync_done")
+
+        from . import async_preview_cloud_space
+
+        preview = await async_preview_cloud_space(self.hass, self.config_entry)
+        if not preview:
+            return self.async_abort(reason="space_unavailable")
+        names = preview.get("renamed_names") or []
         return self.async_show_form(
             step_id="space",
             data_schema=vol.Schema({}),
-            description_placeholders=placeholders,
+            description_placeholders={
+                "host": str(self.config_entry.data.get(CONF_HOST, "")),
+                "rooms": str(preview.get("rooms", 0)),
+                "added": str(preview.get("added", 0)),
+                "renamed": str(preview.get("renamed", 0)),
+                "renamed_names": ("（" + "、".join(names) + "）") if names else "",
+                "kept": str(preview.get("kept", 0)),
+                "moved": str(preview.get("moved", 0)),
+                "parked": str(preview.get("parked", 0)),
+                "parked_before": str(preview.get("parked_before", 0)),
+            },
         )
 
     # ---------------------------------------------------------------- 同步清单
@@ -1074,20 +1090,13 @@ class HdlLinkOptionsFlow(OptionsFlow):
                     errors={"base": "no_selection"},
                     description_placeholders=placeholders,
                 )
-            entities = build_entities(self._functions, picked)
-            new_data = {
-                **entry.data,
-                CONF_HOST: self._info.host if self._info else data.get(CONF_HOST),
-                CONF_GW_ID: (self._info.oid if self._info else data.get(CONF_GW_ID)) or data.get(CONF_GW_ID),
-                CONF_GW_NAME: (self._info.name if self._info else data.get(CONF_GW_NAME)) or data.get(CONF_GW_NAME),
-                CONF_ENTITIES: entities,
-                CONF_SCENES: build_scenes(self._scenes, scenes),
-            }
-            self.hass.config_entries.async_update_entry(entry, data=new_data)
-            LOGGER.info(
-                "已同步 HDL 功能点清单：%d 个功能点、%d 个场景", len(entities), len(new_data[CONF_SCENES])
-            )
-            return self.async_abort(reason="resync_done")
+            gone = self._dropped(existing, existing_scenes, picked, scenes)
+            if gone["entities"] or gone["scenes"]:
+                # 取消勾选等于停用一批设备：写盘前先把"会少哪些"摆出来
+                self._pending = (picked, scenes)
+                self._gone = gone
+                return await self.async_step_rescan_confirm()
+            return await self._async_apply_rescan(picked, scenes)
 
         if not supported and not scene_options:
             return self.async_abort(reason="no_functions")
@@ -1097,6 +1106,96 @@ class HdlLinkOptionsFlow(OptionsFlow):
             menu_options=list(MENU_OPTIONS),
             description_placeholders=placeholders,
         )
+
+    def _dropped(
+        self,
+        existing: set[str],
+        existing_scenes: set[str],
+        picked: list[str],
+        scenes: list[str],
+    ) -> dict[str, Any]:
+        """这次保存会让哪些已接入的功能点 / 场景下线。
+
+        幽灵功能点（所属模块已不在工程里）默认就不勾选，它们自动下线是常规清理，
+        不拿来打扰用户；只有用户主动取消的勾选才需要确认。
+        """
+        keep_e = {str(s) for s in picked}
+        gone_e = sorted((existing - keep_e) - self._ghosts)
+        gone_s = sorted(existing_scenes - {str(s) for s in scenes})
+        names_e = [entity_label(f) for f in self._functions if f.sid in set(gone_e)][:6]
+        names_s = [
+            str(s.get("name") or s.get("sid"))
+            for s in self._scenes
+            if str(s.get("sid")) in set(gone_s)
+        ][:6]
+        return {
+            "entities": gone_e,
+            "scenes": gone_s,
+            "entity_names": names_e,
+            "scene_names": names_s,
+        }
+
+    async def async_step_rescan_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """停用前的影响确认：看清会少什么、能怎么回来，再决定保存。"""
+        gone = self._gone or {}
+        names_e = "、".join(gone.get("entity_names") or [])
+        names_s = "、".join(gone.get("scene_names") or [])
+        rest_e = len(gone.get("entities") or []) - len(gone.get("entity_names") or [])
+        rest_s = len(gone.get("scenes") or []) - len(gone.get("scene_names") or [])
+        if rest_e > 0:
+            names_e += f" 等 {len(gone.get('entities') or [])} 个"
+        if rest_s > 0:
+            names_s += f" 等 {len(gone.get('scenes') or [])} 个"
+        return self.async_show_menu(
+            step_id="rescan_confirm",
+            menu_options={
+                "apply_rescan": "确认：停用这些设备并保存",
+                "rescan": "返回修改勾选",
+            },
+            description_placeholders={
+                "n_entities": str(len(gone.get("entities") or [])),
+                "n_scenes": str(len(gone.get("scenes") or [])),
+                "entities": names_e or "—",
+                "scenes": names_s or "—",
+            },
+        )
+
+    async def async_step_apply_rescan(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if self._pending is None:
+            # 直接进来（没经过勾选确认）时不能写空清单，否则会把全部设备停用
+            return await self.async_step_rescan()
+        picked, scenes = self._pending
+        self._pending = None
+        self._gone = {}
+        return await self._async_apply_rescan(picked, scenes)
+
+    async def _async_apply_rescan(
+        self, picked: list[str], scenes: list[str]
+    ) -> ConfigFlowResult:
+        entry = self.config_entry
+        data = self._merged()
+        entities = build_entities(self._functions, picked)
+        new_data = {
+            **entry.data,
+            CONF_HOST: self._info.host if self._info else data.get(CONF_HOST),
+            CONF_GW_ID: (self._info.oid if self._info else data.get(CONF_GW_ID))
+            or data.get(CONF_GW_ID),
+            CONF_GW_NAME: (self._info.name if self._info else data.get(CONF_GW_NAME))
+            or data.get(CONF_GW_NAME),
+            CONF_ENTITIES: entities,
+            CONF_SCENES: build_scenes(self._scenes, scenes),
+        }
+        self.hass.config_entries.async_update_entry(entry, data=new_data)
+        LOGGER.info(
+            "已同步 HDL 功能点清单：%d 个功能点、%d 个场景",
+            len(entities),
+            len(new_data[CONF_SCENES]),
+        )
+        return self.async_abort(reason="resync_done")
 
     # ------------------------------------------------------ 菜单里的批量动作
     async def async_step_bulk_pick(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

@@ -113,7 +113,7 @@
       },
       "rescan": {
         "title": "Sync new functions and scenes",
-        "description": "Re-read the list from gateway {host}: {existing} function(s) currently added, {total} available, {scenes} scene(s), {new} new item(s).\nWhat you leave checked is kept, unchecked items are removed. The integration reloads after saving.\n{hint}",
+        "description": "Re-read the list from gateway {host}: {existing} function(s) currently added, {total} available, {scenes} scene(s), {new} new item(s).\nWhat you leave checked is kept; unchecked items are disabled (re-check to restore), and you will see what is affected before saving.\n{hint}",
         "menu_options": {
           "bulk_all_entities": "Select all functions (clear scenes)",
           "bulk_all_scenes": "Select all scenes (clear functions)",
@@ -166,6 +166,18 @@
           "account": "HDL account (phone / e-mail)",
           "password": "HDL password"
         }
+      },
+      "space": {
+        "title": "Re-layout space",
+        "description": "Re-layout rooms and devices from the platform home layout. Before you submit:\n- {rooms} room(s) after the tidy-up (new {added}, renamed {renamed}{renamed_names})\n- {kept} device(s) re-distributed, {moved} of them change room\n- Device library {parked_before} → {parked}\nPositions you placed by hand are always kept. Click submit to start."
+      },
+      "rescan_confirm": {
+        "title": "Disable these devices?",
+        "description": "After saving, {n_entities} function(s) and {n_scenes} scene(s) stop being used:\nFunctions: {entities}\nScenes: {scenes}\n\nThey are not deleted: entity_id, name, icon, area and history are kept, and their position in the floor plan stays. Re-check them to restore in place. The integration reloads after you confirm.",
+        "menu_options": {
+          "apply_rescan": "Yes, disable and save",
+          "rescan": "Back to selection"
+        }
       }
     },
     "error": {
@@ -186,7 +198,8 @@
     "abort": {
       "resync_done": "Functions and scenes synced. The integration is reloading.",
       "no_functions": "No functions or scenes were found on the gateway.",
-      "cannot_connect": "Cannot reach the gateway. Check the address and network, then retry."
+      "cannot_connect": "Cannot reach the gateway. Check the address and network, then retry.",
+      "space_unavailable": "Could not read the home layout from platform or gateway. Nothing was changed."
     }
   }
-}
+}

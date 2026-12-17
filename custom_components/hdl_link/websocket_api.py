@@ -58,14 +58,25 @@ def async_register(hass: HomeAssistant) -> SpatialStore:
     return store
 
 
+def _live(item) -> bool:
+    """启用中的实体才上界面。
+
+    取消勾选改成停用（不删）之后，注册表里会留着一批 disabled 条目；
+    它们还带着旧落位，但不能当成"房间里的设备"显示出来。
+    """
+    return getattr(item, "disabled_by", None) is None
+
+
 @callback
 def _entry_entity_ids(hass: HomeAssistant) -> list[str]:
-    """当前所有 HDL LINK 配置条目下的实体。"""
+    """当前所有 HDL LINK 配置条目下启用中的实体。"""
     registry = er.async_get(hass)
     entity_ids: list[str] = []
     for entry in hass.config_entries.async_entries(DOMAIN):
         entity_ids.extend(
-            item.entity_id for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+            item.entity_id
+            for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+            if _live(item)
         )
     return sorted(set(entity_ids))
 
@@ -95,7 +106,9 @@ def _site_entity_ids(hass: HomeAssistant, store: SpatialStore) -> list[str]:
     entity_ids: list[str] = []
     for entry_id in entry_ids:
         entity_ids.extend(
-            item.entity_id for item in er.async_entries_for_config_entry(registry, entry_id)
+            item.entity_id
+            for item in er.async_entries_for_config_entry(registry, entry_id)
+            if _live(item)
         )
     return sorted(set(entity_ids))
 
@@ -126,10 +139,12 @@ async def _use_requested_site(store: SpatialStore, msg) -> None:
             )
 
 
-def _device_rows(hass: HomeAssistant, store: SpatialStore) -> list[dict]:
+def _device_rows(hass: HomeAssistant, store: SpatialStore, allowed: set[str]) -> list[dict]:
     rows: list[dict] = []
     states = hass.states
     for entity_id, (room_id, pos) in store.all_devices().items():
+        if entity_id not in allowed:
+            continue
         state = states.get(entity_id)
         name = state.attributes.get("friendly_name") if state else None
         rows.append(
@@ -168,7 +183,8 @@ def _site_online(hass: HomeAssistant, store: SpatialStore) -> bool | None:
 
 def _payload(hass: HomeAssistant, store: SpatialStore) -> dict:
     entity_ids = _site_entity_ids(hass, store)
-    placed = store.all_devices()
+    allowed = set(entity_ids)
+    placed = {eid: pos for eid, pos in store.all_devices().items() if eid in allowed}
     unplaced = []
     for eid in entity_ids:
         if eid in placed:
@@ -200,7 +216,7 @@ def _payload(hass: HomeAssistant, store: SpatialStore) -> dict:
         ],
         "floor": store.floor_payload(),
         "all_rooms": store.all_rooms_payload(),
-        "devices": _device_rows(hass, store),
+        "devices": _device_rows(hass, store, allowed),
         "unplaced": unplaced,
     }
 
@@ -240,6 +256,7 @@ async def ws_get(hass: HomeAssistant, connection, msg) -> None:
         ],
     }
 )
+@websocket_api.require_admin
 @websocket_api.async_response
 @_with_site
 async def ws_set(hass: HomeAssistant, connection, msg) -> None:
@@ -257,6 +274,7 @@ async def ws_set(hass: HomeAssistant, connection, msg) -> None:
         vol.Optional("floors", default=1): vol.Coerce(int),
     }
 )
+@websocket_api.require_admin
 @websocket_api.async_response
 @_with_site
 async def ws_template(hass: HomeAssistant, connection, msg) -> None:
@@ -275,6 +293,7 @@ async def ws_template(hass: HomeAssistant, connection, msg) -> None:
         vol.Optional("name"): str,
     }
 )
+@websocket_api.require_admin
 @websocket_api.async_response
 @_with_site
 async def ws_floor(hass: HomeAssistant, connection, msg) -> None:
@@ -306,6 +325,7 @@ async def ws_floor(hass: HomeAssistant, connection, msg) -> None:
         vol.Optional("furn_rot"): vol.Coerce(int),
     }
 )
+@websocket_api.require_admin
 @websocket_api.async_response
 @_with_site
 async def ws_room(hass: HomeAssistant, connection, msg) -> None:
@@ -353,6 +373,7 @@ async def ws_layout_export(hass: HomeAssistant, connection, msg) -> None:
         vol.Optional("move_devices", default=True): bool,
     }
 )
+@websocket_api.require_admin
 @websocket_api.async_response
 @_with_site
 async def ws_layout_import(hass: HomeAssistant, connection, msg) -> None:
@@ -402,6 +423,10 @@ async def ws_site(hass: HomeAssistant, connection, msg) -> None:
     store: SpatialStore = hass.data[DATA_SPATIAL]
     await store.async_load()
     if msg["action"] == "rename":
+        # 改名会改所有人看到的空间名，只有管理员能动；切换只影响自己的视图
+        if not getattr(getattr(connection, "user", None), "is_admin", False):
+            connection.send_error(msg["id"], "unauthorized", "只有管理员可以重命名空间")
+            return
         name = await store.async_rename_site(msg.get("name") or "")
         if not name:
             connection.send_error(msg["id"], "invalid_name", "空间名不能为空")

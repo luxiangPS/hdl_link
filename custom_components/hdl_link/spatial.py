@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from datetime import datetime, timezone
 from typing import Any
@@ -1264,6 +1265,93 @@ class SpatialStore:
             "parked": len(self._data.get("parked") or []),
             "rooms": total,
         }
+
+    async def async_preview_resync(
+        self,
+        home_id: Any,
+        rows: list[dict],
+        bindings: list[dict],
+        sid_map: dict[str, list[str]],
+        entity_ids: list[str] | None = None,
+        groups: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """只算不落盘：这次整理会带来什么变化。
+
+        做法是拿一份深拷贝跑完整流程，跑完把快照还回去。用户点确认之前，
+        存储里一个字节都不改；界面上先看到"会搬几台、会进库几台"再决定。
+        """
+        await self.async_load()
+        empty = {
+            "added": 0,
+            "renamed": 0,
+            "renamed_names": [],
+            "kept": 0,
+            "sizes": 0,
+            "placed": 0,
+            "moved": 0,
+            "parked": 0,
+            "parked_before": 0,
+            "rooms": 0,
+        }
+        if not rows:
+            return empty
+        snapshot = self._data
+        clone = copy.deepcopy(snapshot)
+        self._data = clone
+        try:
+            before = self._membership()
+            names_before = self._room_names()
+            auto = self._drop_auto_devices()
+            space, added, renamed = merge_cloud_space(rows, clone)
+            if not space["floors"]:
+                return empty
+            clone["floors"] = space["floors"]
+            clone["order"] = space["order"]
+            clone["active"] = space["active"]
+            clone.setdefault("parked", [])
+            sizes = self._refresh_room_sizes()
+            placed = self._apply_bindings(bindings, sid_map)
+            if entity_ids:
+                placed += await self._distribute(entity_ids, groups)
+            after = self._membership()
+            names_after = self._room_names()
+            moved = sum(1 for eid, rid in after.items() if before.get(eid) not in (None, rid))
+            renamed_names = [
+                names_after[rid]
+                for rid, name in names_after.items()
+                if rid in names_before and names_before[rid] != name
+            ][:5]
+            return {
+                "added": added,
+                "renamed": renamed,
+                "renamed_names": renamed_names,
+                "kept": auto,
+                "sizes": sizes,
+                "placed": placed,
+                "moved": moved,
+                "parked": len(clone.get("parked") or []),
+                "parked_before": len(snapshot.get("parked") or []),
+                "rooms": sum(len(f.get("rooms") or {}) for f in space["floors"].values()),
+            }
+        finally:
+            # 无论中间怎么退出，都要把原始数据还回来
+            self._data = snapshot
+
+    def _membership(self) -> dict[str, str]:
+        """实体 → 它当前所在的房间，用来数这次整理会搬动多少台。"""
+        out: dict[str, str] = {}
+        for floor in self.floors.values():
+            for rid, room in (floor.get("rooms") or {}).items():
+                for eid in (room.get("devices") or {}):
+                    out[eid] = rid
+        return out
+
+    def _room_names(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for floor in self.floors.values():
+            for rid, room in (floor.get("rooms") or {}).items():
+                out[rid] = str(room.get("name") or rid)
+        return out
 
     def _drop_auto_devices(self) -> int:
         """摘掉自动落位的设备，返回摘掉的台数。

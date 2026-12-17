@@ -175,6 +175,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     _async_prune_module_devices(hass, entry, coordinator.gw_id)
 
+    # 勾回来的实体先复活：注册表条目、entity_id、名称、落位都还在，不用重建
+    _async_restore_retired_entities(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_prune_orphan_entities(hass, entry)
     await _async_purge_spatial(hass)
@@ -228,12 +230,18 @@ def _sid_of(registry_item) -> str:
     return parts[1] if len(parts) >= 3 else ""
 
 
+#: 取消勾选时被停用的实体都打这个标签：既能和用户自己停用的区分开，
+#: 也是空间清理时「这台还留着落位、等着勾回来」的判据
+RETIRED_LABEL = "hdl_link-retired"
+
+
 @callback
 def _async_prune_orphan_entities(hass: HomeAssistant, entry: ConfigEntry) -> int:
-    """删掉配置条目里已经没有映射、但注册表里还留着的实体。
+    """把配置条目里已经没有映射的实体停用（不是删除）。
 
-    重新扫描时取消勾选只是不再创建实体，HA 不会替我们把注册表条目删掉，
-    这些条目会一直占着 entity_id，并且在空间视图里被当成"还活着"的设备。
+    以前这里是物理删注册表条目：用户改过的 entity_id、名称、图标、区域、
+    历史和自动化引用会一起没掉，勾回来还得重新配置。现在改成停用并打标签，
+    实体从界面和空间视图里消失，但一切设置和落位都留着，勾回来原地复活。
     """
     from homeassistant.helpers import entity_registry as er
 
@@ -241,15 +249,43 @@ def _async_prune_orphan_entities(hass: HomeAssistant, entry: ConfigEntry) -> int
     keep = _mapped_sids(entry)
     if not keep:
         return 0
-    removed = 0
+    disabled = 0
     for item in list(er.async_entries_for_config_entry(registry, entry.entry_id)):
-        if _sid_of(item) in keep:
+        if _sid_of(item) in keep or RETIRED_LABEL in (item.labels or set()):
             continue
-        registry.async_remove(item.entity_id)
-        removed += 1
-    if removed:
-        LOGGER.info("清理了 %d 个已不在映射里的残留实体", removed)
-    return removed
+        registry.async_update_entity(
+            item.entity_id,
+            disabled_by=er.RegistryEntryDisabler.USER,
+            labels=set(item.labels or set()) | {RETIRED_LABEL},
+        )
+        disabled += 1
+    if disabled:
+        LOGGER.info("停用了 %d 个已不在映射里的实体（可重新勾选恢复）", disabled)
+    return disabled
+
+
+@callback
+def _async_restore_retired_entities(hass: HomeAssistant, entry: ConfigEntry) -> int:
+    """把重新出现在映射里、之前被停用的实体启用回来。"""
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    keep = _mapped_sids(entry)
+    if not keep:
+        return 0
+    restored = 0
+    for item in list(er.async_entries_for_config_entry(registry, entry.entry_id)):
+        if _sid_of(item) not in keep or RETIRED_LABEL not in (item.labels or set()):
+            continue
+        registry.async_update_entity(
+            item.entity_id,
+            disabled_by=None,
+            labels=set(item.labels or set()) - {RETIRED_LABEL},
+        )
+        restored += 1
+    if restored:
+        LOGGER.info("恢复了 %d 个重新勾选的实体", restored)
+    return restored
 
 
 def _spatial_store(hass: HomeAssistant):
@@ -293,7 +329,8 @@ async def _async_purge_spatial(hass: HomeAssistant) -> int:
     for entry in entries:
         keep = _mapped_sids(entry)
         for item in er.async_entries_for_config_entry(registry, entry.entry_id):
-            if _sid_of(item) in keep:
+            # 停用待恢复的实体也算活的：落位留着，勾回来设备还摆在原处
+            if _sid_of(item) in keep or RETIRED_LABEL in (item.labels or set()):
                 alive.add(item.entity_id)
     # 判活基准是「所有网关」，清理也要覆盖所有空间：一台网关掉线不能把另一住宅的落位清掉
     known = await store.all_sites_devices()
@@ -428,6 +465,13 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
         )
     except Exception as err:  # noqa: BLE001 - 存储异常不能连累集成
         LOGGER.warning("写入住宅空间失败: %s", err)
+        _notify(
+            hass,
+            "HDL LINK 空间同步失败",
+            f"读取到住宅空间，但写回布局时出错：{err}\n"
+            "3D 视图可能还是上一次的布局。可以到集成选项里点「重新整理空间」重试。",
+            "hdl_link_space_sync",
+        )
         return
     if result["added"] or result["renamed"] or result["placed"]:
         LOGGER.info(
@@ -466,6 +510,12 @@ async def async_resync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> d
         )
     except Exception as err:  # noqa: BLE001 - 存储异常不能连累集成
         LOGGER.warning("重新整理空间失败: %s", err)
+        _notify(
+            hass,
+            "HDL LINK 空间整理失败",
+            f"整理过程中出错：{err}\n原来的布局没有被改动，可以稍后重试。",
+            "hdl_link_space_resync",
+        )
         return {}
     LOGGER.info(
         "重新整理空间完成：房间 %d 间，摘掉 %d 个自动落位设备，重放 %d 个，设备库留 %d 个",
@@ -474,7 +524,56 @@ async def async_resync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> d
         result.get("placed", 0),
         result.get("parked", 0),
     )
+    _notify(
+        hass,
+        "HDL LINK 空间已重新整理",
+        "\n".join(
+            [
+                f"- 房间 {result.get('rooms') or len(rows)} 间"
+                f"（新增 {result.get('added', 0)}，改名 {result.get('renamed', 0)}）",
+                f"- 重新落位 {result.get('placed', 0)} 台，重新分房 {result.get('kept', 0)} 台",
+                f"- 设备库现有 {result.get('parked', 0)} 台",
+                "手动摆过的位置都保留了。",
+            ]
+        ),
+        "hdl_link_space_resync",
+    )
     return result
+
+
+async def async_preview_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> dict:
+    """整理前先算一遍，供确认页展示：会新增几间、改名几间、搬几台、进库几台。"""
+
+    collected = await _async_collect_space(hass, entry)
+    if collected is None:
+        return {}
+    home_id, rows, bindings, sid_map, entity_ids, groups = collected
+
+    store = _spatial_store(hass)
+    try:
+        await store.async_use_site(
+            store.site_id(home_id, entry.data.get(CONF_GW_ID)),
+            name=str(entry.title or ""),
+            home_id=home_id,
+            gw_id=entry.data.get(CONF_GW_ID) or "",
+            entry_id=entry.entry_id,
+        )
+        return await store.async_preview_resync(
+            home_id, rows, bindings, sid_map, entity_ids, groups
+        )
+    except Exception as err:  # noqa: BLE001 - 预览失败按「没有可预览的内容」处理
+        LOGGER.debug("整理预览计算失败: %s", err)
+        return {}
+
+
+@callback
+def _notify(hass: HomeAssistant, title: str, message: str, notification_id: str) -> None:
+    """发一条可追溯的通知：同步这种后台动作，结果要能被看见。"""
+    from homeassistant.components import persistent_notification
+
+    persistent_notification.async_create(
+        hass, message, title, notification_id=f"{DOMAIN}_{notification_id}"
+    )
 
 
 def _merge_bindings(platform: list[dict], gateway_items: list[dict]) -> list[dict]:

@@ -114,7 +114,7 @@
       },
       "rescan": {
         "title": "同步新功能点与场景",
-        "description": "已重新读取网关 {host}：原本接入 {existing} 个功能点，网关当前可用 {total} 个功能点、{scenes} 个场景，其中新增 {new} 个。\n勾上的就是最终保留的功能点与场景，取消勾选会一并移除；保存后集成自动重载。\n{hint}",
+        "description": "已重新读取网关 {host}：原本接入 {existing} 个功能点，网关当前可用 {total} 个功能点、{scenes} 个场景，其中新增 {new} 个。\n勾上的就是最终保留的功能点与场景；取消勾选是停用（可重新勾选恢复），保存前会先把影响列给你确认。\n{hint}",
         "menu_options": {
           "bulk_all_entities": "全选功能点（清空场景）",
           "bulk_all_scenes": "全选场景（清空功能点）",
@@ -170,7 +170,15 @@
       },
       "space": {
         "title": "重新整理空间",
-        "description": "按平台住宅的空间表重排：房间名与楼层跟随平台，自动落位的设备重新分到对应房间，你手动摆过的位置保留。点「提交」开始。"
+        "description": "按平台住宅的空间表重排房间与设备。提交前先看清这次会动什么：\n- 整理后共 {rooms} 间房（新增 {added} 间，改名 {renamed} 间{renamed_names}）\n- 重新分房 {kept} 台，其中换房间的 {moved} 台\n- 设备库 {parked_before} → {parked} 台\n手动摆过的位置一律保留；点「提交」才开始整理。"
+      },
+      "rescan_confirm": {
+        "title": "确认停用这些设备？",
+        "description": "保存后有 {n_entities} 个功能点、{n_scenes} 个场景会停止使用：\n功能点：{entities}\n场景：{scenes}\n\n它们不是被删除：entity_id、名称、图标、区域和历史都留着，3D 里的位置也保留，重新勾选后原地恢复。确认后集成自动重载。",
+        "menu_options": {
+          "apply_rescan": "确认停用并保存",
+          "rescan": "返回修改勾选"
+        }
       }
     },
     "error": {
@@ -192,7 +200,8 @@
       "resync_done": "功能点与场景已同步，集成正在重新加载。",
       "no_functions": "网关里没有读到任何功能点或场景。",
       "cannot_connect": "连不上网关，请检查地址和网络后重试。",
-      "space_resync_done": "空间已重新整理，房间与设备落位已更新。"
+      "space_resync_done": "空间已重新整理，房间与设备落位已更新。",
+      "space_unavailable": "没能读到住宅空间表（网关离线或平台里没有户型），这次没有改动布局。"
     }
   }
-}
+}
