@@ -17,7 +17,6 @@ from .const import (
     CONF_ENTITIES,
     CONF_GW_ID,
     CONF_GW_NAME,
-    CONF_GW_NOTE,
     CONF_HOME_ID,
     CONF_HOST,
     CONF_LOCAL_SECRET,
@@ -269,7 +268,6 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._last_scenes: list[str] = []
         self._local_secret: str = ""
         self._found: list[GatewayInfo] | None = None
-        self._note: str = ""
         # HDL 账号取密钥时的临时状态（密码只在内存里，不进 config entry）
         self._cloud_account: str = ""
         self._cloud_password: str = ""
@@ -301,7 +299,6 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             self._found = await async_scan([])
 
         if user_input is not None:
-            self._note = str(user_input.get("note") or "").strip()[:48]
             picked = str(user_input.get("gateway") or "")
             # 返回上一步做成下拉里的一项：选它提交就回登录页，不用再找一个开关
             if picked == BACK_STEP:
@@ -336,9 +333,6 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     default=options[0]["value"] if found else MANUAL_HOST,
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(options=options, mode=selector.SelectSelectorMode.DROPDOWN)
-                ),
-                vol.Optional("note", default=self._note): selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
                 ),
             }
         )
@@ -864,8 +858,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
     # ---------------------------------------------------------------- 组装
     def _title(self) -> str:
         assert self._info is not None
-        label = self._note or self._info.name
-        return f"{NAME} {label} ({self._info.host})"
+        return f"{NAME} {self._info.name} ({self._info.host})"
 
     def _entry_data(self) -> dict[str, Any]:
         assert self._info is not None
@@ -876,7 +869,6 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             CONF_PORT: DEFAULT_PORT,
             CONF_GW_ID: self._info.oid,
             CONF_GW_NAME: self._info.name,
-            CONF_GW_NOTE: self._note,
             CONF_ENTITIES: entities,
             CONF_SCENES: scenes,
             CONF_POLL_INTERVAL: DEFAULT_POLL_INTERVAL,

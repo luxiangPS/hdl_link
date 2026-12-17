@@ -56,8 +56,7 @@
         "title": "Step 2 of 3 - Choose a gateway",
         "description": "{account_note}\n\nSelect the gateway to add from the LAN scan results.",
         "data": {
-          "gateway": "Discovered gateways",
-          "note": "Note (optional, defaults to the gateway name)"
+          "gateway": "Discovered gateways"
         }
       },
       "auth_cloud": {
