@@ -618,16 +618,21 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         elif self._bulk:
             hint = f"已按「{self._action}」更新勾选：现为 {n_e} 个功能点、{n_s} 个场景。"
         else:
-            hint = f"当前已选 {n_e} 个功能点、{n_s} 个场景。"
-            if not n_e and not n_s:
-                hint = "选「全部接入」一步完成；也可以只接功能点、只接场景，或手动挑。"
+            hint = f"当前已选 {n_e} 个功能点、{n_s} 个场景。" if (n_e or n_s) else ""
+        unsupported = len(self._functions) - len(supported)
+        stats_note = (
+            self._t(f"，其中 {unsupported} 个类型暂不支持", f"; {unsupported} types are not supported")
+            if unsupported
+            else ""
+        )
         return {
             "host": self._info.host,
             "oid": self._info.oid,
             "total": str(len(self._functions)),
             "supported": str(len(supported)),
-            "unsupported": str(len(self._functions) - len(supported)),
+            "unsupported": str(unsupported),
             "scene_count": str(len(scene_options)),
+            "stats_note": stats_note,
             "e_chosen": str(n_e),
             "e_total": str(len(supported)),
             "s_chosen": str(n_s),
@@ -811,21 +816,21 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         """把密钥状态翻成一句话，显示在勾选页顶部。"""
         state = self._key_state
         if state == "auto":
-            return self._t("已自动获取（按网关上报的住宅匹配）", "fetched automatically from the reported property")
+            return self._t("已自动获取", "fetched automatically")
         if state == "manual":
             return self._t("已手动填写", "entered manually")
         if state == "no_home":
             return self._t(
-                "未设置：网关没有上报住宅信息，可在集成「配置」里手动填",
-                "not set: the gateway reports no property; enter it under Configure",
+                "未设置（可在集成「配置」里填写）",
+                "not set (enter it under Configure)",
             )
         if state.startswith("failed:"):
             code = state.split(":", 1)[1]
             return self._t(
-                f"未取到，可在集成「配置」里重试或手动填（{code}）",
-                f"not fetched - retry or enter it under Configure ({code})",
+                f"未取到（{code}）",
+                f"not fetched ({code})",
             )
-        return self._t("未设置（只按轮询取状态）", "not set (polling only)")
+        return self._t("未设置", "not set")
 
     def _mask_account(self) -> str:
         """账号脱敏：只在界面上回显"登录的是谁"，不完整显示。"""

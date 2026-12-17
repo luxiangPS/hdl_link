@@ -15,13 +15,16 @@
       },
       "entities": {
         "title": "Step 3 of 3 - Choose functions and scenes",
-        "description": "{host} ({oid}) exposes {total} functions: {supported} can be added, {unsupported} types are not supported yet. {scene_count} scenes available.\n\nLocal key: {key_state}\n\n{hint}",
+        "description": "{host}: {supported} functions, {scene_count} scenes{stats_note}.\n\nKey: {key_state}\n\n{hint}",
         "menu_options": {
           "bulk_finish_both": "Add everything (functions + scenes)",
           "bulk_finish_entities": "Add functions only",
           "bulk_finish_scenes": "Add scenes only",
           "bulk_pick": "Pick manually",
           "step_back": "Back to gateway selection"
+        },
+        "data": {
+          "back": "Back (choose a different gateway)"
         },
         "sections": {
           "功能": {

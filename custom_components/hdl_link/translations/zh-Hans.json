@@ -15,13 +15,16 @@
       },
       "entities": {
         "title": "第 3 / 3 步 · 选择功能点与场景",
-        "description": "{host}（{oid}）共 {total} 个功能点，其中 {supported} 个可接入，{unsupported} 个类型暂不支持；另有 {scene_count} 个场景。\n\n本地密钥：{key_state}\n\n{hint}",
+        "description": "{host}：{supported} 个功能点、{scene_count} 个场景{stats_note}。\n\n密钥：{key_state}\n\n{hint}",
         "menu_options": {
           "bulk_finish_both": "全部接入（功能点 + 场景）",
           "bulk_finish_entities": "只接入功能点",
           "bulk_finish_scenes": "只接入场景",
           "bulk_pick": "手动挑选",
           "step_back": "返回上一步（换网关）"
+        },
+        "data": {
+          "back": "返回上一步（换网关）"
         },
         "sections": {
           "功能": {
