@@ -61,7 +61,7 @@
       },
       "auth_cloud": {
         "title": "第 1 / 3 步 · 登录 HDL 账号",
-        "description": "账号密码只用于换取令牌：密码不写进配置，令牌保存在本机；登录成功后会自动搜索局域网里的网关。令牌有效期内再添加网关会直接跳过这一步。",
+        "description": "账号密码只用于换登录，密码不保存；登录成功后会自动搜索局域网里的网关。登录状态在本机保留一段时间，有效期内再添加网关会自动跳过这一步，过期需要重登一次。",
         "data": {
           "account": "HDL 账号（手机号 / 邮箱）",
           "password": "HDL 账号密码",
@@ -103,7 +103,7 @@
     "step": {
       "init": {
         "title": "HDL LINK 选项",
-        "description": "网关 {host}，当前接入 {count} 个功能点。选择要修改的内容：",
+        "description": "网关 {host}，当前接入 {count} 个功能点。选一项继续：",
         "menu_options": {
           "cloud": "用 HDL 账号获取设备密钥",
           "rescan": "同步新功能点与场景",
@@ -113,7 +113,7 @@
       },
       "rescan": {
         "title": "同步新功能点与场景",
-        "description": "重新读取网关 {host} 的清单：现有 {existing} 个已接入功能点，本次发现 {total} 个可用功能点、{scenes} 个场景，其中新增 {new} 项。\n勾选项即最终保留的功能点与场景，取消勾选会移除对应功能点；保存后集成自动重载。\n{hint}",
+        "description": "已重新读取网关 {host}：原本接入 {existing} 个功能点，网关当前可用 {total} 个功能点、{scenes} 个场景，其中新增 {new} 个。\n勾上的就是最终保留的功能点与场景，取消勾选会一并移除；保存后集成自动重载。\n{hint}",
         "menu_options": {
           "bulk_all_entities": "全选功能点（清空场景）",
           "bulk_all_scenes": "全选场景（清空功能点）",
@@ -140,28 +140,28 @@
       },
       "basic": {
         "title": "轮询与本地密钥",
-        "description": "网关 {host}：设备状态变化由网关主动上报，无需周期轮询。如需在特殊环境下兜底，可填写轮询间隔（秒）；0 表示关闭。",
+        "description": "网关 {host}：状态变化由网关主动上报，这里的间隔是兜底回读——越短越跟手、请求越多，填 0 就完全靠网关上报。",
         "data": {
-          "poll_interval": "兜底轮询间隔（秒，0 = 关闭）",
-          "local_secret": "本地加密密钥（16 位，可留空）"
+          "poll_interval": "兜底回读间隔（秒，0 = 只靠上报）",
+          "local_secret": "部署密钥（16 位，留空表示不修改）"
         }
       },
       "vad": {
         "title": "无驱动反向控制",
-        "description": "把勾选的 HA 实体伪装成一台 LINK 本地三方设备（A 设备）接入网关 {host}，Studio / HDL App / 面板即可控制这些实体，状态也会同步回 HDL。\n入网需要平台登记的 mac 与 macKey/secret：{hint}。\n勾选启用后保存，集成会立即入网并在失败时每 60 秒重试。",
+        "description": "把勾选好的 HA 实体作为一台三方设备接入网关 {host}，这样 HDL 的面板与 App 也能控制它们，状态会同步回 HDL。\n入网需要：{hint}。\n打开开关保存即生效，失败会每分钟自动重试。",
         "data": {
           "vad_enabled": "启用反向控制",
           "vad_device_name": "设备名称（显示在 HDL 设备表）",
           "vad_mac": "设备 MAC（平台登记值）",
-          "vad_secret": "平台设备密钥 secret（与 macKey 二选一，原样作为 auth.mac_key）",
-          "vad_mac_key": "macKey（与 secret 二选一，都填以 macKey 为准）",
-          "vad_oid": "设备 oid（16 位 hex，留空则按 MAC 生成）",
-          "vad_entities": "要暴露给 HDL 的 HA 实体"
+          "vad_secret": "平台密钥（与 macKey 二选一）",
+          "vad_mac_key": "平台 macKey（与密钥二选一，两个都填以它为准）",
+          "vad_oid": "设备 oid（可留空，按 MAC 自动生成）",
+          "vad_entities": "要接入 HDL 的 HA 实体"
         }
       },
       "cloud": {
         "title": "用 HDL 账号获取设备密钥",
-        "description": "本地已有有效令牌时可直接取密钥；令牌过期才会要求重新登录。密钥按这台网关所属住宅自动匹配，不需要选择住宅。",
+        "description": "密钥按这台网关所属住宅自动匹配，不用选住宅。电脑上还留着有效登录时会直接取，登录过期才需要重新输一次账号密码。",
         "data": {
           "account": "HDL 账号（手机号 / 邮箱）",
           "password": "HDL 账号密码"
@@ -171,8 +171,8 @@
     "error": {
       "vad_mac": "MAC 需为 16 位十六进制（可带冒号）。",
       "vad_oid": "oid 需为 16 位十六进制。",
-      "vad_key": "macKey 与 Secret 至少填一个。",
-      "vad_entities": "请至少勾选一个实体。",
+      "vad_key": "平台密钥与 macKey 至少填一个。",
+      "vad_entities": "请至少勾选一个 HA 实体。",
       "cloud_need_credentials": "请填写 HDL 账号与密码",
       "cloud_auth_failed": "HDL 账号或密码不正确",
       "cloud_unavailable": "连不上 HDL 云端，请检查外网后重试",

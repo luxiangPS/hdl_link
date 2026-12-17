@@ -1225,12 +1225,18 @@ class HdlLinkOptionsFlow(OptionsFlow):
         else:
             hint = f"当前已选 {n_e} 个功能点、{n_s} 个场景。"
         if self._ghosts:
-            names = [f.name for f in self._functions if f.sid in self._ghosts]
-            shown = "、".join(names[:4]) + ("…" if len(names) > 4 else "")
             hint += (
-                f" 另有 {len(names)} 个功能点指向网关里已不存在的物理模块（{shown}），"
-                "已自动排除；确实还要保留就重新勾上。"
+                f"\n另有 {len(self._ghosts)} 个功能点所属模块已不在工程里，已自动排除；"
+                "确实要保留就重新勾上。"
             )
+        offline = sum(1 for f in supported if f.online is False)
+        if offline:
+            hint += (
+                f"\n这 {len(supported)} 个里有 {offline} 个当前不在线，"
+                "接入后会显示为不可用，不影响其它设备。"
+            )
+        if not new_count and not self._bulk and not self._clearing:
+            hint += "\n网关里没有新功能点，直接关闭即可。"
         return {
             "host": str(data.get(CONF_HOST, "")),
             "total": str(len(supported)),
@@ -1330,7 +1336,12 @@ class HdlLinkOptionsFlow(OptionsFlow):
     # ---------------------------------------------------------------- 基本项
     async def async_step_basic(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            return self.async_create_entry(data={**self.config_entry.options, **user_input})
+            patch = dict(user_input)
+            merged = self._merged()
+            # 密钥留空＝保持不变（表单里是掩码，用户看不到原值，不能把留空当成清空）
+            if not str(patch.get(CONF_LOCAL_SECRET) or "").strip() and merged.get(CONF_LOCAL_SECRET):
+                patch.pop(CONF_LOCAL_SECRET, None)
+            return self.async_create_entry(data={**self.config_entry.options, **patch})
         merged = self._merged()
         current = merged.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
         secret = merged.get(CONF_LOCAL_SECRET, "")
@@ -1537,7 +1548,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
             errors=errors,
             description_placeholders={
                 "host": str(self.config_entry.data.get(CONF_HOST, "")),
-                "hint": "secret 与 macKey 填一个即可；被拒时会自动尝试另一种口径",
+                "hint": "设备 MAC 加平台密钥或 macKey 二选一；对不上时会自动换另一个再试",
             },
         )
 

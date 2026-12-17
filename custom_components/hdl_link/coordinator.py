@@ -66,6 +66,8 @@ class HdlCoordinator(DataUpdateCoordinator[dict[str, dict[str, str]]]):
         self.devices: dict[str, dict[str, Any]] = {}
         # 网关里真实存在的功能点 sid（用来判断"这个 sid 是否还在网关里"）
         self.function_sids: set[str] = set()
+        # sid -> 网关报的在线状态（模块 / 总线掉线的功能点是 False；没读到过的按在线）
+        self.online: dict[str, bool] = {}
         # sid -> 网关属性定义里的键集合（写属性前先看设备支持什么，避免整包被拒）
         self.attr_keys: dict[str, set[str]] = {}
 
@@ -114,6 +116,8 @@ class HdlCoordinator(DataUpdateCoordinator[dict[str, dict[str, str]]]):
         except LinkError as err:
             LOGGER.debug("读取物理模块列表失败（不影响实体）: %s", err)
         await self.async_refresh_attr_keys()
+        # 顺手记下每个功能点的在线状态：模块掉线时实体要显示不可用，而不是照旧显示上一次的值
+        await self.async_refresh_function_sids()
 
     async def async_refresh_attr_keys(self) -> None:
         """读一次灯类功能的属性定义，记下每个功能到底有哪些可写键。
@@ -140,11 +144,14 @@ class HdlCoordinator(DataUpdateCoordinator[dict[str, dict[str, str]]]):
                 self.attr_keys[sid] = keys
 
     async def async_refresh_function_sids(self) -> set[str]:
-        """读网关现有的功能点 sid 集合（判断映射里的 sid 是否还在网关里）。"""
+        """读网关现有的功能点清单：sid 集合 + 每个功能点的在线状态。"""
         try:
-            self.function_sids = {f.sid for f in await self.gateway.async_functions() if f.sid}
+            functions = await self.gateway.async_functions()
         except LinkError as err:
             LOGGER.debug("读取功能点列表失败（沿用上次结果）: %s", err)
+            return self.function_sids
+        self.function_sids = {f.sid for f in functions if f.sid}
+        self.online = {f.sid: bool(f.online) for f in functions if f.sid}
         return self.function_sids
 
     async def async_close(self) -> None:

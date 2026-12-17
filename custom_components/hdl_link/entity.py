@@ -76,7 +76,13 @@ class HdlEntity(CoordinatorEntity[HdlCoordinator]):
 
     @property
     def online(self) -> bool:
-        return True
+        """网关自己报的在线状态；没读到过就按在线处理，别让实体凭空变灰。"""
+        return self.coordinator.online.get(self.sid, True)
+
+    @property
+    def available(self) -> bool:
+        """连接正常但功能点离线（模块或总线掉了）时显示不可用。"""
+        return bool(super().available) and self.online
 
     def value(self, *keys: str) -> str | None:
         for key in keys:
@@ -97,11 +103,14 @@ class HdlEntity(CoordinatorEntity[HdlCoordinator]):
         if not status:
             return
         ok = await self.coordinator.async_write(self.sid, status)
+        # 写入结果顺手当成在线状态的判据：失败就是网关这路没执行
+        self.coordinator.online[self.sid] = ok
         if not ok:
             # 网关明确回了失败（最常见 505002 该Sid不在线）：
             # 不能装作写成功，否则界面显示"已开"而实物没动。
+            self.async_write_ha_state()
             raise HomeAssistantError(
-                f"HDL 网关未执行控制：{self.func_name} 可能不在线（模块或总线离线）"
+                f"HDL 网关未执行控制：{self.func_name} 当前不在线（模块或总线离线）"
             )
 
 
