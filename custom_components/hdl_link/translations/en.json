@@ -62,7 +62,7 @@
       },
       "auth_cloud": {
         "title": "Step 1 of 3 - Sign in to HDL",
-        "description": "Sign in with your HDL App account. The password is only used to fetch the gateway key and is never stored.",
+        "description": "Sign in with your HDL App account.",
         "data": {
           "account": "HDL account (phone / e-mail)",
           "password": "HDL password"
