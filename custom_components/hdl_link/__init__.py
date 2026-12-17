@@ -178,6 +178,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_prune_orphan_entities(hass, entry)
     await _async_purge_spatial(hass)
+    await _async_register_site(hass, entry)
     await _async_sync_cloud_space(hass, entry)
     await _async_sync_areas(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
@@ -251,6 +252,17 @@ def _async_prune_orphan_entities(hass: HomeAssistant, entry: ConfigEntry) -> int
     return removed
 
 
+def _spatial_store(hass: HomeAssistant):
+    """取共享的空间存储实例。
+
+    整份存储只允许有一个实例：各处自己新建的话，先加载的那个会拿着旧快照
+    回写文件，把别的流程刚登记的归属和落位覆盖掉。
+    """
+    from .websocket_api import async_register
+
+    return async_register(hass)
+
+
 async def _async_purge_spatial(hass: HomeAssistant) -> int:
     """清掉空间视图里已经不存在的实体（删网关 / 删设备 / 重新扫描后）。
 
@@ -262,10 +274,8 @@ async def _async_purge_spatial(hass: HomeAssistant) -> int:
     """
     from homeassistant.helpers import entity_registry as er
 
-    from .spatial import SpatialStore
-
     entries = hass.config_entries.async_entries(DOMAIN)
-    store = SpatialStore(hass)
+    store = _spatial_store(hass)
     try:
         await store.async_load()
     except Exception as err:  # noqa: BLE001 - 存储读不出来不影响集成主体
@@ -273,7 +283,7 @@ async def _async_purge_spatial(hass: HomeAssistant) -> int:
         return 0
 
     if not entries:
-        if store.floors:
+        if store.sites_payload():
             await store.async_reset()
             LOGGER.info("HDL LINK 配置条目已全部移除，空间布局一并清空")
         return 0
@@ -285,15 +295,41 @@ async def _async_purge_spatial(hass: HomeAssistant) -> int:
         for item in er.async_entries_for_config_entry(registry, entry.entry_id):
             if _sid_of(item) in keep:
                 alive.add(item.entity_id)
-    known = set(store.all_devices()) | set(store._data.get("parked") or [])
+    # 判活基准是「所有网关」，清理也要覆盖所有空间：一台网关掉线不能把另一住宅的落位清掉
+    known = await store.all_sites_devices()
     gone = [eid for eid in known if eid not in alive]
     if not gone:
         return 0
 
-    removed = await store.async_purge(gone)
+    removed = await store.async_purge_sites(gone)
     if removed:
         LOGGER.info("空间视图清理了 %d 个已移除的设备", removed)
     return removed
+
+
+async def _async_register_site(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """把这条条目登记到它的空间（同住宅多网关共用一个空间）。
+
+    空间归属要在同步之前定下来：平台和网关都没有空间表时，界面上的空间视图
+    也得知道这些实体属于谁，不然会跑到别的住宅里去。
+    """
+
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    gw_id = str(
+        getattr(coordinator, "gw_id", "") or entry.data.get(CONF_GW_ID) or ""
+    ).strip()
+    home_id = str(entry.data.get(CONF_HOME_ID) or "").strip()
+    store = _spatial_store(hass)
+    try:
+        await store.async_use_site(
+            store.site_id(home_id, gw_id),
+            name=str(getattr(coordinator, "gw_name", "") or entry.title or ""),
+            home_id=home_id,
+            gw_id=gw_id,
+            entry_id=entry.entry_id,
+        )
+    except Exception as err:  # noqa: BLE001 - 登记失败只影响空间视图默认值
+        LOGGER.warning("登记空间归属失败: %s", err, exc_info=True)
 
 
 async def _async_collect_space(
@@ -371,15 +407,22 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
     - 没登录平台 / 没有 homeId：跳过平台这一步，网关侧照常同步
     - 任何失败只记日志，绝不阻断网关连接
     """
-    from .spatial import SpatialStore
 
     collected = await _async_collect_space(hass, entry)
     if collected is None:
         return
     home_id, rows, bindings, sid_map, entity_ids, groups = collected
 
-    store = SpatialStore(hass)
+    store = _spatial_store(hass)
     try:
+        # 先落到「这个住宅」的空间：多网关多住宅时各自的空间互不干扰
+        await store.async_use_site(
+            store.site_id(home_id, entry.data.get(CONF_GW_ID)),
+            name=str(entry.title or ""),
+            home_id=home_id,
+            gw_id=entry.data.get(CONF_GW_ID) or "",
+            entry_id=entry.entry_id,
+        )
         result = await store.async_sync_space(
             home_id, rows, bindings, sid_map, entity_ids, groups
         )
@@ -403,15 +446,21 @@ async def _async_sync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> No
 
 async def async_resync_cloud_space(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, int]:
     """用户点「重新整理空间」：重拉空间表，自动落位的设备重新分房，手摆的保留。"""
-    from .spatial import SpatialStore
 
     collected = await _async_collect_space(hass, entry)
     if collected is None:
         return {}
     home_id, rows, bindings, sid_map, entity_ids, groups = collected
 
-    store = SpatialStore(hass)
+    store = _spatial_store(hass)
     try:
+        await store.async_use_site(
+            store.site_id(home_id, entry.data.get(CONF_GW_ID)),
+            name=str(entry.title or ""),
+            home_id=home_id,
+            gw_id=entry.data.get(CONF_GW_ID) or "",
+            entry_id=entry.entry_id,
+        )
         result = await store.async_resync_space(
             home_id, rows, bindings, sid_map, entity_ids, groups
         )
@@ -496,7 +545,16 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await _async_purge_spatial(hass)
 
     if hass.config_entries.async_entries(DOMAIN):
-        return  # 还有别的网关在用，面板与仪表盘继续留着
+        # 还有别的网关：只把这台网关从它的空间里摘掉，其他住宅的布局一动不动
+
+        store = _spatial_store(hass)
+        try:
+            await store.async_detach_entry(
+                entry.entry_id, str(entry.data.get(CONF_GW_ID) or "")
+            )
+        except Exception as err:  # noqa: BLE001 - 摘不掉不影响删除本身
+            LOGGER.debug("从空间里摘除网关失败: %s", err)
+        return  # 面板与仪表盘继续留着
 
     await _async_remove_panel(hass)
     await _async_clean_dashboard(hass, entities)
@@ -808,18 +866,28 @@ async def _async_sync_areas(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from homeassistant.helpers import area_registry as ar
     from homeassistant.helpers import entity_registry as er
 
-    from .spatial import SpatialStore
-
-    store = SpatialStore(hass)
+    store = _spatial_store(hass)
     try:
         await store.async_load()
     except Exception as err:  # noqa: BLE001 - 读不到空间配置不影响集成主体
         LOGGER.debug("读取空间配置失败，跳过区域同步: %s", err)
         return
 
+    # 只同步这台网关所属空间的房间，别的住宅的区域不掺和
+    await store.async_use_site(
+        store.site_id(entry.data.get(CONF_HOME_ID), entry.data.get(CONF_GW_ID)),
+        home_id=entry.data.get(CONF_HOME_ID) or "",
+        gw_id=entry.data.get(CONF_GW_ID) or "",
+        entry_id=entry.entry_id,
+    )
+
     placed = store.all_devices()
     if not placed:
         return
+
+    # 多个空间时区域名加空间前缀，免得两个住宅的「客厅」挤在同一个区域里
+    sites = store.sites_payload()
+    prefix = f"{store.site_name()} · " if len(sites) > 1 and store.site_name() else ""
 
     room_names: dict[str, str] = {}
     for floor in store.floors.values():
@@ -838,7 +906,8 @@ async def _async_sync_areas(hass: HomeAssistant, entry: ConfigEntry) -> None:
         entry_item = entities.async_get(entity_id)
         if entry_item is None or entry_item.area_id:
             continue
-        area = areas.async_get_area_by_name(room_name) or areas.async_create(room_name)
+        title = f"{prefix}{room_name}" if prefix else room_name
+        area = areas.async_get_area_by_name(title) or areas.async_create(title)
         entities.async_update_entity(entity_id, area_id=area.id)
         changed += 1
     if changed:

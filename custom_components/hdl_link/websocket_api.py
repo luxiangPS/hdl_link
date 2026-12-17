@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 
 import voluptuous as vol
@@ -28,6 +29,8 @@ COMMAND_FLOOR = f"{DOMAIN}/spatial/floor"
 COMMAND_ROOM = f"{DOMAIN}/spatial/room"
 COMMAND_LAYOUT_EXPORT = f"{DOMAIN}/spatial/layout/export"
 COMMAND_LAYOUT_IMPORT = f"{DOMAIN}/spatial/layout/import"
+COMMAND_SITES = f"{DOMAIN}/spatial/sites"
+COMMAND_SITE = f"{DOMAIN}/spatial/site"
 
 
 @callback
@@ -47,6 +50,8 @@ def async_register(hass: HomeAssistant) -> SpatialStore:
             ws_room,
             ws_layout_export,
             ws_layout_import,
+            ws_sites,
+            ws_site,
         ):
             websocket_api.async_register_command(hass, handler)
 
@@ -63,6 +68,62 @@ def _entry_entity_ids(hass: HomeAssistant) -> list[str]:
             item.entity_id for item in er.async_entries_for_config_entry(registry, entry.entry_id)
         )
     return sorted(set(entity_ids))
+
+
+def _with_site(handler):
+    """所有空间命令都先按 site_id 切到对应空间，再执行业务。"""
+
+    @functools.wraps(handler)
+    async def wrapper(hass: HomeAssistant, connection, msg) -> None:
+        store: SpatialStore = hass.data[DATA_SPATIAL]
+        await _use_requested_site(store, msg)
+        await handler(hass, connection, msg)
+
+    return wrapper
+
+
+def _site_entity_ids(hass: HomeAssistant, store: SpatialStore) -> list[str]:
+    """当前空间（住宅）下的实体：别的住宅的设备不该出现在这个空间里。
+
+    空间还没登记归属时（老数据、首次启动、网关暂时离线）退回全量：
+    宁可多显示几台，也不能把取不到归属当成「设备全没了」。
+    """
+    entry_ids = store.site_entry_ids()
+    if not entry_ids:
+        return _entry_entity_ids(hass)
+    registry = er.async_get(hass)
+    entity_ids: list[str] = []
+    for entry_id in entry_ids:
+        entity_ids.extend(
+            item.entity_id for item in er.async_entries_for_config_entry(registry, entry_id)
+        )
+    return sorted(set(entity_ids))
+
+
+async def _use_requested_site(store: SpatialStore, msg) -> None:
+    """按前端带的 site_id 切换空间；没带就用上次看的那个。"""
+    await store.async_load()
+    site_id = str(msg.get("site_id") or store.active_site or store.site or "")
+    if site_id:
+        await store.async_use_site(site_id)
+    if store.site_entry_ids():
+        return
+    # 归属缺失（老数据升级、网关那次没登记上）：按空间里的住宅号把条目补回来，
+    # 否则这个空间算不出自己的实体，界面上会少设备
+    home = store.site_home_id()
+    if not home:
+        return
+    from .const import CONF_GW_ID, CONF_HOME_ID
+
+    for entry in store.hass.config_entries.async_entries(DOMAIN):
+        if str(entry.data.get(CONF_HOME_ID) or "") == home:
+            await store.async_use_site(
+                store.site,
+                name=str(entry.title or ""),
+                home_id=home,
+                gw_id=str(entry.data.get(CONF_GW_ID) or ""),
+                entry_id=entry.entry_id,
+            )
 
 
 def _device_rows(hass: HomeAssistant, store: SpatialStore) -> list[dict]:
@@ -88,8 +149,25 @@ def _device_rows(hass: HomeAssistant, store: SpatialStore) -> list[dict]:
 
 
 @callback
+def _site_online(hass: HomeAssistant, store: SpatialStore) -> bool | None:
+    """本空间任一网关连上就算在线；拿不到网关时返回 None，交给界面自己判断。"""
+    pool = hass.data.get(DOMAIN) or {}
+    entries = store.site_entry_ids() or [
+        eid for eid, item in pool.items() if getattr(item, "gateway", None) is not None
+    ]
+    known = False
+    for eid in entries:
+        client = getattr(getattr(pool.get(eid), "gateway", None), "client", None)
+        if client is None:
+            continue
+        known = True
+        if client.connected:
+            return True
+    return False if known else None
+
+
 def _payload(hass: HomeAssistant, store: SpatialStore) -> dict:
-    entity_ids = _entry_entity_ids(hass)
+    entity_ids = _site_entity_ids(hass, store)
     placed = store.all_devices()
     unplaced = []
     for eid in entity_ids:
@@ -105,6 +183,11 @@ def _payload(hass: HomeAssistant, store: SpatialStore) -> dict:
             }
         )
     return {
+        "site": {"id": store.site, "name": store.site_name() or "默认空间"},
+        "sites": store.sites_payload(),
+        # 网关在线与否以链路为准：设备状态里一堆 unknown 只说明模块没上报，
+        # 不能据此判断网关掉线（前端原先那样猜会把整层误报成离线）
+        "online": _site_online(hass, store),
         "floors": [
             {
                 "id": fid,
@@ -125,23 +208,26 @@ def _payload(hass: HomeAssistant, store: SpatialStore) -> dict:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_GET,
+        vol.Optional("site_id"): str,
         vol.Optional("floor_id"): str,
     }
 )
 @websocket_api.async_response
+@_with_site
 async def ws_get(hass: HomeAssistant, connection, msg) -> None:
     """返回楼层、房间、设备坐标，以及还没落位的实体。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
     floor_id = msg.get("floor_id")
     if floor_id:
-        await store.async_floor_action("activate", floor_id, None, _entry_entity_ids(hass))
-    await store.async_ensure(_entry_entity_ids(hass))
+        await store.async_floor_action("activate", floor_id, None, _site_entity_ids(hass, store))
+    await store.async_ensure(_site_entity_ids(hass, store))
     connection.send_result(msg["id"], _payload(hass, store))
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_SET,
+        vol.Optional("site_id"): str,
         vol.Required("devices"): [
             {
                 vol.Required("entity_id"): str,
@@ -155,6 +241,7 @@ async def ws_get(hass: HomeAssistant, connection, msg) -> None:
     }
 )
 @websocket_api.async_response
+@_with_site
 async def ws_set(hass: HomeAssistant, connection, msg) -> None:
     """保存一批设备的落位（可跨房间搬）。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
@@ -165,32 +252,36 @@ async def ws_set(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_TEMPLATE,
+        vol.Optional("site_id"): str,
         vol.Required("template"): vol.In(["1b1l", "2b1l", "3b2l", "custom"]),
         vol.Optional("floors", default=1): vol.Coerce(int),
     }
 )
 @websocket_api.async_response
+@_with_site
 async def ws_template(hass: HomeAssistant, connection, msg) -> None:
     """套用户型模板（重建房间，设备按名字重新分房）。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
-    await store.async_apply_template(msg["template"], msg["floors"], _entry_entity_ids(hass))
+    await store.async_apply_template(msg["template"], msg["floors"], _site_entity_ids(hass, store))
     connection.send_result(msg["id"], _payload(hass, store))
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_FLOOR,
+        vol.Optional("site_id"): str,
         vol.Required("action"): vol.In(["add", "remove", "rename", "activate"]),
         vol.Optional("floor_id"): str,
         vol.Optional("name"): str,
     }
 )
 @websocket_api.async_response
+@_with_site
 async def ws_floor(hass: HomeAssistant, connection, msg) -> None:
     """增删楼层 / 改名 / 切换当前楼层。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
     await store.async_floor_action(
-        msg["action"], msg.get("floor_id"), msg.get("name"), _entry_entity_ids(hass)
+        msg["action"], msg.get("floor_id"), msg.get("name"), _site_entity_ids(hass, store)
     )
     connection.send_result(msg["id"], _payload(hass, store))
 
@@ -198,6 +289,7 @@ async def ws_floor(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_ROOM,
+        vol.Optional("site_id"): str,
         vol.Required("action"): vol.In(["add", "remove", "update", "clear", "furniture"]),
         vol.Optional("floor_id"): str,
         vol.Optional("room_id"): str,
@@ -215,6 +307,7 @@ async def ws_floor(hass: HomeAssistant, connection, msg) -> None:
     }
 )
 @websocket_api.async_response
+@_with_site
 async def ws_room(hass: HomeAssistant, connection, msg) -> None:
     """增删房间 / 改房间名、尺寸、位置 / 摆家具。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
@@ -240,9 +333,11 @@ async def ws_room(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_LAYOUT_EXPORT,
+        vol.Optional("site_id"): str,
     }
 )
 @websocket_api.async_response
+@_with_site
 async def ws_layout_export(hass: HomeAssistant, connection, msg) -> None:
     """导出可移植户型：纯空间几何 + 家具摆位，不含任何设备信息。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
@@ -253,19 +348,67 @@ async def ws_layout_export(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): COMMAND_LAYOUT_IMPORT,
+        vol.Optional("site_id"): str,
         vol.Required("layout"): dict,
         vol.Optional("move_devices", default=True): bool,
     }
 )
 @websocket_api.async_response
+@_with_site
 async def ws_layout_import(hass: HomeAssistant, connection, msg) -> None:
     """导入可移植户型：替换楼层结构，设备按同名房间接回。"""
     store: SpatialStore = hass.data[DATA_SPATIAL]
     try:
         await store.async_import_layout(
-            msg["layout"], _entry_entity_ids(hass), bool(msg.get("move_devices", True))
+            msg["layout"], _site_entity_ids(hass, store), bool(msg.get("move_devices", True))
         )
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_format", str(err))
         return
+    connection.send_result(msg["id"], _payload(hass, store))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): COMMAND_SITES,
+    }
+)
+@websocket_api.async_response
+async def ws_sites(hass: HomeAssistant, connection, msg) -> None:
+    """空间列表：几个网关 / 几个住宅一眼看清，界面上用来做空间下拉。"""
+    store: SpatialStore = hass.data[DATA_SPATIAL]
+    await store.async_load()
+    connection.send_result(
+        msg["id"],
+        {
+            "sites": store.sites_payload(),
+            "active": store.site,
+            "remembered": store.active_site,
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): COMMAND_SITE,
+        vol.Required("action"): vol.In(["switch", "rename"]),
+        vol.Optional("site_id"): str,
+        vol.Optional("name"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_site(hass: HomeAssistant, connection, msg) -> None:
+    """切换 / 重命名空间。切换会记住选择，下次打开还是这个空间。"""
+    store: SpatialStore = hass.data[DATA_SPATIAL]
+    await store.async_load()
+    if msg["action"] == "rename":
+        name = await store.async_rename_site(msg.get("name") or "")
+        if not name:
+            connection.send_error(msg["id"], "invalid_name", "空间名不能为空")
+            return
+    else:
+        site_id = str(msg.get("site_id") or "")
+        if not await store.async_switch_site(site_id):
+            connection.send_error(msg["id"], "not_found", f"空间不存在: {site_id}")
+            return
     connection.send_result(msg["id"], _payload(hass, store))

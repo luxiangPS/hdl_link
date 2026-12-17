@@ -20,10 +20,17 @@ from homeassistant.helpers.storage import Store
 
 LOGGER = logging.getLogger(__name__)
 
-# 存储版本保持 1：结构变化交给 _normalize 就地升级，
-# 避免 HA Store 在版本号变化时要求单独的迁移函数。
+# Store 的版本号保持 1：结构升级交给 _split_doc 就地做，免得 HA 在版本号
+# 变化时要求单独的迁移函数（老用户升级不会因为缺 migrate 直接读不出存储）。
+# 文档里的 schema 版本单独记，用来判断是单空间还是多空间结构。
 STORAGE_VERSION = 1
+SCHEMA_VERSION = 2
 STORAGE_KEY = "hdl_link.spatial"
+
+# 一个空间对应一个住宅；没有住宅号时退到网关号，再退到默认空间
+SITE_KEY_HOME = "home:"
+SITE_KEY_GW = "gw:"
+DEFAULT_SITE_ID = "site:default"
 
 DEFAULT_ROOM_HEIGHT = 2.8
 DEFAULT_FLOOR_ID = "f1"
@@ -589,6 +596,28 @@ def _room_variants(room_name: str) -> list[str]:
     return out
 
 
+def _entity_display_name(hass: HomeAssistant, entity_id: str) -> str:
+    """实体名字：状态机 → 实体注册表 → entity_id。
+
+    启动早期状态机里可能还没有名字（网关刚连上那一刻），注册表里的
+    original_name 是接入时写下的，稳得多。只信状态机会把设备误判成
+    「名字对不上房间」，一股脑丢进设备库。
+    """
+    state = hass.states.get(entity_id) if hass else None
+    name = str((state.attributes.get("friendly_name") if state else "") or "").strip()
+    if name:
+        return name
+    try:
+        from homeassistant.helpers import entity_registry as er
+
+        item = er.async_get(hass).async_get(entity_id)
+        if item is not None:
+            return str(item.original_name or item.name or "").strip() or entity_id
+    except Exception:  # noqa: BLE001 - 注册表取不到就退到最后一级
+        pass
+    return entity_id.split(".", 1)[-1]
+
+
 def _match_floor(text: str, floor_names: dict[str, str]) -> str | None:
     """设备名里带楼层词（地下室明亮、阁楼温度）就先锁到那一层。"""
     lowered = str(text or "").lower()
@@ -700,6 +729,123 @@ def extra_positions(room: dict, count: int, occupied: list[dict]) -> list[dict]:
     return [trial[f"slot{i}"] for i in range(count) if f"slot{i}" in trial]
 
 
+def _empty_site() -> dict[str, Any]:
+    """一个空间的初始结构（楼层、房间、设备库都在里面）。"""
+    return {
+        "name": "",
+        "home_id": "",
+        "gws": [],
+        "entry_ids": [],
+        "floors": {},
+        "order": [],
+        "active": None,
+        "parked": [],
+        "parked_auto": [],
+        "cloud": {},
+    }
+
+
+def _normalize_space(data: Any) -> dict[str, Any]:
+    """把一份空间整理成 floors/order/active/parked/cloud，兼容 1.x 单房间结构。"""
+    if not isinstance(data, dict):
+        return {"floors": {}, "order": [], "active": None, "parked": [], "cloud": {}}
+
+    floors = data.get("floors")
+    if isinstance(floors, dict) and floors:
+        order = [f for f in data.get("order", []) if f in floors]
+        for fid in floors:
+            if fid not in order:
+                order.append(fid)
+        active = data.get("active") if data.get("active") in floors else order[0]
+        cloud = data.get("cloud")
+        return {
+            "floors": floors,
+            "order": order,
+            "active": active,
+            "parked": [e for e in (data.get("parked") or []) if isinstance(e, str)],
+            # 云端空间同步过一次就记住是哪个住宅，重装/重启不再重复拉
+            "cloud": cloud if isinstance(cloud, dict) else {},
+        }
+
+    rooms = data.get("rooms")
+    if isinstance(rooms, dict) and rooms:
+        new_rooms: dict[str, dict] = {}
+        offset = 0.0
+        for rid, room in rooms.items():
+            width = float(room.get("w") or 6.4)
+            depth = float(room.get("d") or 5.2)
+            new_rooms[rid] = {
+                "id": rid,
+                "name": room.get("name") or rid,
+                "type": "living",
+                "w": width,
+                "d": depth,
+                "h": float(room.get("h") or DEFAULT_ROOM_HEIGHT),
+                "x": _r(offset + width / 2),
+                "z": 0.0,
+                "devices": room.get("devices") or {},
+            }
+            offset += width + ROOM_GAP
+        floor = {"id": DEFAULT_FLOOR_ID, "name": "1 层", "rooms": new_rooms}
+        return {
+            "floors": {DEFAULT_FLOOR_ID: floor},
+            "order": [DEFAULT_FLOOR_ID],
+            "active": DEFAULT_FLOOR_ID,
+            "parked": [e for e in (data.get("parked") or []) if isinstance(e, str)],
+            "cloud": data.get("cloud") if isinstance(data.get("cloud"), dict) else {},
+        }
+
+    return {"floors": {}, "order": [], "active": None, "parked": [], "cloud": {}}
+
+
+def _split_doc(data: Any) -> dict[str, Any]:
+    """把存储整理成多空间结构；旧版本的单套楼层包成第一个空间。
+
+    幂等：已经是多空间结构的数据原样规整回来，不会重复拆分。
+    旧数据没有网关归属，用同步时记住的住宅号当空间键；连住宅号都没有
+    （纯手动画的户型）就落到默认空间，接上网关后仍然可用。
+    """
+    if isinstance(data, dict) and isinstance(data.get("sites"), dict) and data["sites"]:
+        sites: dict[str, dict] = {}
+        for sid, raw in data["sites"].items():
+            if not isinstance(raw, dict):
+                continue
+            site = _empty_site()
+            site.update({k: v for k, v in raw.items() if k in site})
+            site.update(_normalize_space(raw))
+            site["gws"] = [g for g in (raw.get("gws") or []) if isinstance(g, str)]
+            site["entry_ids"] = [i for i in (raw.get("entry_ids") or []) if isinstance(i, str)]
+            # 老数据的设备库没有「自动/手动」之分：一律当自动，给一次重新分房的机会；
+            # 用户之后手动收进库的会被单独记成手动，不再被搬动
+            site["parked_auto"] = [
+                e
+                for e in (
+                    raw.get("parked_auto")
+                    if isinstance(raw.get("parked_auto"), list)
+                    else site["parked"]
+                )
+                if isinstance(e, str)
+            ]
+            site["name"] = str(raw.get("name") or "")
+            site["home_id"] = str(raw.get("home_id") or "")
+            sites[str(sid)] = site
+        active = str(data.get("active_site") or "")
+        if active not in sites:
+            active = next(iter(sites), "")
+        return {"version": SCHEMA_VERSION, "active_site": active, "sites": sites}
+
+    space = _normalize_space(data)
+    if not space["floors"]:
+        return {"version": SCHEMA_VERSION, "active_site": "", "sites": {}}
+    home = str((space.get("cloud") or {}).get("home_id") or "").strip()
+    sid = f"{SITE_KEY_HOME}{home}" if home else DEFAULT_SITE_ID
+    site = _empty_site()
+    site.update(space)
+    site["home_id"] = home
+    site["parked_auto"] = list(site["parked"])
+    return {"version": SCHEMA_VERSION, "active_site": sid, "sites": {sid: site}}
+
+
 class SpatialStore:
     """楼层 + 房间 + 实体坐标的持久化。"""
 
@@ -708,7 +854,15 @@ class SpatialStore:
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, STORAGE_KEY, minor_version=1
         )
-        self._data: dict[str, Any] = {"floors": {}, "order": [], "active": None}
+        # _doc 是整份存储（多空间），_data 是当前空间那一份：
+        # 房间/楼层的读写逻辑不用关心多空间，切换空间只换 _data 的指向
+        self._doc: dict[str, Any] = {
+            "version": SCHEMA_VERSION,
+            "active_site": "",
+            "sites": {},
+        }
+        self._data: dict[str, Any] = _empty_site()
+        self._site: str = ""
         self._loaded = False
 
     # ---- 存取 ----
@@ -717,63 +871,230 @@ class SpatialStore:
         if self._loaded:
             return
         data = await self._store.async_load()
-        self._data = self._normalize(data)
+        self._doc = _split_doc(data)
+        sites = self._doc["sites"]
+        sid = str(self._doc.get("active_site") or "")
+        if sid not in sites:
+            sid = next(iter(sites), "")
+        self._site = sid
+        self._data = sites[sid] if sid else _empty_site()
         self._loaded = True
 
     def _normalize(self, data: Any) -> dict[str, Any]:
         """兼容 1.x 的单房间存储：把旧的 living 房间升成 1 层 1 房。"""
-        if not isinstance(data, dict):
-            return {"floors": {}, "order": [], "active": None}
-
-        floors = data.get("floors")
-        if isinstance(floors, dict) and floors:
-            order = [f for f in data.get("order", []) if f in floors]
-            for fid in floors:
-                if fid not in order:
-                    order.append(fid)
-            active = data.get("active") if data.get("active") in floors else order[0]
-            cloud = data.get("cloud")
-            return {
-                "floors": floors,
-                "order": order,
-                "active": active,
-                "parked": [e for e in (data.get("parked") or []) if isinstance(e, str)],
-                # 云端空间同步过一次就记住是哪个住宅，重装/重启不再重复拉
-                "cloud": cloud if isinstance(cloud, dict) else {},
-            }
-
-        rooms = data.get("rooms")
-        if isinstance(rooms, dict) and rooms:
-            new_rooms: dict[str, dict] = {}
-            offset = 0.0
-            for rid, room in rooms.items():
-                width = float(room.get("w") or 6.4)
-                depth = float(room.get("d") or 5.2)
-                new_rooms[rid] = {
-                    "id": rid,
-                    "name": room.get("name") or rid,
-                    "type": "living",
-                    "w": width,
-                    "d": depth,
-                    "h": float(room.get("h") or DEFAULT_ROOM_HEIGHT),
-                    "x": _r(offset + width / 2),
-                    "z": 0.0,
-                    "devices": room.get("devices") or {},
-                }
-                offset += width + ROOM_GAP
-            floor = {"id": DEFAULT_FLOOR_ID, "name": "1 层", "rooms": new_rooms}
-            return {
-                "floors": {DEFAULT_FLOOR_ID: floor},
-                "order": [DEFAULT_FLOOR_ID],
-                "active": DEFAULT_FLOOR_ID,
-                "parked": [e for e in (data.get("parked") or []) if isinstance(e, str)],
-                "cloud": data.get("cloud") if isinstance(data.get("cloud"), dict) else {},
-            }
-
-        return {"floors": {}, "order": [], "active": None, "parked": [], "cloud": {}}
+        return _normalize_space(data)
 
     async def async_save(self) -> None:
-        await self._store.async_save(self._data)
+        if not self._site:
+            # 还没绑定过任何网关就有人改户型：落成默认空间，别把数据丢在顶层
+            self._site = (
+                str(self._doc.get("active_site") or "")
+                or next(iter(self._doc.get("sites") or {}), "")
+                or DEFAULT_SITE_ID
+            )
+            self._doc.setdefault("sites", {})[self._site] = self._data
+        self._doc["sites"][self._site] = self._data
+        await self._store.async_save(self._doc)
+
+    # ---- 空间（一个住宅一套） ----
+
+    @staticmethod
+    def site_id(home_id: Any = None, gw_id: Any = None) -> str:
+        """住宅号优先：同一住宅的多台网关共用一套空间。"""
+        home = str(home_id or "").strip()
+        if home:
+            return f"{SITE_KEY_HOME}{home}"
+        gw = str(gw_id or "").strip()
+        if gw:
+            return f"{SITE_KEY_GW}{gw}"
+        return DEFAULT_SITE_ID
+
+    @property
+    def hass(self) -> HomeAssistant:
+        return self._hass
+
+    @property
+    def site(self) -> str:
+        return self._site
+
+    @property
+    def active_site(self) -> str:
+        """上次在界面上看的空间（重启后回去的还是它）。"""
+        return str(self._doc.get("active_site") or "")
+
+    def site_entry_ids(self) -> list[str]:
+        """当前空间属于哪几条配置条目（也就是哪几台网关）。"""
+        return [i for i in (self._data.get("entry_ids") or []) if isinstance(i, str)]
+
+    def site_home_id(self) -> str:
+        """当前空间对应的住宅号（平台 homeId）。"""
+        return str(self._data.get("home_id") or "")
+
+    async def async_use_site(
+        self,
+        site_id: Any,
+        *,
+        name: str = "",
+        home_id: Any = "",
+        gw_id: Any = "",
+        entry_id: str = "",
+        remember: bool = False,
+    ) -> bool:
+        """切到指定空间，不存在就建。返回是否新建。
+
+        启动时每台网关都会进来登记一次（remember=False，不改「上次看的空间」）；
+        只有用户在界面上切空间才传 remember=True。
+        """
+        await self.async_load()
+        sid = str(site_id or DEFAULT_SITE_ID)
+        created = False
+        if sid != self._site:
+            if self._site:
+                self._doc["sites"][self._site] = self._data
+            site = self._doc["sites"].get(sid)
+            if site is None:
+                site = _empty_site()
+                self._doc["sites"][sid] = site
+                created = True
+            self._site = sid
+            self._data = site
+
+        changed = created
+        if name and not self._data.get("name"):
+            self._data["name"] = str(name)
+            changed = True
+        if home_id and str(self._data.get("home_id") or "") != str(home_id):
+            self._data["home_id"] = str(home_id)
+            changed = True
+        for key, value in (("gws", gw_id), ("entry_ids", entry_id)):
+            value = str(value or "").strip()
+            if not value:
+                continue
+            items = self._data.setdefault(key, [])
+            if value not in items:
+                items.append(value)
+                changed = True
+        if remember and self._doc.get("active_site") != sid:
+            self._doc["active_site"] = sid
+            await self.async_save()
+            return created
+        if changed:
+            await self.async_save()
+        return created
+
+    async def async_switch_site(self, site_id: str) -> bool:
+        """用户主动切空间：记住这个选择，下次打开还是它。"""
+        await self.async_load()
+        if str(site_id) not in self._doc["sites"]:
+            return False
+        await self.async_use_site(site_id, remember=True)
+        return True
+
+    async def async_rename_site(self, name: str) -> str:
+        """当前空间改个名字（界面顶部的空间下拉用）。"""
+        await self.async_load()
+        title = str(name or "").strip()[:40]
+        if not title:
+            return ""
+        self._data["name"] = title
+        await self.async_save()
+        return title
+
+    def site_name(self, site_id: str | None = None) -> str:
+        sid = site_id or self._site
+        site = (self._doc.get("sites") or {}).get(sid) or {}
+        return str(site.get("name") or "")
+
+    def sites_payload(self) -> list[dict]:
+        """空间下拉用：每个空间的名称、网关、房间与已摆设备数。"""
+        out: list[dict] = []
+        for index, (sid, site) in enumerate((self._doc.get("sites") or {}).items(), start=1):
+            floors = site.get("floors") or {}
+            rooms = sum(len(floor.get("rooms") or {}) for floor in floors.values())
+            placed = sum(
+                len(room.get("devices") or {})
+                for floor in floors.values()
+                for room in (floor.get("rooms") or {}).values()
+            )
+            gws = [g for g in (site.get("gws") or []) if isinstance(g, str)]
+            out.append(
+                {
+                    "id": sid,
+                    "name": str(site.get("name") or "") or f"空间 {index}",
+                    "home_id": str(site.get("home_id") or ""),
+                    "gws": gws,
+                    "gateways": len(gws),
+                    "rooms": rooms,
+                    "placed": placed,
+                    "active": sid == self._site,
+                }
+            )
+        return out
+
+    async def async_detach_entry(self, entry_id: str, gw_id: str = "") -> int:
+        """删掉一条配置条目：把它从各空间摘掉，返回还剩几个空间。
+
+        空间里的房间与手动摆位保留——重新加回同一台网关就能接着用；
+        只有既没有条目、也没有任何房间的空间才顺势收掉。
+        """
+        await self.async_load()
+        sites = self._doc.get("sites") or {}
+        for sid in list(sites):
+            site = sites[sid]
+            site["entry_ids"] = [i for i in site.get("entry_ids") or [] if i != entry_id]
+            if gw_id:
+                site["gws"] = [g for g in site.get("gws") or [] if g != gw_id]
+            if not site["entry_ids"] and not site.get("floors"):
+                sites.pop(sid, None)
+                if self._site == sid:
+                    self._site = ""
+                    self._data = _empty_site()
+        if not sites:
+            self._doc["sites"] = {}
+            self._doc["active_site"] = ""
+            self._site = ""
+            self._data = _empty_site()
+        elif self._site not in sites:
+            self._site = next(iter(sites))
+            self._data = sites[self._site]
+            self._doc["active_site"] = self._site
+        await self.async_save()
+        return len(sites)
+
+    async def all_sites_devices(self) -> set[str]:
+        """所有空间里已落位与在设备库的实体（清理判活用）。"""
+        await self.async_load()
+        found: set[str] = set()
+        for site in (self._doc.get("sites") or {}).values():
+            for floor in (site.get("floors") or {}).values():
+                for room in (floor.get("rooms") or {}).values():
+                    found.update((room.get("devices") or {}).keys())
+            found.update(site.get("parked") or [])
+        return found
+
+    async def async_purge_sites(self, gone: list[str]) -> int:
+        """在所有空间里清掉这批实体（不只当前空间）。"""
+        await self.async_load()
+        drop = set(gone)
+        if not drop:
+            return 0
+        removed = 0
+        for site in (self._doc.get("sites") or {}).values():
+            for floor in (site.get("floors") or {}).values():
+                for room in (floor.get("rooms") or {}).values():
+                    devices = room.get("devices") or {}
+                    for eid in [e for e in devices if e in drop]:
+                        devices.pop(eid, None)
+                        removed += 1
+            parked = site.get("parked") or []
+            if parked:
+                site["parked"] = [e for e in parked if e not in drop]
+            auto = site.get("parked_auto") or []
+            if auto:
+                site["parked_auto"] = [e for e in auto if e not in drop]
+        if removed:
+            await self.async_save()
+        return removed
 
     @property
     def floors(self) -> dict[str, dict]:
@@ -1055,9 +1376,16 @@ class SpatialStore:
         不同房间去。
         """
         placed = self.all_devices()
-        # 用户主动收进设备库的（删房间时退回来的）不再自动分房
+        # 用户主动收进设备库的（删房间时退回来的）不再自动分房；
+        # 自动收进库的（parked_auto）下次整理时还能再试一次——
+        # 网关刚连上那会儿状态还没就绪，名字拿不到就会误判成「名字对不上房间」
         parked = set(self._data.get("parked") or [])
-        missing = [eid for eid in entity_ids if eid not in placed and eid not in parked]
+        parked_auto = set(self._data.get("parked_auto") or [])
+        missing = [
+            eid
+            for eid in entity_ids
+            if eid not in placed and eid not in (parked - parked_auto)
+        ]
         if not missing:
             return 0
 
@@ -1074,7 +1402,6 @@ class SpatialStore:
         if not rooms:
             return 0
 
-        states = self._hass.states
         buckets: dict[str, list[str]] = {room["id"]: [] for room in rooms}
         # 已经在房间里的设备也算负载：名字看不出位置的按「房间已经有多少设备」摊开，
         # 全塞进第一间会让 3D 视图一个房间挤上百个设备
@@ -1092,10 +1419,7 @@ class SpatialStore:
             target = ""
             hint_floor: str | None = None
             for member in members:
-                state = states.get(member)
-                name = str(state.attributes.get("friendly_name") or "") if state else ""
-                if not name:
-                    name = member.split(".", 1)[-1]
+                name = _entity_display_name(self._hass, member)
                 hint_floor = _match_floor(name, floor_names)
                 target = _match_room(name, rooms, hint_floor, floor_of)
                 if target:
@@ -1132,6 +1456,17 @@ class SpatialStore:
 
         if to_park:
             self._data["parked"] = sorted(parked | set(to_park))
+            # 记一笔「这些是自动收的」：下次整理还能再试，手动收的才固定不动
+            self._data["parked_auto"] = sorted(
+                set(self._data.get("parked_auto") or []) | set(to_park)
+            )
+        # 这次成功落位的不该再留在设备库里
+        landed = {eid for room in rooms for eid in (buckets.get(room["id"]) or [])}
+        if parked & landed:
+            self._data["parked"] = sorted(parked - landed)
+            self._data["parked_auto"] = sorted(
+                set(self._data.get("parked_auto") or []) - landed
+            )
         for room in rooms:
             eids = buckets.get(room["id"]) or []
             if not eids:
@@ -1141,7 +1476,29 @@ class SpatialStore:
             )
         return len(missing)
 
+    def _park(self, eid: str) -> None:
+        """收进设备库。用户动作：之后不再被自动分房打扰。"""
+        parked = self._data.setdefault("parked", [])
+        if eid not in parked:
+            parked.append(eid)
+        auto = self._data.get("parked_auto")
+        if auto and eid in auto:
+            auto.remove(eid)
+
+    def _unpark(self, eid: str) -> None:
+        """从设备库取回来摆好：两边名单一起摘。"""
+        parked = self._data.get("parked") or []
+        if eid in parked:
+            parked.remove(eid)
+        auto = self._data.get("parked_auto")
+        if auto and eid in auto:
+            auto.remove(eid)
+
     async def _drop_stale(self, entity_ids: list[str]) -> None:
+        if not entity_ids:
+            # 空集合说明「这次拿不到实体」，不是「全都没了」：
+            # 多空间下取错空间时会拿到空列表，不能借此把整栋楼的落位清空
+            return
         alive = set(entity_ids)
         for floor in self.floors.values():
             for room in (floor.get("rooms") or {}).values():
@@ -1228,11 +1585,9 @@ class SpatialStore:
 
         elif action == "remove" and floor_id and len(self.floors) > 1:
             gone = self.floors.pop(floor_id, None) or {}
-            parked = self._data.setdefault("parked", [])
             for room in (gone.get("rooms") or {}).values():
                 for eid in (room.get("devices") or {}):
-                    if eid not in parked:
-                        parked.append(eid)
+                    self._park(eid)
             if floor_id in self._data.get("order", []):
                 self._data["order"].remove(floor_id)
             if self._data.get("active") == floor_id:
@@ -1297,19 +1652,15 @@ class SpatialStore:
         elif action == "remove" and room_id and len(rooms) > 1:
             gone = rooms.pop(room_id, None) or {}
             # 删房间不退设备：这台房间里的设备收进「设备库」，等用户自己再摆
-            parked = self._data.setdefault("parked", [])
             for eid in (gone.get("devices") or {}):
-                if eid not in parked:
-                    parked.append(eid)
+                self._park(eid)
 
         elif action == "clear" and room_id in rooms:
             # 一键把房间里的设备全退回设备库：房间保留，设备等用户重新摆
             room = rooms[room_id]
             gone = room.get("devices") or {}
-            parked = self._data.setdefault("parked", [])
             for eid in list(gone):
-                if eid not in parked:
-                    parked.append(eid)
+                self._park(eid)
             room["devices"] = {}
 
         elif action == "update" and room_id in rooms:
@@ -1378,9 +1729,7 @@ class SpatialStore:
                     AUTO_FLAG: False,
                 }
             # 手动放回来的设备，从「待摆」清单里摘掉
-            parked = self._data.get("parked") or []
-            if eid in parked:
-                parked.remove(eid)
+            self._unpark(eid)
 
         await self.async_save()
 
@@ -1425,8 +1774,11 @@ class SpatialStore:
         return removed
 
     async def async_reset(self) -> None:
-        """配置条目被删光时清空整个空间布局（房间也一起收掉）。"""
-        self._data = {"floors": {}, "order": [], "active": None, "parked": []}
+        """配置条目被删光时清空所有空间（房间也一起收掉）。"""
+        await self.async_load()
+        self._doc = {"version": SCHEMA_VERSION, "active_site": "", "sites": {}}
+        self._site = ""
+        self._data = _empty_site()
         self._loaded = True
         await self.async_save()
 

@@ -182,6 +182,17 @@ const CSS = `
   /* 「整宅」不是某一层，用另一套配色，和楼层标签一眼分开 */
   .ftab.all { color: var(--ui-cool); border-color: color-mix(in srgb, #4a96b2 42%, transparent); }
   .ftab.all.active { color: #fff; background: linear-gradient(180deg, var(--ui-cool), color-mix(in srgb, var(--ui-cool) 72%, #000)); border-color: transparent; font-weight: 600; }
+  /* 多网关多住宅时的空间选择：只有一个空间时不出现 */
+  .ftab.site {
+    appearance: none; -webkit-appearance: none; max-width: 190px; padding-right: 24px;
+    text-overflow: ellipsis; background-color: var(--ui-glass-soft);
+    background-image: linear-gradient(45deg, transparent 50%, var(--ui-ink-mute) 50%),
+      linear-gradient(135deg, var(--ui-ink-mute) 50%, transparent 50%);
+    background-position: calc(100% - 13px) center, calc(100% - 8px) center;
+    background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+    color: var(--ui-ink2);
+  }
+  .ftab.site option { color: #fff; background: #16202b; }
 
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; pointer-events: auto; }
   .chip { font-size: 11px; padding: 3px 8px; border-radius: 7px; color: var(--ui-ink2);
@@ -7144,6 +7155,10 @@ class RoomView {
     this._showAll = false;
     // 整宅视图：平面图里把各层房间摊到一张图上总览，默认只看当前层
     this._allFloors = false;
+    // 空间（住宅）：只有一个时界面上不出现切换器
+    this._sites = [];
+    this._siteId = '';
+    this._siteMeta = {};
     this._filter = '';
     this._template = '2b1l';
     this._floors = 1;
@@ -7483,7 +7498,7 @@ class RoomView {
   async _exportLayout() {
     if (!this.hass) return;
     try {
-      const res = await this.hass.callWS({ type: WS_LAYOUT_EXPORT });
+      const res = await this._ws({ type: WS_LAYOUT_EXPORT });
       const layout = res?.layout;
       if (!layout) throw new Error('没有取到户型');
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
@@ -7517,7 +7532,7 @@ class RoomView {
       } catch (err) {
         throw new Error('文件不是合法 JSON');
       }
-      const res = await this.hass.callWS({
+      const res = await this._ws({
         type: WS_LAYOUT_IMPORT,
         layout,
         move_devices: true,
@@ -7806,7 +7821,7 @@ class RoomView {
       z: patch.z ?? room.z,
     };
     try {
-      const res = await this.hass.callWS(body);
+      const res = await this._ws(body);
       this._apply(res);
       const back = (this.scene.rooms || []).find((r) => r.id === room.id);
       if (back) this.scene.selectRoom(back);
@@ -7821,7 +7836,7 @@ class RoomView {
     if (!this.hass) return;
     const spot = this.scene.freeSpot(3.4, 3.2);
     try {
-      const res = await this.hass.callWS({
+      const res = await this._ws({
         type: WS_ROOM,
         action: 'add',
         w: 3.4,
@@ -7844,7 +7859,7 @@ class RoomView {
   async _furnSave(room, key, x, z, rot) {
     if (!this.hass || !room || !key) return;
     try {
-      const res = await this.hass.callWS({
+      const res = await this._ws({
         type: WS_ROOM,
         action: 'furniture',
         room_id: room.id,
@@ -7880,7 +7895,7 @@ class RoomView {
     }
     this._clearArmed = null;
     try {
-      const res = await this.hass.callWS({
+      const res = await this._ws({
         type: WS_ROOM,
         action: 'clear',
         room_id: room.id,
@@ -7918,7 +7933,7 @@ class RoomView {
     this._delArmed = false;
     clearTimeout(this._delTimer);
     try {
-      const res = await this.hass.callWS({ type: WS_ROOM, action: 'remove', room_id: room.id });
+      const res = await this._ws({ type: WS_ROOM, action: 'remove', room_id: room.id });
       this._apply(res);
       this.scene.selectRoom(null);
       this._status(`已删除「${room.name}」· 设备已退回设备库`, '');
@@ -7964,16 +7979,29 @@ class RoomView {
 
   async _load() {
     try {
-      const res = await this.hass.callWS({ type: WS_GET });
+      const res = await this._ws({ type: WS_GET });
       this._apply(res);
     } catch (err) {
       this._status('读取空间失败：' + (err?.message || err), '');
     }
   }
 
+  // 所有空间命令都带上当前空间：多住宅时后端靠它决定读写哪一套楼层房间
+  _ws(payload) {
+    return this.hass.callWS(
+      this._siteId ? { ...payload, site_id: this._siteId } : payload
+    );
+  }
+
   _apply(res) {
     if (this.scene) this.scene._tParts = {};
     this._data = res;
+    // 空间：只有一套住宅时下拉不出现，行为与以前完全一致
+    this._sites = res.sites || [];
+    this._siteMeta = res.site || {};
+    if (this._siteMeta.id) this._siteId = this._siteMeta.id;
+    // 网关通不通由后端按链路给结论，拿不到才退回下面按设备状态猜
+    this._online = typeof res.online === 'boolean' ? res.online : null;
     this._floorsMeta = res.floors || [];
     this._floor = res.floor || { rooms: [] };
     this._allRooms = res.all_rooms || [];
@@ -8269,15 +8297,18 @@ class RoomView {
     if (this.scene._tParts) this.scene._tParts.dom = Math.round(performance.now() - tD0);
 
     // 网关不在时明确告诉用户：现在看到的是设计稿，不是真实状态。
-    // 只统计有状态语义的域：button / scene 这类实体执行后不留状态，天然一直是 unknown，
-    // 若算进来会把在线网关误判成离线（并连带把控制按钮全部拦住）。
+    // 优先用后端给的链路状态；拿不到才按当前层的状态分布猜。
+    // 猜的时候要排除 button / scene：它们执行后不留状态，天然一直是 unknown，
+    // 算进来会把在线网关误判成离线（并连带把控制按钮全部拦住）。
     const states = inFloor
       .map((d) => (d.entity_id ? this.hass?.states?.[d.entity_id] : null))
       .filter((s) => s && STATEFUL_DOMAIN.test(String(s.entity_id)));
     const dead = states.filter(
       (s) => s.state === 'unknown' || s.state === 'unavailable'
     ).length;
-    this._offline = states.length > 0 && dead / states.length > 0.8;
+    this._offline =
+      this._online === false ||
+      (this._online == null && states.length > 0 && dead / states.length > 0.8);
     this.el.net.classList.toggle('on', this._offline);
     this._syncHint();
 
@@ -8344,6 +8375,23 @@ class RoomView {
   _renderFloors() {
     const wrap = this.el.floors;
     wrap.innerHTML = '';
+    const sites = this._sites || [];
+    // 两个以上空间（多住宅 / 多网关各自一处）才给切换器，单空间不占位置
+    if (sites.length > 1) {
+      const sel = document.createElement('select');
+      sel.className = 'ftab site';
+      const active = sites.find((s) => s.active) || sites[0];
+      sel.title = `空间：${active.name} · ${active.rooms} 间房 · ${active.placed} 台设备`;
+      sites.forEach((s) => {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = s.name;
+        opt.selected = s.id === (this._siteId || active.id);
+        sel.appendChild(opt);
+      });
+      sel.addEventListener('change', () => this._switchSite(sel.value));
+      wrap.appendChild(sel);
+    }
     const meta = this._floorsMeta || [];
     // 多层才给「整宅」：把每层房间摊到一张平面图上，一次看全整栋
     if (meta.length > 1) {
@@ -8366,6 +8414,26 @@ class RoomView {
     add.textContent = '+ 加一层';
     add.addEventListener('click', () => this._floorAction('add'));
     wrap.appendChild(add);
+  }
+
+  // 切空间：所有楼层、房间、设备换一整套，当前视图退回单层
+  async _switchSite(siteId) {
+    if (!siteId || siteId === this._siteId) return;
+    try {
+      const res = await this.hass.callWS({
+        type: 'hdl_link/spatial/site',
+        action: 'switch',
+        site_id: siteId,
+      });
+      this._siteId = siteId;
+      this._allFloors = false;
+      if (this.scene) this.scene.allFloors = false;
+      this._closeDev();
+      this._apply(res);
+      this._status(`已切换到「${(res.site && res.site.name) || '空间'}」`, 'cool');
+    } catch (err) {
+      this._status('切换空间失败：' + (err?.message || err), '');
+    }
   }
 
   // 看整栋住宅：平面图本来就有布局能力，整宅摊开后拖房间会把层间偏移写进坐标，
@@ -8511,7 +8579,7 @@ class RoomView {
           x, y: Math.min(room.h * 0.62, room.h - 0.2), z: -room.d / 2 + 0.03,
         };
     try {
-      const res = await this.hass.callWS({ type: WS_SET, devices: [item] });
+      const res = await this._ws({ type: WS_SET, devices: [item] });
       this._apply(res);
       this._status(`${d.name} → ${onWall ? '改回吸顶' : '挂到墙上'}`, 'cool');
     } catch (err) {
@@ -8532,7 +8600,7 @@ class RoomView {
   async _place(entityId, domain, spot) {
     const name = this.hass?.states?.[entityId]?.attributes?.friendly_name || entityId.split('.')[1];
     try {
-      const res = await this.hass.callWS({
+      const res = await this._ws({
         type: WS_SET,
         devices: [{
           entity_id: entityId,
@@ -8562,7 +8630,7 @@ class RoomView {
       z: p.z - room.z,
     };
     try {
-      const res = await this.hass.callWS({ type: WS_SET, devices: [item] });
+      const res = await this._ws({ type: WS_SET, devices: [item] });
       this._apply(res);
       this._status(`${dev.name} 已保存`, 'cool');
     } catch (err) {
@@ -8583,7 +8651,7 @@ class RoomView {
     const t0 = performance.now();
     this._hideAllFloors();
     try {
-      const res = await this.hass.callWS({ type: WS_FLOOR, action: 'activate', floor_id: floorId });
+      const res = await this._ws({ type: WS_FLOOR, action: 'activate', floor_id: floorId });
       // 后端往返也算进切层耗时：卡在网络上和卡在渲染上，处理方式完全不同
       this._wsMs = Math.round(performance.now() - t0);
       this._apply(res);
@@ -8605,7 +8673,7 @@ class RoomView {
   async _applyTemplate() {
     this.el.menu.classList.remove('on');
     try {
-      const res = await this.hass.callWS({
+      const res = await this._ws({
         type: WS_TEMPLATE,
         template: this._template,
         floors: this._floors,
