@@ -58,6 +58,11 @@ LOGGER = logging.getLogger(__name__)
 
 MANUAL_HOST = "__manual__"
 
+#: 表单里的「返回上一步」开关：HA 表单本身没有返回按钮，用它退回上一屏
+BACK_FIELD = "back"
+#: 菜单里的「返回上一步」项（菜单项 id 必须同时是 async_step_<id> 方法名）
+BACK_STEP = "step_back"
+
 #: 登录页上的"我没有账号，跳过登录"开关：关掉就按普通账号登录，打开则直接去填密钥
 AUTH_CLOUD = "auth_cloud"
 AUTH_MANUAL = "auth_manual"
@@ -124,7 +129,7 @@ MENU_OPTIONS = (*BULK_STEPS, BULK_PICK)
 FINISH_ALL = "bulk_finish_both"
 FINISH_FUNCS = "bulk_finish_entities"
 FINISH_SCENES = "bulk_finish_scenes"
-SETUP_MENU = (FINISH_ALL, FINISH_FUNCS, FINISH_SCENES, BULK_PICK)
+SETUP_MENU = (FINISH_ALL, FINISH_FUNCS, FINISH_SCENES, BULK_PICK, BACK_STEP)
 
 # 功能 / 场景各自放在可折叠分组里，已选数量多的时候默认收起，点开才看全部
 SECTION_FUNCS = "功能"
@@ -292,57 +297,26 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         return await self.async_step_auth_cloud()
 
     async def async_step_gateway(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """搜索网关；搜不到时可直接填网关 IP 或网段（跨网段部署靠这一步）。"""
+        """选一台搜到的网关；没搜到就转去手动填地址（单独一屏，不在这页重复输入）。"""
         errors: dict[str, str] = {}
-        manual_value = ""
 
         # 进到这一步先把局域网搜一遍并缓存：后面反复渲染表单不用重搜
         if user_input is None and self._found is None:
             self._found = await async_scan([])
 
         if user_input is not None:
-            manual_value = str(user_input.get("manual_host") or "").strip()
+            if bool(user_input.get(BACK_FIELD)):
+                return await self.async_step_auth_cloud()
             self._note = str(user_input.get("note") or "").strip()[:48]
-            host = ""
             picked = str(user_input.get("gateway") or "")
-            if picked and picked != MANUAL_HOST:
-                # 下拉里明确选了一台发现的网关，优先用它
-                host = picked
-            elif manual_value:
-                hosts, is_range = expand_hosts(manual_value)
-                if not hosts:
-                    errors["base"] = "invalid_host"
-                elif is_range:
-                    found = await async_scan(hosts, timeout=30)
-                    if found:
-                        self._found = found
-                        if len(found) == 1:
-                            host = found[0].host
-                        # 命中多台时先不连，回到表单把结果列进下拉，由用户挑一台
-                    else:
-                        errors["base"] = "cannot_connect"
-                        self._async_report_scan(hosts, LAST_SCAN)
-                else:
-                    host = hosts[0]
-            else:
+            if picked == MANUAL_HOST:
+                return await self.async_step_manual()
+            if not picked:
                 errors["base"] = "need_host"
-
-            if not errors and host:
-                try:
-                    self._info, self._functions, self._scenes = await async_load_gateway(host)
-                except LinkError as err:
-                    LOGGER.warning("连接 %s 失败: %s", host, err)
-                    errors["base"] = "cannot_connect"
-                else:
-                    if not self._functions and not self._scenes:
-                        # 连上了但网关里没有功能也没场景：多半选错了网关，留在这一步让用户换一台
-                        LOGGER.warning("网关 %s 没有读到功能与场景，停在选网关步骤", host)
-                        errors["base"] = "no_functions"
-                    else:
-                        self._async_check_duplicate(self._info)
-                        # 知道是哪台网关之后，按它上报的 homeId 自动取密钥，不问用户
-                        await self._apply_cloud_key()
-                        return await self.async_step_entities()
+            else:
+                result = await self._async_connect(picked, errors)
+                if result is not None:
+                    return result
 
         if self._found is None:
             self._found = await async_scan([])
@@ -365,47 +339,77 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(options=options, mode=selector.SelectSelectorMode.DROPDOWN)
                 ),
-                vol.Optional(
-                    "manual_host",
-                    default="" if len(found) > 1 else manual_value,
-                ): selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
-                ),
                 vol.Optional("note", default=self._note): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
                 ),
+                vol.Optional(BACK_FIELD, default=False): selector.BooleanSelector(),
             }
         )
         return self.async_show_form(
             step_id="gateway",
             data_schema=schema,
             errors=errors,
-            description_placeholders={
-                "count": str(len(found)),
-                "account_note": self._account_note(),
-            },
+            description_placeholders={"account_note": self._account_note()},
         )
+
+    async def _async_connect(self, host: str, errors: dict[str, str]) -> ConfigFlowResult | None:
+        """连一台网关并读清单；出错时写进 errors 并返回 None，由调用方重绘当前步骤。"""
+        try:
+            self._info, self._functions, self._scenes = await async_load_gateway(host)
+        except LinkError as err:
+            LOGGER.warning("连接 %s 失败: %s", host, err)
+            errors["base"] = "cannot_connect"
+            return None
+        if not self._functions and not self._scenes:
+            # 连上了但网关里没有功能也没场景：多半选错了网关，留在原步骤让用户换一台
+            LOGGER.warning("网关 %s 没有读到功能与场景", host)
+            errors["base"] = "no_functions"
+            return None
+        self._async_check_duplicate(self._info)
+        # 知道是哪台网关之后，按它上报的 homeId 自动取密钥，不问用户
+        await self._apply_cloud_key()
+        return await self.async_step_entities()
 
     # ---------------------------------------------------------------- 手动 IP
     async def async_step_manual(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """手动填网关 IP 或整个网段（跨网段部署）；也可以退回上一步。"""
         errors: dict[str, str] = {}
         if user_input is not None:
-            host = str(user_input[CONF_HOST]).strip()
-            try:
-                self._info, self._functions, self._scenes = await async_load_gateway(host)
-            except LinkError as err:
-                LOGGER.warning("连接 %s 失败: %s", host, err)
-                errors["base"] = "cannot_connect"
-            else:
-                self._async_check_duplicate(self._info)
-                if not self._functions:
-                    errors["base"] = "no_functions"
+            if bool(user_input.get(BACK_FIELD)):
+                return await self.async_step_gateway()
+            raw = str(user_input.get(CONF_HOST) or "").strip()
+            hosts, is_range = expand_hosts(raw)
+            if not raw:
+                errors["base"] = "need_host"
+            elif not hosts:
+                errors["base"] = "invalid_host"
+            elif is_range:
+                found = await async_scan(hosts, timeout=30)
+                if not found:
+                    errors["base"] = "cannot_connect"
+                    self._async_report_scan(hosts, LAST_SCAN)
+                elif len(found) > 1:
+                    # 网段里有多台：把结果带进选择页，由用户挑一台
+                    self._found = found
+                    return await self.async_step_gateway()
                 else:
-                    await self._apply_cloud_key()
-                    return await self.async_step_entities()
+                    result = await self._async_connect(found[0].host, errors)
+                    if result is not None:
+                        return result
+            else:
+                result = await self._async_connect(hosts[0], errors)
+                if result is not None:
+                    return result
         return self.async_show_form(
             step_id="manual",
-            data_schema=vol.Schema({vol.Required(CONF_HOST, default=""): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_HOST, default=""): selector.TextSelector(
+                        selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
+                    ),
+                    vol.Optional(BACK_FIELD, default=False): selector.BooleanSelector(),
+                }
+            ),
             errors=errors,
         )
 
@@ -442,6 +446,8 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             return await self._finish()
 
         if user_input is not None:
+            if bool(user_input.get(BACK_FIELD)):
+                return await self.async_step_gateway()
             picked, scenes = self._read_selection(user_input)
             if not picked and not scenes:
                 return self.async_show_form(
@@ -462,6 +468,12 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     # ------------------------------------------------ 一步接入（点一下即完成）
+    async def async_step_step_back(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """第 3 步退回第 2 步换一台网关（已搜到的列表仍在缓存里，不用重搜）。"""
+        return await self.async_step_gateway()
+
     async def _finish_with(self, entities: bool, scenes: bool) -> ConfigFlowResult:
         if entities:
             self._selected = [f.sid for f in self._functions if platform_of_function(f)]
@@ -697,6 +709,8 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     SectionConfig(collapsed=len(scene_options) > COLLAPSE_AT),
                 )
             )
+        if schema:
+            schema[vol.Optional(BACK_FIELD, default=False)] = selector.BooleanSelector()
         return vol.Schema(schema)
 
     # ------------------------------------------------- 登录 / 密钥（第一步）
@@ -865,8 +879,8 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         masked = self._mask_account()
         if masked:
             return self._t(
-                f"已登录 {masked}，令牌已就绪。",
-                f"Signed in as {masked}; token ready.",
+                f"已登录 {masked}。",
+                f"Signed in as {masked}.",
             )
         return self._t(
             "未登录 HDL 账号：这台网关只能手动填密钥或先跳过。",
