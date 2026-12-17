@@ -142,6 +142,8 @@ const CSS = `
   }
   .lbl.ftag b { font-weight: 700; }
   .lbl.ftag i { font-style: normal; font-size: 10px; color: var(--ui-ink2); }
+  /* 右侧面板一开，整宅的楼层浮标就让开：两层浮标压在面板下面只会互相打架 */
+  .wrap.sided .lbl.ftag { visibility: hidden; }
   /* 悬停/选中才浮出来的设备气泡：比常驻标签更亮、更厚一点 */
   .lbl.hov {
     z-index: 3; font-size: 11.5px; padding: 4px 11px;
@@ -2727,12 +2729,15 @@ class RoomScene {
   // 整宅图上每层一块，块上方压一枚楼层标题：房间名在这么小的图里排不下，
   // 让"第几层、几间房"常驻，具体房名点一下再看
   _buildFloorTags() {
+    // 右侧面板开着时新建的浮标也要让开，不然会重新压到面板下面
+    const sided = !!this.el?.side?.classList.contains('on');
     (this.floorBlocks || []).forEach((b) => {
       const el = document.createElement('div');
       el.className = 'lbl ftag';
       el.innerHTML = `<b></b><i></i>`;
       el.querySelector('b').textContent = b.name;
       el.querySelector('i').textContent = `${b.count} 间`;
+      if (sided) el.style.visibility = 'hidden';
       this.labelHost.appendChild(el);
       this.floorTags.push({ el, x: b.x, z: b.z, y: b.y });
     });
@@ -7632,6 +7637,10 @@ class RoomView {
 
   _openSide(tab) {
     this.el.wrap.classList.toggle('sided', !!tab);
+    // 整宅视图的楼层浮标会压在右侧面板下面，面板一开就让开
+    this.floorTags.forEach((t) => {
+      if (t.el) t.el.style.visibility = tab ? 'hidden' : '';
+    });
     // 面板 252 + 左 14 + 间隙 20：平面图取景避开这块
     this.scene?.setInsetLeft(tab ? 286 : 0);
     if (!tab) {
