@@ -37,8 +37,8 @@ CONF_VAD_ENTITIES: Final = "vad_entities"  # 要暴露的 HA entity_id 列表
 
 DEFAULT_PORT: Final = 8586
 UDP_SEARCH_PORT: Final = 8585           # 本地搜索（广播）端口
-# 秒；纯本地对接（不在网关装驱动）时网关不保证主动上报，默认 5 秒读一次属性
-DEFAULT_POLL_INTERVAL: Final = 5
+# 秒；默认 0 = 不轮询，状态完全依赖网关主动上报（登录时已自动取得本地密钥）
+DEFAULT_POLL_INTERVAL: Final = 0
 MIN_POLL_INTERVAL: Final = 0           # 0 = 关闭轮询，只靠主动上报（需配本地密钥）
 MAX_POLL_INTERVAL: Final = 120
 
