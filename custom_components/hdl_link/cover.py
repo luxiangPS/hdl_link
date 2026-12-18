@@ -1,5 +1,3 @@
-
-
 from __future__ import annotations
 
 from typing import Any
@@ -55,8 +53,6 @@ async def async_setup_entry(
 
 
 class HdlCover(HdlEntity, CoverEntity, RestoreEntity):
-
-
     _attr_has_entity_name = True
     _attr_device_class = CoverDeviceClass.CURTAIN
 
@@ -65,40 +61,58 @@ class HdlCover(HdlEntity, CoverEntity, RestoreEntity):
         self._attr_name = self.func_name
         self._has_percent = self.spk in COVER_POSITION_SPKS
         self._has_tilt = self.spk in COVER_TILT_SPKS
-
-
         self._last_closed: bool | None = None
-        features = _NONE_FEATURES
-        if self._has_percent:
-            features |= CoverEntityFeature.SET_POSITION
-        if self._has_tilt:
-            features |= _TILT_FEATURES
-        self._attr_supported_features = features
+        self._last_position: int | None = None
 
     async def async_added_to_hass(self) -> None:
-
         await super().async_added_to_hass()
-        if self._last_closed is not None:
-            return
         last = await self.async_get_last_state()
         if last is None:
             return
-        if last.state == "open":
-            self._last_closed = False
-        elif last.state == "closed":
-            self._last_closed = True
+        if self._last_closed is None:
+            if last.state == "open":
+                self._last_closed = False
+            elif last.state == "closed":
+                self._last_closed = True
+        restored = (last.attributes or {}).get("current_position")
+        if self._last_position is None and isinstance(restored, (int, float)):
+            self._last_position = int(restored)
 
+    def _handle_coordinator_update(self) -> None:
+        live = self._live_position
+        if live is not None:
+            self._last_position = live
+            if live == 0:
+                self._last_closed = True
+            else:
+                self._last_closed = False
+        super()._handle_coordinator_update()
+
+    @property
+    def _live_position(self) -> int | None:
+        return position_from(self.values, sid=self.sid)
+
+    @property
+    def _writable_percent(self) -> bool:
+        return self._has_percent or self._live_position is not None
+
+    @property
+    def supported_features(self) -> CoverEntityFeature:
+        features = _NONE_FEATURES
+        if self._writable_percent:
+            features |= CoverEntityFeature.SET_POSITION
+        if self._has_tilt:
+            features |= _TILT_FEATURES
+        return features
 
     @property
     def current_cover_position(self) -> int | None:
-        if not self._has_percent:
-            return None
-        return position_from(self.values)
+        live = self._live_position
+        return live if live is not None else self._last_position
 
     @property
     def is_closed(self) -> bool | None:
-
-        real = closed_from(self.values, self.current_cover_position)
+        real = closed_from(self.values, self._live_position)
         return real if real is not None else self._last_closed
 
     @property
@@ -107,14 +121,13 @@ class HdlCover(HdlEntity, CoverEntity, RestoreEntity):
             return None
         return tilt_from_angle(self.values.get("angle"))
 
-
     async def async_open_cover(self, **kwargs: Any) -> None:
         self._assume(False)
-        await self.async_write(**open_command(self._has_percent))
+        await self.async_write(**open_command(self._writable_percent))
 
     async def async_close_cover(self, **kwargs: Any) -> None:
         self._assume(True)
-        await self.async_write(**close_command(self._has_percent))
+        await self.async_write(**close_command(self._writable_percent))
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
         await self.async_write(**stop_command())
@@ -122,13 +135,12 @@ class HdlCover(HdlEntity, CoverEntity, RestoreEntity):
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         position = kwargs[ATTR_POSITION]
         self._assume(int(position) == 0)
-        command = position_command(position, self._has_percent)
+        command = position_command(position, self._writable_percent)
         if command:
             await self.async_write(**command)
 
     def _assume(self, closed: bool) -> None:
-
-        if self._has_percent:
+        if self._writable_percent:
             return
         self._last_closed = closed
         if self.hass is not None:

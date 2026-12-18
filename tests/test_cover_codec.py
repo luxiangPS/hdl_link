@@ -35,6 +35,16 @@ def main():
     check("percent→位置", cc.position_from({"percent": "42"}) == 42)
     check("position 兼容", cc.position_from({"position": "18.6"}) == 19)
     check("无位置返回 None", cc.position_from({}) is None)
+    check("pos 兼容", cc.position_from({"pos": "7"}) == 7)
+    check("level 兼容", cc.position_from({"level": "63"}) == 63)
+    check("value 兼容", cc.position_from({"value": "12"}) == 12)
+    check("百分号也能读", cc.position_from({"percent": "55%"}) == 55)
+    check("0–1000 刻度首次换算", cc.position_from({"percent": "520"}, sid="A") == 52,
+          cc.position_from({"percent": "520"}, sid="A"))
+    check("同 sid 低值沿用刻度", cc.position_from({"percent": "40"}, sid="A") == 4,
+          cc.position_from({"percent": "40"}, sid="A"))
+    check("另一 sid 不受影响", cc.position_from({"percent": "40"}, sid="B") == 40,
+          cc.position_from({"percent": "40"}, sid="B"))
     check("percent 0 视为关闭", cc.closed_from({"percent": "0"}, 0) is True)
     check("percent 60 视为打开", cc.closed_from({"percent": "60"}, 60) is False)
     check("off 视为关闭", cc.closed_from({"on_off": "off"}, None) is True)
