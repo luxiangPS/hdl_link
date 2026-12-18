@@ -1,7 +1,4 @@
-"""实体验证脚本：在 HA 容器内用桩协调器构造 climate / fan 实体，检查属性与写入指令。
 
-运行：docker exec -w /config homeassistant python /tmp/test_entities.py
-"""
 import asyncio
 import sys
 

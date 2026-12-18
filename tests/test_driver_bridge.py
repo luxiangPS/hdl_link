@@ -1,11 +1,11 @@
-"""HA 驱动后端自测：下行 status → HA 服务调用（纯函数，不需要 HA 实例）。"""
+
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "custom_components", "hdl_link"))
 
-import driver_logic as driver_bridge  # noqa: E402  （纯逻辑模块，不依赖 HA）
+import driver_logic as driver_bridge
 
 FAILED = []
 

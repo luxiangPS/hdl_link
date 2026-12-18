@@ -1,8 +1,4 @@
-"""现场联通自检：直接使用集成内的连接层（不依赖 Home Assistant）。
 
-用法：
-    python live_check.py <gateway-ip>
-"""
 
 from __future__ import annotations
 
@@ -15,7 +11,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.abspath(os.path.join(HERE, "..", "custom_components", "hdl_link"))
 
-# 集成包 __init__ 依赖 Home Assistant，这里把纯连接层文件复制成临时包来导入
+
 _tmp = tempfile.mkdtemp(prefix="hdl_link_core_")
 _shim = os.path.join(_tmp, "hdl_link_core")
 os.makedirs(_shim, exist_ok=True)
@@ -24,8 +20,8 @@ for _name in ("const.py", "protocol.py", "gateway.py", "discovery.py"):
     shutil.copy(os.path.join(PKG, _name), os.path.join(_shim, _name))
 sys.path.insert(0, _tmp)
 
-from hdl_link_core.const import SPK_PLATFORM  # noqa: E402
-from hdl_link_core.gateway import HdlGateway  # noqa: E402
+from hdl_link_core.const import SPK_PLATFORM
+from hdl_link_core.gateway import HdlGateway
 
 
 async def main(host: str) -> int:

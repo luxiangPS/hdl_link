@@ -1,8 +1,4 @@
-"""空间坐标单测：自动排布的落位规则与边界。
 
-只测纯逻辑（auto_layout），不依赖完整 HA 运行时——
-在导入前给 homeassistant 打桩，store 部分用空壳替代。
-"""
 import os
 import sys
 import types
@@ -31,7 +27,7 @@ class _Store:
 
 _stub("homeassistant.helpers.storage", {"Store": _Store})
 
-import spatial  # noqa: E402
+import spatial
 
 FAILED = []
 

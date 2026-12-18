@@ -1,10 +1,10 @@
-"""灯光属性编解码自测：分隔符 / 刻度 / 颜色空间 / 色温混合（不依赖 HA）。"""
+
 
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "custom_components", "hdl_link"))
-import light_codec as lc  # noqa: E402
+import light_codec as lc
 
 FAILED = []
 

@@ -1,4 +1,4 @@
-"""二元传感器实体：PIR / 门磁 / 烟雾 / 燃气 / 水浸 / 求助 / 干接点。"""
+
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ async def async_setup_entry(
 
 
 class HdlBinarySensor(HdlEntity, BinarySensorEntity):
-    """HDL 开关量传感器。"""
+
 
     _attr_has_entity_name = True
 
@@ -58,7 +58,7 @@ class HdlBinarySensor(HdlEntity, BinarySensorEntity):
         spk = str(config.get("spk"))
         key, device_class = BINARY_SENSOR_KEYS[spk]
         self._key = key
-        # 工程里没起名、或名字与设备名重复时用类型名（人体感应 / 门磁 …）
+
         raw = str(config.get("name") or "").strip()
         dev_name = str((coordinator.devices.get(self.oid, {}) or {}).get("device_name") or "").strip()
         if raw and raw != dev_name:
@@ -74,7 +74,7 @@ class HdlBinarySensor(HdlEntity, BinarySensorEntity):
         if raw is None:
             return None
         text = str(raw).strip().lower()
-        # 有些人体存在传感器回 0–5 的人数字段（0 表示无人）
+
         if text.isdigit():
             return int(text) > 0
         return text in ON_VALUES

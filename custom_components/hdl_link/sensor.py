@@ -1,8 +1,4 @@
-"""数值传感器实体：温度 / 湿度 / 照度 / CO2 / PM2.5 / PM10 / TVOC 及一体式空气质量。
 
-一个 HDL 功能点可以带多个数值属性（例如海林空气质量一体机同时给温度、湿度、CO₂、
-PM2.5、TVOC），这里按属性拆成多个 HA 实体，unique_id 后缀区分。
-"""
 
 from __future__ import annotations
 
@@ -19,7 +15,7 @@ from .entity import HdlEntity, numeric
 
 PARALLEL_UPDATES = 0
 
-# 单位用普通字符串，避免不同 HA 版本常量位置变化导致导入失败
+
 DEVICE_CLASS_MAP = {
     "temperature": SensorDeviceClass.TEMPERATURE,
     "humidity": SensorDeviceClass.HUMIDITY,
@@ -46,7 +42,7 @@ async def async_setup_entry(
         if platform == "sensor" and spk in SENSOR_KEYS:
             entities.append(HdlSensor(coordinator, config))
             continue
-        # 一个功能点拆多个实体的
+
         for spec in MULTI_SENSOR_KEYS.get(spk, ()) if platform == "sensor" else ():
             entities.append(HdlSensor(coordinator, config, spec))
         if platform == "binary_sensor":
@@ -56,7 +52,7 @@ async def async_setup_entry(
 
 
 class HdlSensor(HdlEntity, SensorEntity):
-    """HDL 数值传感器。"""
+
 
     _attr_has_entity_name = True
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -88,7 +84,7 @@ class HdlSensor(HdlEntity, SensorEntity):
             self._attr_device_class = DEVICE_CLASS_MAP[device_class]
         if unit:
             self._attr_native_unit_of_measurement = unit
-        # 湿度与照度用 0 位小数，温度与 CO2 保留精度
+
         if device_class in ("temperature", "carbon_dioxide"):
             self._attr_suggested_display_precision = 1 if spk == "sensor.temperature" else 0
         else:

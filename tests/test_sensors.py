@@ -1,7 +1,4 @@
-"""传感器实体验证：一个功能点拆多实体 + 二元传感器带照度。
 
-运行：docker exec -w /config homeassistant python /tmp/test_sensors.py
-"""
 import sys
 
 sys.path.insert(0, "/config")
@@ -32,7 +29,7 @@ class StubCoordinator:
 
 SID = "0A1B2C3D4E5F6071000900010000"
 
-# ---------------- 一体式空气质量
+
 print("[sensor.environment.hailin]")
 values = {"temperature": "23.4", "humidity": "48", "co2": "612",
           "pm25": "12", "tvoc": "0.35"}
@@ -48,7 +45,7 @@ check("单位", [str(e.native_unit_of_measurement) for e in ents],
 check("CO2 device_class", str(ents[2].device_class), "carbon_dioxide")
 check("unique_id 唯一", len({e.unique_id for e in ents}), 5)
 
-# ---------------- 毫米波人体存在 + 照度
+
 print("[sensor.hdl_mmw_pose]")
 mmw_sid = "0A1B2C3D4E5F6071000A00010000"
 coord2 = StubCoordinator({mmw_sid: {"people_status": "true", "lux": "180"}})
@@ -59,7 +56,7 @@ check("device_class", str(bin_ent.device_class), "occupancy")
 lux = [se_mod.HdlSensor(coord2, cfg, spec) for spec in EXTRA_SENSOR_KEYS["sensor.hdl_mmw_pose"]]
 check("照度实体", (len(lux), lux[0].name, lux[0].native_value), (1, "走道 照度", 180.0))
 
-# ---------------- 人数型 people_status
+
 print("[sensor.megahealth]")
 mh_sid = "0A1B2C3D4E5F6071000B00010000"
 coord3 = StubCoordinator({mh_sid: {"people_status": "3"}})

@@ -1,10 +1,4 @@
-"""风机 / 新风实体。
 
-属性定义对齐网关固件 linkSpkAttributes.json：
-  - hvac.fan / hvac.fan.tuya_ef101：on_off、fan_speed_percent(1-8 / 1-15)
-  - hvac.airFresh：on_off、mode(auto|manual|timer|smart|purify|fresh)、fan(high|medium|low|auto|stop)
-  - hvac.airFresh.jinmao / hvac.air.tuya_epi345 同属新风机，模式集合略窄
-"""
 
 from __future__ import annotations
 
@@ -24,7 +18,7 @@ PARALLEL_UPDATES = 0
 
 _FAN_SPKS = (*FAN_SPEED_SPKS, *FRESH_AIR_SPKS)
 
-#: 各 spk 支持的 preset（新风模式）
+
 _PRESETS = {
     "hvac.airFresh": ("auto", "manual", "timer", "smart", "purify", "fresh"),
     "hvac.airFresh.jinmao": ("humidification", "fan"),
@@ -45,7 +39,7 @@ async def async_setup_entry(
 
 
 class HdlFan(HdlEntity, FanEntity):
-    """HDL 风机 / 新风。"""
+
 
     _attr_has_entity_name = True
     _attr_speed_count = 3
@@ -59,7 +53,7 @@ class HdlFan(HdlEntity, FanEntity):
             features |= FanEntityFeature.PRESET_MODE
         self._attr_supported_features = features
 
-    # ------------------------------------------------------------------ 状态
+
     @property
     def is_on(self) -> bool | None:
         raw = self.value("on_off")
@@ -82,7 +76,7 @@ class HdlFan(HdlEntity, FanEntity):
     def available(self) -> bool:
         return super().available and bool(self.values)
 
-    # ------------------------------------------------------------------ 动作
+
     async def async_turn_on(
         self,
         percentage: int | None = None,

@@ -1,16 +1,11 @@
-"""连接生命周期自测：并发 async_connect 只能有一条 reader。
 
-回归场景（HA 真实日志里出现过）：
-    RuntimeError: read() called while another coroutine is already waiting
-这是同一 StreamReader 上开了两条读协程导致的。
-"""
 
 import asyncio
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "custom_components", "hdl_link"))
-import protocol  # noqa: E402
+import protocol
 
 FAILED = []
 
@@ -27,13 +22,13 @@ async def main():
 
     async def handler(reader, writer):
         accepted.append(1)
-        # 只推一条普通明文上报，然后保持连接
+
         writer.write(protocol.encode_frame(
             "/base/TESTGW/thing/property/up",
             {"objects": [{"sid": "AAA", "status": [{"key": "on_off", "value": "on"}]}]},
         ))
         await writer.drain()
-        # 阻塞到客户端断开，测试结束时不会留下悬挂的 server handler
+
         await reader.read()
         writer.close()
 

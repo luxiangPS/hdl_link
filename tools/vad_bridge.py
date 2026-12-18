@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""不装网关驱动的「Studio 控 HA」桥：把 HA 实体伪装成网关的本地三方设备。
 
-链路：
-
-    Studio / App / 面板  →  网关  →  控制下发  →  本脚本  →  HA REST  →  HA 实体
-                                              ↑                        │
-                                         状态回推  ←  状态轮询  ←────┘
-
-用法：
-
-    python tools/vad_bridge.py vad_config.json
-        python tools/vad_bridge.py vad_config.json --auth-only   # 只验接入
-    python tools/vad_bridge.py vad_config.json --dry-run     # 不调 HA，只打印控制
-
-配置见同目录 vad_config.example.json。
-"""
 
 from __future__ import annotations
 
@@ -30,13 +15,12 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "custom_components", "hdl_link"))
 
-from driver_logic import service_calls  # noqa: E402
-from vad import VadBridge, VadDevice, VadEntity, ha_state_to_status as ha_to_status, make_sid  # noqa: E402
+from driver_logic import service_calls
+from vad import VadBridge, VadDevice, VadEntity, ha_state_to_status as ha_to_status, make_sid
 
 LOGGER = logging.getLogger("vad_bridge")
 
 
-# ------------------------------------------------------------------ HA REST
 class HaRest:
     def __init__(self, base_url: str, token: str, timeout: float = 10.0) -> None:
         self.base_url = base_url.rstrip("/")
@@ -76,8 +60,6 @@ class HaRest:
             return False
 
 
-# ------------------------------------------------------------------ 状态映射
-# ------------------------------------------------------------------ 主流程
 class Bridge:
     def __init__(self, cfg: dict, *, dry_run: bool = False) -> None:
         dev = cfg["device"]
@@ -125,7 +107,7 @@ class Bridge:
             state_provider=self.all_states,
         )
 
-    # -------------------------------------------------------------- 回调
+
     async def on_down(self, sid: str, status: list[dict[str, str]]) -> None:
         ent = self.by_sid.get(sid)
         if ent is None:
@@ -149,7 +131,7 @@ class Bridge:
                 out[ent.sid] = mapped
         return out
 
-    # -------------------------------------------------------------- 循环
+
     async def run(self, auth_only: bool = False) -> None:
         await self.bridge.async_onboard()
         if auth_only:
@@ -179,7 +161,7 @@ class Bridge:
             await asyncio.sleep(max(self.poll, 1))
             try:
                 await self.push_once()
-            except Exception as err:  # noqa: BLE001 - 网络抖动不该退出
+            except Exception as err:
                 LOGGER.warning("上行失败: %s", err)
 
     async def heartbeat_loop(self) -> None:
@@ -206,11 +188,10 @@ def main() -> int:
         asyncio.run(Bridge(cfg, dry_run=args.dry_run).run(auth_only=args.auth_only))
     except KeyboardInterrupt:
         return 0
-    except Exception as err:  # noqa: BLE001 - CLI 顶层兜底
+    except Exception as err:
         LOGGER.error("失败: %s", err)
         return 2
 
 
 if __name__ == "__main__":
     sys.exit(main())
-

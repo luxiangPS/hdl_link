@@ -1,11 +1,11 @@
-"""窗帘换算单测：三态指令、位置、百叶角度。"""
+
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "custom_components", "hdl_link"))
 
-import cover_codec as cc  # noqa: E402
+import cover_codec as cc
 
 FAILED = []
 

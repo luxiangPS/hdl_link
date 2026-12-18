@@ -1,4 +1,4 @@
-"""事件路由自测：HDL 场景 / 逻辑上行必须走事件回调，不能当成属性上报。"""
+
 import json
 import os
 import sys
@@ -6,7 +6,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "custom_components", "hdl_link"))
 
-from protocol import LinkClient  # noqa: E402
+from protocol import LinkClient
 
 FAILED = []
 

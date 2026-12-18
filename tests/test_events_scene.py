@@ -1,8 +1,4 @@
-"""场景事件端到端逻辑自测（用最小 hass 桩，不依赖真实 Home Assistant）。
 
-覆盖本次修的 bug：场景事件的 status 是字符串 "on"，旧逻辑当"无状态"直接跳过，
-绑定表里的 mode=action 规则永远不触发。
-"""
 
 import asyncio
 import os
@@ -13,13 +9,12 @@ BASE = os.path.join(os.path.dirname(__file__), "..", "custom_components", "hdl_l
 sys.path.insert(0, BASE)
 
 
-# ---------------------------------------------------------------- hass 桩
 def _install_ha_stub():
     ha = types.ModuleType("homeassistant")
 
     core = types.ModuleType("homeassistant.core")
 
-    class HomeAssistant:  # noqa: D401 - 仅作类型占位
+    class HomeAssistant:
         pass
 
     core.HomeAssistant = HomeAssistant
@@ -51,7 +46,7 @@ def _install_ha_stub():
 
 DATA = _install_ha_stub()
 
-# events.py 内部用相对导入，这里把包名做成可导入的
+
 import importlib.util
 
 pkg = types.ModuleType("hdlpkg")

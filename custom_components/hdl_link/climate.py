@@ -1,12 +1,4 @@
-"""暖通实体：空调 / 中央空调 / 地暖。
 
-属性定义对齐网关固件 linkSpkAttributes.json：
-  - 空调 hvac.ac：on_off、mode(cool|heat|fan|auto|dry|sleep)、fan(high|medium|low|auto)、
-    set_temp、room_temp
-  - 中央空调 hvac.cac：on_off、mode(cool|heat|fan)、set_temp、room_temp
-  - 地暖 hvac.floorHeat：on_off、mode_work(heat|cool|economic)、mode(day|night|away|normal|timer)、
-    set_temp(16-32)、room_temp
-"""
 
 from __future__ import annotations
 
@@ -77,7 +69,7 @@ async def async_setup_entry(
 
 
 class HdlClimate(HdlEntity, ClimateEntity):
-    """HDL 空调 / 中央空调 / 地暖。"""
+
 
     _attr_has_entity_name = True
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
@@ -96,11 +88,11 @@ class HdlClimate(HdlEntity, ClimateEntity):
             | ClimateEntityFeature.TURN_ON
             | ClimateEntityFeature.TURN_OFF
         )
-        # 不声明 TURN_ON/TURN_OFF 时，climate.turn_off 会被判成"实体不支持该动作"
+
         self._last_on_mode = HVACMode.HEAT if self._is_floor else HVACMode.COOL
         if self._is_floor:
-            # 网关的 mode_work 只有 heat / cool / economic，写 economic 设备不回，
-            # 所以不暴露「自动」模式，避免点了没反应；时段自动走 preset「自动」
+
+
             self._attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL]
             self._attr_preset_modes = [
                 FLOOR_PRESET_LABELS[raw] for raw in FLOOR_PRESETS
@@ -126,7 +118,7 @@ class HdlClimate(HdlEntity, ClimateEntity):
             features |= ClimateEntityFeature.FAN_MODE | ClimateEntityFeature.PRESET_MODE
         self._attr_supported_features = features
 
-    # ------------------------------------------------------------------ 状态
+
     @property
     def hvac_mode(self) -> HVACMode | None:
         raw = hvac_mode_of(self.spk, self.values)
@@ -172,16 +164,16 @@ class HdlClimate(HdlEntity, ClimateEntity):
 
     @property
     def available(self) -> bool:
-        # 只要求网关回了这个功能的属性；on_off 缺失（部分固件不回）不算离线
+
         return super().available and bool(self.values)
 
-    # ------------------------------------------------------------------ 动作
+
     async def async_turn_off(self) -> None:
-        """climate.turn_off：等价于把模式切到 off。"""
+
         await self.async_set_hvac_mode(HVACMode.OFF)
 
     async def async_turn_on(self) -> None:
-        """climate.turn_on：回到关机前的模式（没记录过就用默认制冷/制热）。"""
+
         await self.async_set_hvac_mode(self._last_on_mode)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
@@ -200,7 +192,7 @@ class HdlClimate(HdlEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         value = kwargs.get(ATTR_TEMPERATURE)
         if value is None:
-            # 兼容同时传上下限的旧式调用
+
             value = kwargs.get(ATTR_TARGET_TEMP_HIGH) or kwargs.get(ATTR_TARGET_TEMP_LOW)
         if value is None:
             return

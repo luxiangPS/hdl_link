@@ -1,4 +1,4 @@
-"""开关 / 插座实体：other.common、panel.socket 等 relay 型功能。"""
+
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ async def async_setup_entry(
 
 
 class HdlSwitch(HdlEntity, SwitchEntity):
-    """继电器触点 / 插座：开 / 关。"""
+
 
     _attr_has_entity_name = True
 

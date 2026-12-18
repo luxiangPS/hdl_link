@@ -1,21 +1,4 @@
-"""HDL LINK 灯光属性编解码（纯逻辑，不依赖 Home Assistant，便于单测）。
 
-网关固件 `/hdlFamily/rcuConfig/server/src/config/linkSpkAttributes.json` 给出的灯光属性：
-
-    light.switch   on_off(on|off)
-    light.dimming  on_off, brightness(0-100%), fade_time(0-100s)
-    light.cct      on_off, brightness(0-100%), cct(2700-6500K), fade_time
-    light.rgb      on_off, colorful(on|off), brightness, rgb, colorful_begin/end/time
-    light.rgbw     on_off, brightness, rgbw
-    light.rgbcw    on_off, brightness, rgbcw
-    light.xy       on_off, brightness, xy, delay, fade_time
-    light.rgbwaf   on_off, brightness, R/G/B/W/A/F
-
-颜色类属性的值是逗号分隔的数值串（固件里可见 `%d,%d,%d,%d` 格式串）。
-不同固件/工程可能用 0-255、0-1000、0-65535 或 0-1 浮点等不同刻度，
-因此这里统一「解析到 0-1 归一值 + 记住原始刻度」，写入时按原始刻度回写，
-读到什么格式就按什么格式写回去，避免猜错刻度把灯写坏。
-"""
 
 from __future__ import annotations
 
@@ -25,7 +8,7 @@ from dataclasses import dataclass
 _SEPARATOR = re.compile(r"[,;:/|\s]+")
 _HEX = re.compile(r"^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 
-#: 各 spk 的颜色属性名与通道数
+
 COLOR_KEYS: dict[str, tuple[str, int]] = {
     "light.rgb": ("rgb", 3),
     "light.rgbw": ("rgbw", 4),
@@ -36,7 +19,7 @@ COLOR_KEYS: dict[str, tuple[str, int]] = {
 
 @dataclass(frozen=True, slots=True)
 class ChannelFormat:
-    """一次颜色写入使用的刻度：scale=None 表示 0-1 浮点。"""
+
 
     scale: int | None = 255
     decimals: int = 0
@@ -48,7 +31,7 @@ DEFAULT_XY_FORMAT = ChannelFormat(scale=None, decimals=4)
 
 
 def split_channels(raw: object) -> list[float] | None:
-    """把 ``255,128,0`` / ``255 128 0`` / ``#ff8000`` 拆成数值列表。"""
+
     if raw is None:
         return None
     text = str(raw).strip()
@@ -71,7 +54,7 @@ def split_channels(raw: object) -> list[float] | None:
 
 
 def infer_scale(values: list[float]) -> int | None:
-    """按峰值推断数值刻度；返回 None 表示 0-1 浮点。"""
+
     peak = max((abs(value) for value in values), default=0.0)
     if peak <= 1.0:
         return None
@@ -83,7 +66,7 @@ def infer_scale(values: list[float]) -> int | None:
 
 
 def parse_color(raw: object) -> tuple[list[float], ChannelFormat] | None:
-    """解析颜色串，返回（0-1 归一通道值, 原始刻度）。"""
+
     values = split_channels(raw)
     if not values:
         return None
@@ -102,7 +85,7 @@ def _decimals_of(raw: object) -> int:
 
 
 def format_color(unit_values: list[float], fmt: ChannelFormat | None = None) -> str:
-    """把 0-1 归一通道值按指定刻度格式化成网关要的字符串。"""
+
     fmt = fmt or DEFAULT_RGB_FORMAT
     if fmt.scale is None:
         return fmt.separator.join(f"{clamp01(value):.{fmt.decimals}f}" for value in unit_values)
@@ -113,9 +96,8 @@ def clamp01(value: float) -> float:
     return max(0.0, min(1.0, float(value)))
 
 
-# --------------------------------------------------------------- 颜色空间换算
 def rgb_to_xy(red: float, green: float, blue: float) -> tuple[float, float]:
-    """sRGB(0-1) → CIE xy（D65 白点），与 HA 的 color util 结果一致。"""
+
 
     def gamma(value: float) -> float:
         return ((value + 0.055) / 1.055) ** 2.4 if value > 0.04045 else value / 12.92
@@ -133,7 +115,7 @@ def rgb_to_xy(red: float, green: float, blue: float) -> tuple[float, float]:
 
 
 def xy_to_rgb(x: float, y: float) -> tuple[float, float, float]:
-    """CIE xy → sRGB(0-1)，超出色域的分量会被裁剪。"""
+
     if y == 0:
         return 0.0, 0.0, 0.0
     big_x = x / y
@@ -152,7 +134,7 @@ def xy_to_rgb(x: float, y: float) -> tuple[float, float, float]:
 
 
 def rgb_to_hs(red: float, green: float, blue: float) -> tuple[float, float]:
-    """0-1 RGB → (hue 0-360, saturation 0-100)。"""
+
     high = max(red, green, blue)
     low = min(red, green, blue)
     delta = high - low
@@ -169,7 +151,7 @@ def rgb_to_hs(red: float, green: float, blue: float) -> tuple[float, float]:
 
 
 def hs_to_rgb(hue: float, saturation: float) -> tuple[float, float, float]:
-    """(hue 0-360, saturation 0-100) → 0-1 RGB。"""
+
     hue = float(hue) % 360
     sat = clamp01(float(saturation) / 100)
     chroma = sat
@@ -190,7 +172,7 @@ def hs_to_rgb(hue: float, saturation: float) -> tuple[float, float, float]:
 
 
 def kelvin_to_white_mix(kelvin: float, minimum: int = 2700, maximum: int = 6500) -> tuple[float, float]:
-    """色温 → (冷白, 暖白) 占比，两端分别占满。"""
+
     span = max(1, maximum - minimum)
     ratio = clamp01((float(kelvin) - minimum) / span)
     return ratio, 1.0 - ratio

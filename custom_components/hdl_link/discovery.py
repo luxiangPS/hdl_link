@@ -1,8 +1,4 @@
-"""网关发现：本地搜索（广播），必要时回退单播探测。
 
-用户不需要填写网关 IP 或总线地址：集成向局域网广播搜索请求，
-网关应答自身信息（型号、名称、地址、是否主网关等），由用户从列表中挑一台接入。
-"""
 
 from __future__ import annotations
 
@@ -22,12 +18,12 @@ LOGGER = logging.getLogger(__name__)
 _FRAME = re.compile(rb"Topic:(.*?)\r\nLength:\s*(\d+)\r\n\r\n")
 _BROADCASTS = ("255.255.255.255",)
 
-# 最近一次扫描的诊断信息（供配置向导展示，便于现场排查网络问题）
+
 LAST_SCAN: dict = {}
 
 
 def _iface_ipv4_addresses() -> list[str]:
-    """直接问网卡要地址，避免 getaddrinfo(hostname) 在容器里等 DNS 超时。"""
+
     try:
         import fcntl
         import struct
@@ -43,7 +39,7 @@ def _iface_ipv4_addresses() -> list[str]:
         try:
             packed = fcntl.ioctl(
                 sock.fileno(), 0x8915, struct.pack("256s", name.encode("utf-8")[:15])
-            )  # SIOCGIFADDR
+            )
             out.append(socket.inet_ntoa(packed[20:24]))
         except OSError:
             continue
@@ -53,7 +49,7 @@ def _iface_ipv4_addresses() -> list[str]:
 
 
 def local_ipv4_networks() -> list[ipaddress.IPv4Interface]:
-    """枚举本机所有可用的 IPv4 网段（不做 DNS、不联网）。"""
+
     nets: list[ipaddress.IPv4Interface] = []
     candidates: set[str] = set(_iface_ipv4_addresses())
     if not candidates:
@@ -63,7 +59,7 @@ def local_ipv4_networks() -> list[ipaddress.IPv4Interface]:
         except OSError:
             pass
 
-    # 兜底：先取一次默认出口源地址（不发包）
+
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         probe.settimeout(0.2)
@@ -134,17 +130,13 @@ def _collect(
     rounds: int = 2,
     nonblocking_send: bool = False,
 ) -> list[GatewayInfo]:
-    """向给定地址逐个发送搜索请求并收集应答（同步实现，供 executor 调用）。
 
-    nonblocking_send=True 时用非阻塞发送：整段扫描会有大量地址 ARP 不到，
-    阻塞发送会卡在内核排队上把一次扫描拖到十几秒，非阻塞则直接丢弃这些包。
-    """
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     bound = port
     try:
-        # 网关把应答发回搜索端口，因此必须先占住该端口
+
         sock.bind(("", port))
     except OSError as err:
         LOGGER.debug("无法绑定 UDP %s（%s），改用临时端口", port, err)
@@ -168,7 +160,7 @@ def _collect(
                 continue
             except OSError as err:
                 LOGGER.debug("发送 %s:%s 失败: %s", target, port, err)
-        # 只在每轮之间留一点间隔：逐个地址 sleep 会让 /24 的扫描变成一分钟
+
         if round_no + 1 < rounds:
             time.sleep(0.05)
     if nonblocking_send:
@@ -204,7 +196,7 @@ def _collect(
 
 
 def udp_search(timeout: float = 3.0, port: int = UDP_SEARCH_PORT) -> list[GatewayInfo]:
-    """向局域网广播搜索请求并收集应答（同步实现，供 executor 调用）。"""
+
     found = _collect(_broadcast_targets(), timeout, port, rounds=3)
     LOGGER.debug("广播搜索到 %d 台网关", len(found))
     return found
@@ -216,11 +208,7 @@ def udp_unicast_search(
     port: int = UDP_SEARCH_PORT,
     nonblocking_send: bool = False,
 ) -> list[GatewayInfo]:
-    """逐个地址单播搜索。
 
-    广播穿不过虚拟化 NAT（HA 在 NAT 网段时广播只在 NAT 内部打转），
-    但单播探测可以经 NAT 出站并把应答收回来，因此在跨网段部署时用它兜底。
-    """
     if not hosts:
         return []
     found = _collect(hosts, timeout, port, rounds=2, nonblocking_send=nonblocking_send)
@@ -231,7 +219,7 @@ def udp_unicast_search(
 async def _probe(host: str, port: int, timeout: float) -> GatewayInfo | None:
     try:
         return await HdlGateway.async_search(host, port, timeout)
-    except Exception:  # noqa: BLE001 - 探测失败即跳过
+    except Exception:
         return None
 
 
@@ -254,10 +242,7 @@ async def _tcp_scan(hosts: list[str], timeout: float, port: int) -> list[Gateway
 
 
 def expand_hosts(value: str) -> tuple[list[str], bool]:
-    """把 '192.168.1.10' / 'gw.local' / '192.168.1.0/24' 展开成待探测主机列表。
 
-    返回 (主机列表, 是否为网段)。网段超过 1024 个地址视为非法，避免误扫大网。
-    """
     text = (value or "").strip()
     if not text:
         return [], False
@@ -284,11 +269,7 @@ async def async_scan(
     timeout: float = 8.0,
     port: int = DEFAULT_PORT,
 ) -> list[GatewayInfo]:
-    """发现网关。
 
-    · 未指定地址时：用本地搜索拿网关信息；无应答再回退单播扫描网段。
-    · 指定了地址（手动输入 / 校验）时：只对这些地址做单播探测。
-    """
     if extra_hosts:
         hosts = list(dict.fromkeys(extra_hosts))
         loop = asyncio.get_running_loop()
@@ -296,7 +277,7 @@ async def async_scan(
             found = await loop.run_in_executor(
                 None, udp_unicast_search, hosts, min(timeout, 3.0), UDP_SEARCH_PORT, True
             )
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:
             LOGGER.debug("UDP 单播搜索异常: %s", err)
             found = []
         if found:
@@ -307,7 +288,7 @@ async def async_scan(
     found: list[GatewayInfo] = []
     try:
         found = list(await loop.run_in_executor(None, udp_search, min(timeout, 2.5), UDP_SEARCH_PORT))
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         LOGGER.debug("UDP 本地搜索异常: %s", err)
     if found:
         return found
@@ -317,13 +298,13 @@ async def async_scan(
         hosts.update(str(h) for h in list(net.network.hosts())[:254])
     if not hosts:
         return []
-    # 广播被 NAT / 路由器挡住时，对本机网段做单播探测兜底；发送走非阻塞，
-    # 否则整段里大批 ARP 不到的地址会把 sendto 卡住，一次扫描能拖到十几秒
+
+
     try:
         unicast = await loop.run_in_executor(
             None, udp_unicast_search, sorted(hosts), min(timeout, 2.0), UDP_SEARCH_PORT, True
         )
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         LOGGER.debug("UDP 网段单播异常: %s", err)
         unicast = []
     if unicast:

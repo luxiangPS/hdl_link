@@ -1,7 +1,4 @@
-"""云端取密钥的纯逻辑单测（不联网）。
 
-运行：docker exec -w /config homeassistant python /tmp/test_cloud.py
-"""
 import sys
 
 sys.path.insert(0, "/config")

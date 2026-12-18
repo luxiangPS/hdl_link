@@ -1,10 +1,10 @@
-"""场景/逻辑事件识别自测（driver_logic 纯函数）。"""
+
 
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "custom_components", "hdl_link"))
-import driver_logic as dl  # noqa: E402
+import driver_logic as dl
 
 FAILED = []
 

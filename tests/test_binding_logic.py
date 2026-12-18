@@ -1,10 +1,10 @@
-"""功能绑定纯逻辑自测：status 归一 + 触发判断 + 跟随下发（不依赖 HA）。"""
+
 
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "custom_components", "hdl_link"))
-import driver_logic as dl  # noqa: E402
+import driver_logic as dl
 
 FAILED = []
 

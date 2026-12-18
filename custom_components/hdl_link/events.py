@@ -1,18 +1,4 @@
-"""HDL 功能点 → HA 直接绑定（不需要场景中转）。
 
-把任意一个 HDL 功能点的 SID 直接绑到 HA 实体：
-
-1. ``mode="follow"``（默认，推荐）：功能点状态变化原样映射成 HA 服务调用，
-   开/关、亮度、色温、RGB、窗帘位置、空调温度/模式/风速跟着走；
-2. ``mode="action"``：状态变化只触发一个动作（toggle / turn_on / open / run …），
-   适合面板按键当遥控器。
-
-上行来源（两条通道）：
-- 功能点状态上报（加密，面板按下后由网关推出）；
-- 场景 / 逻辑执行事件。
-
-判断依据只有 SID：命中绑定表就下发 HA，命不中只记录到 ``seen``。
-"""
 
 from __future__ import annotations
 
@@ -46,12 +32,11 @@ ACTION_SERVICES = {
 TRIGGERS = ("any", "on", "off")
 MODES = ("follow", "action")
 
-# 事件统计的落盘节流：最多每 SAVE_INTERVAL 秒写一次（连按/状态暴雨时不刷爆存储）
+
 SAVE_INTERVAL = 3
 _last_save_ts = 0.0
 
-# 进程内事件台账：面板「最近事件」优先读这里，不依赖存储落盘是否成功
-# （落盘只是为了让重启后还能看到历史；实时自检只看内存，毫秒级生效）
+
 _MEM_SEEN: dict[str, dict[str, Any]] = {}
 
 
@@ -68,11 +53,11 @@ def _blank() -> dict[str, Any]:
 async def async_load(hass: HomeAssistant) -> dict[str, Any]:
     try:
         data = await (await _store(hass)).async_load()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return _blank()
     if not isinstance(data, dict):
         return _blank()
-    # 兼容 2.7.0 的旧结构：场景映射 -> 功能点绑定
+
     if "scenes" in data and "sids" not in data:
         data["sids"] = {
             sid: {**rule, "mode": "action"}
@@ -82,8 +67,8 @@ async def async_load(hass: HomeAssistant) -> dict[str, Any]:
     data.setdefault("sids", {})
     data.setdefault("seen", [])
     data.setdefault("state", {})
-    # 旧版本（≤2.8.9）的 seen 只有 sid/kind，没有事件时间与次数，面板会显示「未收到过」。
-    # 这类空壳记录直接丢掉，下一次事件会以新结构重新写入。
+
+
     if isinstance(data.get("seen"), list):
         data["seen"] = [
             item
@@ -96,7 +81,7 @@ async def async_load(hass: HomeAssistant) -> dict[str, Any]:
 async def async_save(hass: HomeAssistant, data: dict[str, Any]) -> None:
     try:
         await (await _store(hass)).async_save(data)
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         LOGGER.warning("保存功能绑定失败: %s", err)
 
 
@@ -111,7 +96,7 @@ async def async_set_mapping(
     spk: str | None = None,
     name: str | None = None,
 ) -> dict[str, Any]:
-    """登记/更新一条 功能点 sid → HA 绑定；entity_id 为空表示删除。"""
+
     data = await async_load(hass)
     if not sid:
         return {"ok": False, "error": "缺少 sid"}
@@ -140,7 +125,7 @@ async def async_set_mapping(
 
 
 def _maybe_dirty(now: int) -> bool:
-    """节流：同一秒内的连续事件合并，最多每 SAVE_INTERVAL 秒落一次盘。"""
+
     global _last_save_ts
     if now - _last_save_ts >= SAVE_INTERVAL:
         _last_save_ts = now
@@ -149,11 +134,7 @@ def _maybe_dirty(now: int) -> bool:
 
 
 def _remember(data: dict[str, Any], sid: str, values: dict[str, str], kind: str) -> bool:
-    """把收到过的功能点记进 seen（前端下拉挑 sid 用），返回是否需要落盘。
 
-    同一条会累计 ``count`` 并更新 ``last_at``（Unix 秒），面板上用来判断
-    「面板按键到底有没有把事件送到 HA」——这是场景桥/按键桥现场自检的核心依据。
-    """
     global _last_save_ts
     seen = data["seen"]
     snapshot = ";".join(f"{k}={v}" for k, v in sorted(values.items()))
@@ -178,7 +159,7 @@ def _remember(data: dict[str, Any], sid: str, values: dict[str, str], kind: str)
     )
     _MEM_SEEN[sid] = dict(seen[-1])
     if len(seen) > 400:
-        # 只保留最近 400 个 sid，防止长期运行把存储撑大（面板只需近期的自检信息）
+
         seen.sort(key=lambda item: int(item.get("last_at") or 0), reverse=True)
         del seen[400:]
     _last_save_ts = now
@@ -192,7 +173,7 @@ async def async_handle(
     kind: str = "function",
     own_sids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """处理一批上行 objects：先记录，再按 sid 直连绑定执行。"""
+
     data = await async_load(hass)
     own = own_sids or set()
     LOGGER.debug("HDL 上行批次 kind=%s 条数=%d sids=%s", kind, len(objects),
@@ -209,10 +190,10 @@ async def async_handle(
         status = normalize_status(obj.get("status"))
         values = {item["key"]: item["value"] for item in status}
         if is_event:
-            # 场景/逻辑事件的 status 是字符串（"on" / "success"），不是属性数组
+
             values = {**values, **event_values(obj)}
         if kind != "down" and not is_event and sid in own:
-            # 上行属性：我们自己注册进网关的 HA 设备由协调器刷新，不参与绑定判断
+
             continue
         if _remember(data, sid, values, kind):
             dirty = True
@@ -226,13 +207,13 @@ async def async_handle(
                 LOGGER.warning("HDL 场景/逻辑事件未绑定: kind=%s sid=%s，"
                                "可用服务 hdl_link.bind（或 /api/hdl_link/binding）绑定，mode=action", kind, sid)
             elif kind != "down" and (set(values) & control_like):
-                # 控制类属性没匹配到任何映射才报警；传感器周期上报不刷日志
+
                 LOGGER.warning("HDL 控制类上报未命中任何映射: sid=%s status=%s（kind=%s）",
                                sid, values, kind)
             continue
 
         if is_event:
-            # 场景/逻辑事件每次都是一次「按下」，必须每次执行，不参与状态去重
+
             if rule.get("mode") != "action":
                 LOGGER.warning("场景 %s 绑定的是 follow 模式，事件没有属性状态可翻译；"
                                "请改成 mode=action（toggle/turn_on/…）", sid)
@@ -242,7 +223,7 @@ async def async_handle(
         else:
             key = ";".join(sorted(f"{k}={v}" for k, v in values.items()))
             if kind != "down" and data["state"].get(sid) == key:
-                # 同一份 status 已经下发过，重复上报（含自己发 up 的回环）不再执行
+
                 continue
             data["state"][sid] = key
             if not should_fire(rule.get("trigger") or "any", values, status):
@@ -271,7 +252,7 @@ async def async_handle(
                 executed.append({"sid": sid, **call})
                 LOGGER.warning("HDL 控制已下发 %s → %s %s",
                                sid, call["service"], call.get("data"))
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 LOGGER.warning("下发失败 %s → %s: %s", sid, call["service"], err)
 
     if dirty:
@@ -280,7 +261,7 @@ async def async_handle(
 
 
 async def async_bindings(hass: HomeAssistant) -> dict[str, Any]:
-    """给前端/脚本看：绑定表 + 收到过的 sid。"""
+
     data = await async_load(hass)
     return {
         "sids": data.get("sids") or {},
@@ -292,7 +273,7 @@ async def async_bindings(hass: HomeAssistant) -> dict[str, Any]:
 
 
 def _merge_seen(saved: list[dict[str, Any]], live: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """存储里的历史台账 + 进程内实时台账，同 sid 取次数大的那份。"""
+
     merged: dict[str, dict[str, Any]] = {}
     for item in saved:
         sid = str((item or {}).get("sid") or "")
@@ -309,13 +290,7 @@ def join_scene_bindings(
     binds: dict[str, Any],
     seen: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """把网关场景清单和本地绑定表拼成一张排查表（纯函数，便于自测）。
 
-    输出三件事：
-    - scenes：每个场景 + 是否已绑定、绑到哪个实体、什么模式/动作；
-    - unbound：网关有、但 HA 完全没绑的场景名（面板按了不可能有反应）；
-    - orphan_bindings：HA 绑了、但网关里已经没有的 sid（绑了但永远不触发）。
-    """
     items = [_bridge_row(scene, binds, seen) for scene in scenes or []]
     gateway_sids = {item["sid"] for item in items}
     orphan = [
@@ -379,11 +354,7 @@ def join_bridge_rows(
     binds: dict[str, Any],
     seen: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """「按键桥」面板的数据源：场景 + 可绑定的真实功能点 + 绑定状态 + 事件统计。
 
-    ``functions`` 里每条是网关 ``function/list/get`` 的对象（sid/name/oid/omodel/spk）。
-    纯函数：不碰网关、不碰存储，方便单测和前端反复刷新。
-    """
     rows = [_bridge_row(scene, binds, seen, "scene") for scene in scenes or []]
     rows += [_bridge_row(fn, binds, seen, "function") for fn in functions or []]
     gateway_sids = {row["sid"] for row in rows}

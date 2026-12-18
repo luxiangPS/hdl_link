@@ -1,4 +1,4 @@
-"""配置流：广播/网段搜索网关 → 读取网关内功能与场景 → 勾选接入。"""
+
 
 from __future__ import annotations
 
@@ -57,18 +57,18 @@ LOGGER = logging.getLogger(__name__)
 
 MANUAL_HOST = "__manual__"
 
-#: 表单里的「返回上一步」开关：HA 表单本身没有返回按钮，用它退回上一屏
+
 BACK_FIELD = "back"
-#: 菜单里的「返回上一步」项（菜单项 id 必须同时是 async_step_<id> 方法名）
+
 BACK_STEP = "step_back"
 
-#: 第一步：必须用 HDL 账号登录，没有跳过通道
+
 AUTH_CLOUD = "auth_cloud"
 
 CONF_CLOUD_ACCOUNT = "account"
 CONF_CLOUD_PASSWORD = "password"
 
-#: 云端错误码 → 表单错误键（这几个都会显示成中文提示）
+
 CLOUD_ERRORS = {
     "cloud_auth_failed",
     "cloud_unavailable",
@@ -79,8 +79,7 @@ CLOUD_ERRORS = {
     "cloud_error",
 }
 
-# 快捷操作用「菜单」实现：菜单项点击即提交，页面立刻按新勾选刷新，
-# 不需要先选下拉再点一次提交（HA 的表单不会因为改下拉而重绘）。
+
 QUICK = "quick"
 QUICK_ALL_ENTITIES = "全选功能点"
 QUICK_ALL_SCENES = "全选场景"
@@ -96,9 +95,8 @@ QUICK_OPTIONS = (
     QUICK_CLEAR_SCENES,
     QUICK_CLEAR_ALL,
 )
-# 动作 → (要全选的字段, 要清空的字段)
-# 「全选功能」= 只留功能：场景一定跟着清空，避免点了全选功能却发现场景也全勾上；
-# 「全选场景」同理。要两边都留就用「全选功能与场景」。
+
+
 QUICK_PLAN: dict[str, tuple[set[str], set[str]]] = {
     QUICK_ALL_ENTITIES: ({"entities"}, {"scenes"}),
     QUICK_ALL_SCENES: ({"scenes"}, {"entities"}),
@@ -108,7 +106,7 @@ QUICK_PLAN: dict[str, tuple[set[str], set[str]]] = {
     QUICK_CLEAR_ALL: (set(), {"entities", "scenes"}),
 }
 
-# 菜单项 → 动作（菜单项 id 必须同时是 async_step_<id> 方法名）
+
 BULK_STEPS: dict[str, str] = {
     "bulk_all_entities": QUICK_ALL_ENTITIES,
     "bulk_all_scenes": QUICK_ALL_SCENES,
@@ -120,13 +118,13 @@ BULK_STEPS: dict[str, str] = {
 BULK_PICK = "bulk_pick"
 MENU_OPTIONS = (*BULK_STEPS, BULK_PICK)
 
-# 首次接入的菜单：只有「一步接入」和「手动挑」两种意图，点一下就到结果
+
 FINISH_ALL = "bulk_finish_both"
 FINISH_FUNCS = "bulk_finish_entities"
 FINISH_SCENES = "bulk_finish_scenes"
 SETUP_MENU = (FINISH_ALL, FINISH_FUNCS, FINISH_SCENES, BULK_PICK, BACK_STEP)
 
-# 功能 / 场景各自放在可折叠分组里，已选数量多的时候默认收起，点开才看全部
+
 SECTION_FUNCS = "功能"
 SECTION_SCENES = "场景"
 COLLAPSE_AT = 10
@@ -134,7 +132,7 @@ FIELD_TITLES = {"entities": "功能", "scenes": "场景"}
 
 
 def platform_of(spk: str) -> str:
-    """SPK → HA 平台。未知类型返回空串（不生成实体）。"""
+
     if spk in SPK_PLATFORM:
         return SPK_PLATFORM[spk][0]
     for prefix, plat in SPK_PREFIX_PLATFORM.items():
@@ -153,11 +151,11 @@ def entity_label(func: FunctionInfo) -> str:
 
 
 async def async_load_gateway(host: str, oid: str = "") -> tuple[GatewayInfo, list[FunctionInfo], list[dict[str, Any]]]:
-    """连接网关并读取功能清单与场景列表。"""
+
     gateway = HdlGateway(host, oid or None, DEFAULT_PORT)
     try:
         info = await gateway.async_connect()
-        # homeId 决定云端密钥归属哪个住宅：连上后的报文里带，两种来源都兜一下
+
         home_id = str(info.raw.get("homeId") or info.home_id or "")
         try:
             detail = await gateway.async_gateway_detail()
@@ -179,17 +177,13 @@ async def async_load_gateway(host: str, oid: str = "") -> tuple[GatewayInfo, lis
 
 
 async def async_load_device_oids(host: str, oid: str = "") -> set[str]:
-    """读网关的物理模块清单，只取 oid 集合。
 
-    功能点可能指向已经不存在的模块（换模块、重导工程后都会留下这种幽灵），
-    拿这个集合做对账就能把它们排除掉。读不到就返回空集，调用方据此不做过滤。
-    """
     gateway = HdlGateway(host, oid or None, DEFAULT_PORT)
     oids: set[str] = set()
     try:
         await gateway.async_connect()
-        # 一次可能返回不全（模块多的工程尤其明显），重复取并取并集，
-        # 读漏一个模块就会把它的功能点误判成幽灵，代价太大
+
+
         for _ in range(5):
             try:
                 devices = await gateway.async_devices()
@@ -209,7 +203,7 @@ async def async_load_device_oids(host: str, oid: str = "") -> set[str]:
 
 
 def ghost_sids(functions: list[FunctionInfo], device_oids: set[str]) -> set[str]:
-    """指向已不存在物理模块的功能点 sid。"""
+
     if not device_oids:
         return set()
     return {
@@ -220,7 +214,7 @@ def ghost_sids(functions: list[FunctionInfo], device_oids: set[str]) -> set[str]
 
 
 def build_entities(functions: list[FunctionInfo], sids: list[str]) -> list[dict[str, Any]]:
-    """勾选的功能 sid → 配置条目里的功能实体清单（去重、丢弃已消失的 sid）。"""
+
     by_sid = {f.sid: f for f in functions}
     out: list[dict[str, Any]] = []
     for sid in dict.fromkeys(str(s) for s in sids if s):
@@ -249,7 +243,7 @@ def build_scenes(scenes: list[dict[str, Any]], sids: list[str]) -> list[dict[str
 
 
 class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
-    """首次接入。"""
+
 
     VERSION = 1
 
@@ -261,27 +255,23 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         self._scene_sids: list[str] = []
         self._bulk: set[str] = set()
         self._clearing: set[str] = set()
-        # 上一次执行的快捷操作（用于在提示里回显，避免用户以为没反应）
+
         self._action: str = ""
-        # 上一轮的勾选结果：批量动作只影响它涉及的字段，另一个字段原样保留
+
         self._last_entities: list[str] = []
         self._last_scenes: list[str] = []
         self._local_secret: str = ""
         self._found: list[GatewayInfo] | None = None
-        # HDL 账号取密钥时的临时状态（密码只在内存里，不进 config entry）
+
         self._cloud_account: str = ""
         self._cloud_password: str = ""
         self._cloud_client: HdlCloud | None = None
-        # 密钥状态：在勾选页回显，让用户清楚到底有没有拿到密钥
+
         self._key_state: str = ""
 
-    # ---------------------------------------------------------------- 第 1 步
-    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """第一步：有未过期的云端令牌就直接搜网关，没有就直接去登录。
 
-        不做菜单：用户点"添加网关"就是想把网关接进来，而接网关前提是拿到本地密钥，
-        密钥来自 HDL 账号，所以没登录时一律先落在登录页，登录成功拿到令牌再往下走。
-        """
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+
         session = await async_load_session(self.hass) if not user_input else None
         if session is not None:
             self._cloud_client = session
@@ -291,16 +281,16 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         return await self.async_step_auth_cloud()
 
     async def async_step_gateway(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """选一台搜到的网关；没搜到就转去手动填地址（单独一屏，不在这页重复输入）。"""
+
         errors: dict[str, str] = {}
 
-        # 进到这一步先把局域网搜一遍并缓存：后面反复渲染表单不用重搜
+
         if user_input is None and self._found is None:
             self._found = await async_scan([])
 
         if user_input is not None:
             picked = str(user_input.get("gateway") or "")
-            # 返回上一步做成下拉里的一项：选它提交就回登录页，不用再找一个开关
+
             if picked == BACK_STEP:
                 return await self.async_step_auth_cloud()
             if picked == MANUAL_HOST:
@@ -319,7 +309,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         options = []
         for gateway in found:
             label = f"{gateway.name} · {gateway.host}"
-            # 型号与名字相同时不重复显示（同一台网关常是这样）
+
             if gateway.model and gateway.model != gateway.name:
                 label += f" · {gateway.model}"
             options.append(selector.SelectOptionDict(value=gateway.host, label=label))
@@ -344,7 +334,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_connect(self, host: str, errors: dict[str, str]) -> ConfigFlowResult | None:
-        """连一台网关并读清单；出错时写进 errors 并返回 None，由调用方重绘当前步骤。"""
+
         try:
             self._info, self._functions, self._scenes = await async_load_gateway(host)
         except LinkError as err:
@@ -352,18 +342,18 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             errors["base"] = "cannot_connect"
             return None
         if not self._functions and not self._scenes:
-            # 连上了但网关里没有功能也没场景：多半选错了网关，留在原步骤让用户换一台
+
             LOGGER.warning("网关 %s 没有读到功能与场景", host)
             errors["base"] = "no_functions"
             return None
         self._async_check_duplicate(self._info)
-        # 知道是哪台网关之后，按它上报的 homeId 自动取密钥，不问用户
+
         await self._apply_cloud_key()
         return await self.async_step_entities()
 
-    # ---------------------------------------------------------------- 手动 IP
+
     async def async_step_manual(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """手动填网关 IP 或整个网段（跨网段部署）；也可以退回上一步。"""
+
         errors: dict[str, str] = {}
         if user_input is not None:
             if bool(user_input.get(BACK_FIELD)):
@@ -380,7 +370,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "cannot_connect"
                     self._async_report_scan(hosts, LAST_SCAN)
                 elif len(found) > 1:
-                    # 网段里有多台：把结果带进选择页，由用户挑一台
+
                     self._found = found
                     return await self.async_step_gateway()
                 else:
@@ -404,10 +394,10 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    # ---------------------------------------------------------------- 第 2 步
+
     @callback
     def _async_report_scan(self, hosts: list[str], diag: dict) -> None:
-        """扫描失败时把诊断信息发到通知栏，便于现场判断是网络还是扫描问题。"""
+
         try:
             self.hass.async_create_task(
                 persistent_notification.async_create(
@@ -422,18 +412,18 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                     notification_id="hdl_link_scan_diag",
                 )
             )
-        except Exception:  # noqa: BLE001 - 诊断失败不影响主流程
+        except Exception:
             LOGGER.debug("写入扫描诊断通知失败", exc_info=True)
 
     async def async_step_entities(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """一步选定要接入的功能与场景（勾选项就是以后的实体，不涉及任何设备/模块）。"""
+
         assert self._info is not None
         supported = [f for f in self._functions if platform_of_function(f)]
         unsupported = len(self._functions) - len(supported)
         scene_options = self._scene_options()
 
         if not supported and not scene_options:
-            # 网关里暂时没有可选的功能点（纯场景网关 / 设备还没上线）：直接进密钥步骤
+
             return await self._finish()
 
         if user_input is not None:
@@ -451,18 +441,18 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             self._scene_sids = scenes
             return await self._finish()
 
-        # 首屏是「一步接入」菜单：全部接入 / 只要功能 / 只要场景 / 手动挑
+
         return self.async_show_menu(
             step_id="entities",
             menu_options=list(SETUP_MENU),
             description_placeholders=self._placeholders(supported, scene_options),
         )
 
-    # ------------------------------------------------ 一步接入（点一下即完成）
+
     async def async_step_step_back(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """第 3 步退回第 2 步换一台网关（已搜到的列表仍在缓存里，不用重搜）。"""
+
         return await self.async_step_gateway()
 
     async def _finish_with(self, entities: bool, scenes: bool) -> ConfigFlowResult:
@@ -487,9 +477,9 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         return await self._finish_with(False, True)
 
-    # ------------------------------------------------------- 菜单里的批量动作
+
     async def async_step_bulk_pick(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """不动勾选，直接进勾选页逐个挑选。"""
+
         return await self._async_show_selection_form()
 
     async def async_step_bulk_all_entities(
@@ -529,7 +519,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         return await self._async_show_selection_form()
 
     def _apply_quick(self, action: str) -> None:
-        """只动动作涉及的字段，另一个字段原样保留。"""
+
         bulk, clearing = QUICK_PLAN[action]
         self._bulk = set(bulk)
         self._clearing = set(clearing)
@@ -553,7 +543,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     def _read_selection(self, user_input: dict[str, Any]) -> tuple[list[str], list[str]]:
-        """从分组表单取值；分组没提交（收起状态）时沿用上一轮的勾选。"""
+
         picked: list[str] | None = None
         scenes: list[str] | None = None
         for key, value in user_input.items():
@@ -584,7 +574,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         supported: list[FunctionInfo],
         scene_options: list[selector.SelectOptionDict],
     ) -> tuple[int, int]:
-        """按当前批量/清除状态算出下方列表实际已选的数量。"""
+
         if "entities" in self._clearing:
             n_e = 0
         elif "entities" in self._bulk:
@@ -625,7 +615,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             if unsupported
             else ""
         )
-        # 密钥正常取到时不必占一行，只有没拿到时才需要提示怎么补
+
         key_line = "" if self._key_state == "auto" else self._t(
             f"密钥：{self._key_text()}\n\n", f"Key: {self._key_text()}\n\n"
         )
@@ -713,16 +703,16 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             schema[vol.Optional(BACK_FIELD, default=False)] = selector.BooleanSelector()
         return vol.Schema(schema)
 
-    # ------------------------------------------------- 登录 / 密钥（第一步）
+
     async def async_step_auth_cloud(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """登录 HDL 账号；令牌存下来，有效期内不再要求重复登录。"""
+
         errors: dict[str, str] = {}
         if user_input is not None:
             account = str(user_input.get(CONF_CLOUD_ACCOUNT) or "").strip()
             password = str(user_input.get(CONF_CLOUD_PASSWORD) or "")
-            # 失败后重绘表单时要带着账号，省得用户每次重输一遍；密码不回填
+
             self._cloud_account = account
             if not account or not password:
                 errors["base"] = "cloud_need_credentials"
@@ -758,11 +748,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _apply_cloud_key(self) -> None:
-        """按网关归属的住宅取密钥，不弹住宅选择；失败只记日志，不阻塞接入。
 
-        住宅 id 先看网关自己上报的；网关没上报（还没入网的新网关）时，
-        用网关 mac 向平台反查一次，这样用户不必手工去找住宅 id。
-        """
         client = self._cloud_client
         if client is None or not client.is_valid() or self._info is None:
             if not self._key_state:
@@ -790,7 +776,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             await async_save_session(self.hass, client)
 
     async def _home_by_mac(self) -> str:
-        """用网关 mac 反查所属住宅（当前账号须为该住宅业主）。"""
+
         client = self._cloud_client
         info = self._info
         if client is None or info is None:
@@ -803,13 +789,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         return str(home.get("homeId") or "").strip()
 
     def _lang(self) -> str:
-        """这段文案用哪种语言。
 
-        不能用 hass.config.language：那是「服务器默认语言」（装完机通常是 en），
-        和用户在界面里选的语言经常不是一回事，结果中文界面里蹦出英文句子。
-        表单正文由前端按用户语言翻，这里只负责拼动态片段，所以默认跟随
-        strings.json 的主语言（中文）；只有流程上下文明确带了英文才走英文。
-        """
         lang = str(self.context.get("lang") or "").strip().lower()
         return lang if lang else "zh"
 
@@ -817,7 +797,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         return en if self._lang().startswith("en") else zh
 
     def _key_text(self) -> str:
-        """把密钥状态翻成一句话，显示在勾选页顶部。"""
+
         state = self._key_state
         if state == "auto":
             return self._t("已自动获取", "fetched automatically")
@@ -837,7 +817,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
         return self._t("未设置", "not set")
 
     def _mask_account(self) -> str:
-        """账号脱敏：只在界面上回显"登录的是谁"，不完整显示。"""
+
         acc = self._cloud_account.strip()
         if not acc:
             return ""
@@ -864,7 +844,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _finish(self) -> ConfigFlowResult:
         return self.async_create_entry(title=self._title(), data=self._entry_data())
 
-    # ---------------------------------------------------------------- 组装
+
     def _title(self) -> str:
         assert self._info is not None
         return f"{NAME} {self._info.name} ({self._info.host})"
@@ -885,16 +865,16 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             CONF_HOME_ID: self._info.home_id,
         }
 
-    # ---------------------------------------------------------------- 去重
+
     def _async_check_duplicate(self, info: GatewayInfo) -> None:
         self._async_abort_entries_match({CONF_GW_ID: info.oid})
 
     async def async_step_import(self, import_data: dict[str, Any]) -> ConfigFlowResult:
         return self.async_abort(reason="not_supported")
 
-    # ---------------------------------------------------------------- 重新配置
+
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """网关换了 IP 时，只改地址并重载，已接入的功能与实体保持不变。"""
+
         errors: dict[str, str] = {}
         entry = self._get_reconfigure_entry()
         old_host = str(entry.data.get(CONF_HOST, ""))
@@ -918,8 +898,8 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_GW_NAME: info.name,
                     }
                     if entry.update_listeners:
-                        # 条目上挂着 update listener 时，改完 data 它就会自动重载；
-                        # 再走 async_update_reload_and_abort 会触发 HA 的弃用告警（2026.12 起不再隐式重载）
+
+
                         self.hass.config_entries.async_update_entry(
                             entry, title=title, data={**entry.data, **updates}
                         )
@@ -939,7 +919,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
             },
         )
 
-    # ---------------------------------------------------------------- 选项
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
@@ -947,7 +927,7 @@ class HdlLinkConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class HdlLinkOptionsFlow(OptionsFlow):
-    """已接入后的再配置：同步新功能 / 轮询与密钥 / 反向控制。"""
+
 
     def __init__(self) -> None:
         self._functions: list[FunctionInfo] = []
@@ -960,9 +940,9 @@ class HdlLinkOptionsFlow(OptionsFlow):
         self._last_entities: list[str] = []
         self._last_scenes: list[str] = []
         self._initialized = False
-        # 指向已不存在物理模块的功能点 sid：同步时默认不接入，避免又造一批幽灵实体
+
         self._ghosts: set[str] = set()
-        # 取消勾选走两步：先把影响摊开给用户看，确认后才写进配置
+
         self._pending: tuple[list[str], list[str]] | None = None
         self._gone: dict[str, Any] = {}
         self._cloud_account = ""
@@ -973,9 +953,8 @@ class HdlLinkOptionsFlow(OptionsFlow):
         return {**self.config_entry.data, **self.config_entry.options}
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        # 「用 HDL 账号获取设备密钥」已从菜单下线：登录与令牌续期会处理密钥，不再单列一项
-        # 「轮询与本地密钥」暂时隐藏入口，默认不轮询（0 秒），只靠网关主动上报
-        # 「无驱动反向控制」暂时隐藏入口，功能代码保留，需要时把 "vad" 加回 menu_options
+
+
         return self.async_show_menu(
             step_id="init",
             menu_options=["rescan", "space"],
@@ -985,9 +964,9 @@ class HdlLinkOptionsFlow(OptionsFlow):
             },
         )
 
-    # ---------------------------------------------------------------- 重新整理空间
+
     async def async_step_space(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """按平台空间表重排：先算一遍会动多少，确认后再落盘。"""
+
         if user_input is not None:
             from . import async_resync_cloud_space
 
@@ -1018,9 +997,9 @@ class HdlLinkOptionsFlow(OptionsFlow):
             },
         )
 
-    # ---------------------------------------------------------------- 同步清单
+
     async def async_step_rescan(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """重新读网关的功能与场景清单，把新增的接进来（也可顺手取消不再需要的）。"""
+
         entry = self.config_entry
         data = self._merged()
 
@@ -1036,8 +1015,8 @@ class HdlLinkOptionsFlow(OptionsFlow):
             self._scenes = scenes
             self._loaded = True
             self._info = info
-            # 对账一次物理模块：功能点指向已不存在的模块时，说明是残留的幽灵，
-            # 默认不接入（否则又会造一套重复实体 + 重复落位）
+
+
             device_oids = await async_load_device_oids(
                 str(data.get(CONF_HOST, "")), str(data.get(CONF_GW_ID, ""))
             )
@@ -1048,12 +1027,12 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 )
 
         supported_all = [f for f in self._functions if platform_of_function(f)]
-        # 全掉的情况多半是模块清单没读全，别把用户的功能点清空
+
         if self._ghosts and len(self._ghosts) >= len(supported_all):
             LOGGER.warning("物理模块清单可能不完整，本次不做幽灵过滤")
             self._ghosts = set()
-        # supported 只用于计数与默认勾选；表单选项仍用 supported_all，
-        # 幽灵项以「幽灵」标记留在列表里，用户真想保留可以自己勾回来
+
+
         supported = [f for f in supported_all if f.sid not in self._ghosts]
         scene_options = self._scene_options()
         existing = {str(i.get("sid")) for i in entry.data.get(CONF_ENTITIES, []) if i.get("sid")}
@@ -1081,7 +1060,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 )
             gone = self._dropped(existing, existing_scenes, picked, scenes)
             if gone["entities"] or gone["scenes"]:
-                # 取消勾选等于停用一批设备：写盘前先把"会少哪些"摆出来
+
                 self._pending = (picked, scenes)
                 self._gone = gone
                 return await self.async_step_rescan_confirm()
@@ -1103,11 +1082,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         picked: list[str],
         scenes: list[str],
     ) -> dict[str, Any]:
-        """这次保存会让哪些已接入的功能点 / 场景下线。
 
-        幽灵功能点（所属模块已不在工程里）默认就不勾选，它们自动下线是常规清理，
-        不拿来打扰用户；只有用户主动取消的勾选才需要确认。
-        """
         keep_e = {str(s) for s in picked}
         gone_e = sorted((existing - keep_e) - self._ghosts)
         gone_s = sorted(existing_scenes - {str(s) for s in scenes})
@@ -1127,7 +1102,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
     async def async_step_rescan_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """停用前的影响确认：看清会少什么、能怎么回来，再决定保存。"""
+
         gone = self._gone or {}
         names_e = "、".join(gone.get("entity_names") or [])
         names_s = "、".join(gone.get("scene_names") or [])
@@ -1155,7 +1130,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         if self._pending is None:
-            # 直接进来（没经过勾选确认）时不能写空清单，否则会把全部设备停用
+
             return await self.async_step_rescan()
         picked, scenes = self._pending
         self._pending = None
@@ -1186,7 +1161,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         )
         return self.async_abort(reason="resync_done")
 
-    # ------------------------------------------------------ 菜单里的批量动作
+
     async def async_step_bulk_pick(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return await self._async_show_rescan_form()
 
@@ -1234,7 +1209,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         if "entities" in self._clearing:
             self._last_entities = []
         elif "entities" in self._bulk:
-            # 全选也不带上幽灵功能点
+
             self._last_entities = [
                 f.sid for f in self._functions if platform_of_function(f) and f.sid not in self._ghosts
             ]
@@ -1375,7 +1350,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         existing: set[str],
         existing_scenes: set[str],
     ) -> vol.Schema:
-        """默认带上现有勾选，label 上标出「已接入 / 新增 / 幽灵」方便核对。"""
+
         options = []
         for func in sorted(supported, key=lambda f: (platform_of_function(f), f.name)):
             plat = platform_of_function(func)
@@ -1441,12 +1416,12 @@ class HdlLinkOptionsFlow(OptionsFlow):
             )
         return vol.Schema(schema)
 
-    # ---------------------------------------------------------------- 基本项
+
     async def async_step_basic(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             patch = dict(user_input)
             merged = self._merged()
-            # 密钥留空＝保持不变（表单里是掩码，用户看不到原值，不能把留空当成清空）
+
             if not str(patch.get(CONF_LOCAL_SECRET) or "").strip() and merged.get(CONF_LOCAL_SECRET):
                 patch.pop(CONF_LOCAL_SECRET, None)
             return self.async_create_entry(data={**self.config_entry.options, **patch})
@@ -1469,9 +1444,9 @@ class HdlLinkOptionsFlow(OptionsFlow):
             description_placeholders={"host": self.config_entry.data.get(CONF_HOST, "")},
         )
 
-    # ---------------------------------------------------------------- 云端取密钥
+
     async def _home_id(self) -> str:
-        """条目里记的 homeId；老条目没有就现连网关读一次，仍没有则按 mac 反查。"""
+
         home_id = str(self.config_entry.data.get(CONF_HOME_ID) or "")
         if home_id:
             return home_id
@@ -1495,7 +1470,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         return ""
 
     async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """已接入的条目重新取密钥：本地令牌还有效就直接用，不必再输账号密码。"""
+
         errors: dict[str, str] = {}
         if not user_input and self._cloud_client is None:
             session = await async_load_session(self.hass)
@@ -1509,7 +1484,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         if user_input is not None:
             account = str(user_input.get(CONF_CLOUD_ACCOUNT) or "").strip()
             password = str(user_input.get(CONF_CLOUD_PASSWORD) or "")
-            # 失败后重绘表单时要带着账号，省得用户每次重输一遍；密码不回填
+
             self._cloud_account = account
             if not account or not password:
                 errors["base"] = "cloud_need_credentials"
@@ -1547,7 +1522,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
         )
 
     async def _cloud_save(self) -> ConfigFlowResult | None:
-        """按 homeId 定位住宅取密钥写回 options；返回 None 表示需要用户登录。"""
+
         client = self._cloud_client
         if client is None or not client.is_valid():
             self._cloud_client = None
@@ -1564,7 +1539,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
             secret = await client.async_secret_for_house(house)
         except HdlCloudError as err:
             LOGGER.warning("homeId=%s 取密钥失败: %s %s", home_id, err.code, err.message)
-            # 只有账号/令牌失效才清本地会话；网络错误、限流不该让用户重新登录
+
             if err.code == "cloud_auth_failed":
                 await async_clear_session(self.hass)
             return self._cloud_form({"base": err.code if err.code in CLOUD_ERRORS else "cloud_no_secret"})
@@ -1574,10 +1549,10 @@ class HdlLinkOptionsFlow(OptionsFlow):
             data={**self.config_entry.options, CONF_LOCAL_SECRET: secret}
         )
 
-    # ---------------------------------------------------------------- 反向控制
+
     async def async_step_vad(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """无驱动反向控制：填平台登记的 mac / secret（或 macKey），勾要暴露的 HA 实体。"""
-        # 校验失败重绘表单时，沿用用户刚填的值，避免清空已输入的 mac / secret
+
+
         merged = {**self._merged(), **(user_input or {})}
         errors: dict[str, str] = {}
 
@@ -1589,8 +1564,7 @@ class HdlLinkOptionsFlow(OptionsFlow):
             mac_key = str(user_input.get(CONF_VAD_MAC_KEY) or "").strip()
             entities = [str(e) for e in (user_input.get(CONF_VAD_ENTITIES) or [])]
 
-            # 设备 mac 是平台登记的 16 位十六进制（网关自身 mac 就是 16 位），
-            # 填了就必须合法，避免关着开关时把错值静默存进 options
+
             if mac and len(mac) != 16:
                 errors[CONF_VAD_MAC] = "vad_mac"
             if oid and len(oid) != 16:
@@ -1603,8 +1577,8 @@ class HdlLinkOptionsFlow(OptionsFlow):
                 if not entities:
                     errors[CONF_VAD_ENTITIES] = "vad_entities"
             if not errors:
-                # macKey 优先原样用（平台给的就是 auth.mac_key）；只给 secret 时也先原样，
-                # 被网关拒绝时 vad.py 会自动退回另一种密钥口径
+
+
                 if not mac_key and secret:
                     mac_key = secret
                 payload = {
@@ -1662,5 +1636,5 @@ class HdlLinkOptionsFlow(OptionsFlow):
 
 
 def _norm_hex(value: str) -> str:
-    """把 mac / oid 归一成小写纯 hex（容忍冒号、横线、大写）。"""
+
     return "".join(ch for ch in str(value).lower() if ch in "0123456789abcdef")

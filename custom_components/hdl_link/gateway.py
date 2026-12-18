@@ -1,4 +1,4 @@
-"""HDL 网关能力封装：发现、读工程、读写属性、执行场景。"""
+
 
 from __future__ import annotations
 
@@ -30,13 +30,13 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _scene_stamp() -> dict[str, str]:
-    """场景类请求的公共头：真机实测带 id/time_stamp 更稳（Studio 发出的包同样带）。"""
+
     return {"id": "0", "time_stamp": str(int(time.time() * 1000))}
 
 
 @dataclass(slots=True)
 class GatewayInfo:
-    """网关基本信息（gateway/search 与 gateway/get 的 objects）。"""
+
 
     host: str
     oid: str
@@ -44,14 +44,14 @@ class GatewayInfo:
     model: str
     mac: str
     gateway_id: str = ""
-    #: 网关自己上报的住宅 id（云端 localSecret 按它归属），未入网时为空
+
     home_id: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
 class FunctionInfo:
-    """网关内的一个功能（一个可控/可读的最小单元）。"""
+
 
     sid: str
     oid: str
@@ -67,7 +67,7 @@ class FunctionInfo:
 
 
 class HdlGateway:
-    """一个网关连接上的 LINK 操作集合（异步、非阻塞）。"""
+
 
     def __init__(
         self, host: str, oid: str | None = None, port: int = 8586, local_secret: str | None = None
@@ -77,10 +77,10 @@ class HdlGateway:
         self.client = LinkClient(host, port, local_secret=local_secret)
         self.info: GatewayInfo | None = None
 
-    # -------------------------------------------------------------- 发现
+
     @staticmethod
     async def async_search(host: str, port: int = 8586, timeout: float = 4.0) -> GatewayInfo | None:
-        """本地搜索：对指定主机发起一次网关搜索。"""
+
         client = LinkClient(host, port, timeout=timeout)
         try:
             resp = await client.async_request(TOPIC_GATEWAY_SEARCH, timeout=timeout)
@@ -105,7 +105,7 @@ class HdlGateway:
             raw=obj,
         )
 
-    # -------------------------------------------------------------- 连接
+
     async def async_connect(self) -> GatewayInfo:
         await self.client.async_connect()
         if self.info is None:
@@ -118,7 +118,7 @@ class HdlGateway:
             else:
                 self.info = await self.async_search(self.host)
                 if self.info is None:
-                    # 搜索失败也允许继续，用配置里的 oid
+
                     self.info = GatewayInfo(self.host, self.oid, self.oid, "", "")
         if self.info and self.info.oid:
             self.oid = self.info.oid
@@ -127,20 +127,20 @@ class HdlGateway:
     async def async_close(self) -> None:
         await self.client.async_close()
 
-    # -------------------------------------------------------------- 读工程
+
     async def async_gateway_detail(self) -> dict[str, Any]:
         topic = TOPIC_GATEWAY_GET.format(gw=self.oid)
         resp = await self.client.async_request(topic, {"objects": {}})
         return resp.get("objects") or {}
 
     async def async_devices(self) -> list[dict[str, Any]]:
-        """物理模块列表（device/list/get）。"""
+
         resp = await self.client.async_request(TOPIC_DEVICE_LIST.format(gw=self.oid))
         objs = resp.get("objects") or []
         return objs if isinstance(objs, list) else []
 
     async def async_functions(self) -> list[FunctionInfo]:
-        """功能列表（function/list/get）：一次可能返回不全，重复取直到不再新增。"""
+
         collected: dict[str, FunctionInfo] = {}
         for _ in range(10):
             resp = await self.client.async_request(
@@ -168,7 +168,7 @@ class HdlGateway:
         return list(collected.values())
 
     async def async_function_attributes(self, sids: list[str]) -> list[dict[str, Any]]:
-        """读取功能属性定义（function/attribute/get）。"""
+
         resp = await self.client.async_request(
             TOPIC_FUNCTION_ATTR.format(gw=self.oid),
             {"objects": [{"sid": sid} for sid in sids]},
@@ -183,11 +183,7 @@ class HdlGateway:
         return objs if isinstance(objs, list) else []
 
     async def async_room_bindings(self, room_uids: list[str]) -> list[dict[str, Any]]:
-        """按房间 uid 批量取绑定关系：每间房挂了哪些功能、哪些场景。
 
-        网关要求 objects 就是房间 uid 数组；一次问全量，避免逐房间请求。
-        任何异常都返回空列表：拿不到绑定关系时退化成按名字分房，不影响接入。
-        """
         uids = [str(uid) for uid in room_uids if str(uid or "").strip()]
         if not uids:
             return []
@@ -212,11 +208,7 @@ class HdlGateway:
         return [o for o in objs if isinstance(o, dict)] if isinstance(objs, list) else []
 
     async def async_scene_add(self, sid: str, name: str) -> dict[str, Any]:
-        """在网关里建一条空动作场景（只当按键通道用：执行时网关广播 scene/status/up）。
 
-        实测要点：``status`` 必须显式给空数组 ``[]`` 才会被网关持久化；
-        少了这个字段网关只当成临时「正在编辑的场景」，下一次 add 会把上一条顶掉。
-        """
         resp = await self.client.async_request(
             TOPIC_SCENE_ADD.format(gw=self.oid),
             {**_scene_stamp(), "objects": [{"sid": sid, "name": name, "status": [], "delay": "0"}]},
@@ -240,9 +232,9 @@ class HdlGateway:
         )
         return resp if isinstance(resp, dict) else {}
 
-    # -------------------------------------------------------------- 读写属性
+
     async def async_read_properties(self, sids: list[str]) -> dict[str, dict[str, str]]:
-        """批量读属性：返回 {sid: {key: value}}。"""
+
         result: dict[str, dict[str, str]] = {}
         for start in range(0, len(sids), READ_BATCH):
             batch = sids[start:start + READ_BATCH]
@@ -267,7 +259,7 @@ class HdlGateway:
         return result
 
     async def async_set_property(self, sid: str, status: list[dict[str, str]]) -> bool:
-        """下发属性（控制报文），返回是否被网关确认。"""
+
         resp = await self.client.async_request(
             TOPIC_PROPERTY_DOWN.format(gw=self.oid),
             {"objects": [{"sid": sid, "status": status}]},

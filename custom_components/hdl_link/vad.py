@@ -1,10 +1,4 @@
-"""本地三方设备（A 设备）接入：不装网关驱动的「反向控制」通道。
 
-接入按开放平台的本地三方设备方式完成：先完成设备认证，再上报设备与功能清单，
-之后接收网关下发的控制与广播事件，并主动上报状态。
-
-本模块只做连接与状态机，回调由调用方注入，不依赖 Home Assistant，便于单测。
-"""
 
 from __future__ import annotations
 
@@ -20,7 +14,7 @@ from typing import Any, Awaitable, Callable
 
 try:
     from .protocol import decode_frames, encode_frame, now_ms
-except ImportError:  # 被 tools/ 或单测以顶层模块导入时走绝对导入
+except ImportError:
     from protocol import decode_frames, encode_frame, now_ms
 
 LOGGER = logging.getLogger(__name__)
@@ -40,7 +34,7 @@ TOPIC_PROPERTY_UP = "/base/{oid}/thing/property/up"
 TOPIC_TOPO_DELETE = "/base/{oid}/thing/topo/delete/notify"
 TOPIC_DEVICE_HEARTBEAT = "/user/ipc/custom/device/heartbeat"
 
-# spk -> 物模型两字节（1 byte 大类 + 1 byte 小类），用于自动生成 sid
+
 SPK_MODEL_CODE: dict[str, str] = {
     "other.common": "0101",
     "panel.socket": "0102",
@@ -57,7 +51,7 @@ SPK_MODEL_CODE: dict[str, str] = {
     "sensor.pir": "0501",
 }
 
-# spk -> 默认属性定义
+
 SPK_ATTRS: dict[str, list[dict[str, Any]]] = {
     "light.switch": [{"key": "on_off", "data_type": "string", "value": ["on", "off"]}],
     "other.common": [{"key": "on_off", "data_type": "string", "value": ["on", "off"]}],
@@ -74,19 +68,19 @@ SPK_ATTRS: dict[str, list[dict[str, Any]]] = {
 
 
 def sign_mac_key(mac: str, secret: str) -> str:
-    """平台未直接给出设备密钥时使用的默认推导方式。"""
+
     first = hashlib.md5(f"{mac}{secret}".encode("utf-8")).hexdigest()
     return hashlib.md5(first.encode("utf-8")).hexdigest()
 
 
 def make_sid(oid: str, spk: str, channel: int = 0) -> str:
-    """按文档拼 sid：oid(8B) + 物模型(2B) + 通道(2B) + 大小类(2B) = 14B / 28 hex。"""
+
     model = SPK_MODEL_CODE.get(spk, "0101")
     return f"{oid}{model}{channel:04X}0101"
 
 
 def ha_state_to_status(entity_id: str, spk: str, state: dict[str, Any] | None) -> dict[str, str]:
-    """HA 实体状态 → HDL status（只填该 spk 认识的键）。"""
+
     if not state:
         return {}
     value = str(state.get("state", ""))
@@ -126,7 +120,7 @@ def ha_state_to_status(entity_id: str, spk: str, state: dict[str, Any] | None) -
 
 @dataclass(slots=True)
 class VadEntity:
-    """一个要暴露给 HDL 的功能点。"""
+
 
     sid: str
     name: str
@@ -144,7 +138,7 @@ class VadEntity:
 
 @dataclass(slots=True)
 class VadDevice:
-    """本进程在网关里对外呈现的那台「三方设备」。"""
+
 
     oid: str
     name: str
@@ -158,7 +152,7 @@ class VadDevice:
 
 
 class VadError(Exception):
-    """接入 / 上报 / 控制链路错误。"""
+    pass
 
 
 def _aes(data: bytes, key: bytes, *, mode: str, encrypt: bool) -> bytes:
@@ -180,7 +174,7 @@ def _unpad(plain: bytes) -> bytes:
 
 
 def decrypt_auto(raw: bytes, secret: str | None) -> dict[str, Any] | None:
-    """把收到的内容解成 dict：先当明文，再按两种加密口径各试一次。"""
+
     if not raw:
         return None
     try:
@@ -196,7 +190,7 @@ def decrypt_auto(raw: bytes, secret: str | None) -> dict[str, Any] | None:
         try:
             plain = _unpad(_aes(raw, key, mode=mode, encrypt=False))
             parsed = json.loads(plain)
-        except Exception:  # noqa: BLE001 - 解不开就换下一种
+        except Exception:
             continue
         if isinstance(parsed, dict):
             return parsed
@@ -204,7 +198,7 @@ def decrypt_auto(raw: bytes, secret: str | None) -> dict[str, Any] | None:
 
 
 class VadBridge:
-    """三方设备侧客户端：接入 → 上报 → 收控制 → 回执 → 推状态。"""
+
 
     def __init__(
         self,
@@ -230,7 +224,7 @@ class VadBridge:
         self._mac_key = mac_key
         self.tcp_port = tcp_port
         self.udp_port = udp_port
-        # 网关侧端口；本机与网关同机测试时可分开（真实部署两边一致）
+
         self.remote_udp_port = remote_udp_port or udp_port
         self.local_secret = (local_secret or "").strip() or None
         self.on_down = on_down
@@ -246,13 +240,9 @@ class VadBridge:
         self._seq = 0
         self._udp: asyncio.DatagramProtocol | None = None
 
-    # ------------------------------------------------------------------ 接入
-    async def async_onboard(self, timeout: float = 6.0) -> dict[str, Any]:
-        """完成设备接入：先按原值当设备密钥，被拒再退回推导值。
 
-        平台登记的设备密钥通常就是原值，直接原样发送即可。
-        老平台若只给 secret，则需要按默认方式推导，故先原值、后推导，避免让用户猜。
-        """
+    async def async_onboard(self, timeout: float = 6.0) -> dict[str, Any]:
+
         keys: list[str] = []
         if self._mac_key:
             keys.append(self._mac_key)
@@ -289,7 +279,7 @@ class VadBridge:
                     self.gateway_id, self.gateway_oid, bool(self.local_secret))
 
     async def _onboard_once(self, timeout: float = 6.0) -> dict[str, Any]:
-        """发一次认证请求、等一次 request_reply（不判断 code，交由上层重试）。"""
+
         if self._mac_key is None:
             if not self.mac_secret:
                 raise VadError("缺少 mac_secret（平台登记的 secret），无法计算 mac_key")
@@ -300,20 +290,20 @@ class VadBridge:
         state = {"authed": False}
 
         class Proto(asyncio.DatagramProtocol):
-            def __init__(inner) -> None:  # noqa: N805 - 内部类，保持简洁
+            def __init__(inner) -> None:
                 inner.transport: asyncio.DatagramTransport | None = None
 
-            def connection_made(inner, transport) -> None:  # noqa: N805
+            def connection_made(inner, transport) -> None:
                 inner.transport = transport
 
-            def datagram_received(inner, data, addr) -> None:  # noqa: N805
+            def datagram_received(inner, data, addr) -> None:
                 topic, body = _split_udp(data)
                 if body is None:
                     return
                 if topic == TOPIC_NET_ACCESS_REPLY and not reply_fut.done():
                     reply_fut.set_result(body)
                 elif topic == TOPIC_NET_ACCESS_BCAST:
-                    # 网关允许接入：只认自己的设备标识，然后发起认证请求
+
                     slave_mac = str((body.get("objects") or {}).get("slave_mac") or "")
                     if slave_mac and slave_mac.lower() != self.device.mac.lower():
                         return
@@ -339,7 +329,7 @@ class VadBridge:
                                             socket.inet_aton("0.0.0.0")))
             except OSError:
                 LOGGER.debug("加入组播 %s 失败（部分网卡不支持，可只用广播）", MULTICAST_ADDR)
-            # 主动触发一次：不等广播也能发起认证（网关侧已开启接入时有响应）
+
             payload = _udp_frame(TOPIC_NET_ACCESS_REQ, self._auth_body())
             for target in (self.host, "255.255.255.255", MULTICAST_ADDR):
                 try:
@@ -384,7 +374,7 @@ class VadBridge:
             },
         }
 
-    # ------------------------------------------------------------------ 连接
+
     async def async_connect(self) -> None:
         try:
             self._reader, self._writer = await asyncio.wait_for(
@@ -422,7 +412,7 @@ class VadBridge:
                 for topic, raw in frames:
                     try:
                         await self._dispatch(topic, raw)
-                    except Exception as err:  # noqa: BLE001 - 单帧失败不能炸读循环
+                    except Exception as err:
                         LOGGER.exception("处理帧 %s 失败: %s", topic, err)
         except (asyncio.CancelledError, OSError):
             pass
@@ -443,8 +433,8 @@ class VadBridge:
             await self._handle_read(body)
             return
         if topic.endswith("/custom/scene/status/up") or topic.endswith("/custom/logic/status/up"):
-            # 场景/逻辑执行是网关广播事件：面板按键、Studio、App 触发场景后都会到这里。
-            # 这是「无驱动反向控制」的第二条控制通道。
+
+
             kind = "scene" if "/custom/scene/" in topic else "logic"
             objects = body.get("objects") or []
             if isinstance(objects, dict):
@@ -453,7 +443,7 @@ class VadBridge:
             if self.on_event is not None:
                 try:
                     await self.on_event(kind, objects)
-                except Exception as err:  # noqa: BLE001
+                except Exception as err:
                     LOGGER.exception("处理 %s 事件失败: %s", kind, err)
             return
         if topic.endswith("/thing/topo/delete/notify"):
@@ -487,7 +477,7 @@ class VadBridge:
             if self.on_down is not None:
                 try:
                     await self.on_down(sid, status)
-                except Exception as err:  # noqa: BLE001 - 执行失败也要回 reply，避免网关挂单
+                except Exception as err:
                     LOGGER.exception("执行下行失败 %s: %s", sid, err)
         await self._send(
             TOPIC_PROPERTY_DOWN.format(oid=self.device.oid) + "_reply",
@@ -511,9 +501,9 @@ class VadBridge:
             {"id": body.get("id"), "code": "200", "time_stamp": now_ms(), "objects": items},
         )
 
-    # ------------------------------------------------------------------ 上报
+
     async def async_upload(self) -> None:
-        """上报设备 oid 与全部功能 sid —— 之后 Studio/App 的设备表里就有这些卡片。"""
+
         device_obj = {
             "oid": self.device.oid,
             "device_name": self.device.name,
@@ -549,7 +539,7 @@ class VadBridge:
         LOGGER.info("已上报设备 %s 与 %d 个功能点", self.device.oid, len(topo_items))
 
     async def async_push(self, states: dict[str, dict[str, str]]) -> None:
-        """把 HA 侧状态变化推给网关（Studio / App 状态跟随）。"""
+
         if not states:
             return
         items = [
@@ -568,7 +558,7 @@ class VadBridge:
         except (OSError, VadError):
             LOGGER.debug("心跳发送失败")
 
-    # ------------------------------------------------------------------ 底层
+
     def _next_id(self) -> int:
         self._seq = (self._seq + 1) % 0x7FFFFFFF
         return self._seq
@@ -599,7 +589,6 @@ class VadBridge:
         return resp
 
 
-
 def _split_udp(data: bytes) -> tuple[str, dict[str, Any] | None]:
     marker = b"\r\n\r\n"
     idx = data.find(marker)
@@ -618,20 +607,15 @@ def _split_udp(data: bytes) -> tuple[str, dict[str, Any] | None]:
 
 
 def _udp_frame(topic: str, body: dict[str, Any]) -> bytes:
-    """用于接入握手的单播报文封包。"""
+
     return encode_frame(topic, body)
 
 
 async def async_probe_auth(host: str, device: VadDevice, secret: str,
                            udp_port: int = UDP_PORT, timeout: float = 6.0) -> dict[str, Any]:
-    """只验证接入是否通过（不占用连接），排障用。"""
+
     bridge = VadBridge(host, device, [], mac_secret=secret, udp_port=udp_port)
     try:
         return await bridge.async_onboard(timeout=timeout)
     finally:
         await bridge.async_close()
-
-
-
-
-

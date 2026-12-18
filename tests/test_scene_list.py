@@ -1,4 +1,4 @@
-"""join_scene_bindings 纯逻辑自测：场景清单 × 绑定表 → 排查表。"""
+
 
 import importlib.util
 import os
@@ -12,7 +12,7 @@ ha = types.ModuleType("homeassistant")
 core = types.ModuleType("homeassistant.core")
 
 
-class HomeAssistant:  # noqa: D401 - 仅作类型占位
+class HomeAssistant:
     pass
 
 
@@ -65,7 +65,7 @@ def run():
     binds = {
         "S1": {"entity_id": "input_boolean.test", "mode": "action",
                "action": "toggle", "trigger": "any"},
-        "S9": {"entity_id": "light.gone"},  # 网关里已不存在
+        "S9": {"entity_id": "light.gone"},
     }
     out = events.join_scene_bindings(scenes, binds)
     assert out["count"] == 2, out

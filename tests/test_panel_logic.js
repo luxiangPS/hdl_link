@@ -1,7 +1,3 @@
-/**
- * 面板 JS 逻辑自测（不依赖 DOM）：搜索匹配、移除不可用功能、收起状态持久化。
- * 运行：node tests/test_panel_logic.js
- */
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -92,7 +88,6 @@ const SCAN = {
   ],
 };
 
-// 1. 搜索：设备名命中 → 显示该设备全部功能
 {
   const p = makePanel(SCAN);
   p._query = "厨房灯";
@@ -100,7 +95,6 @@ const SCAN = {
   check("搜索时另一台设备不命中", p._matchedFunctions(SCAN.devices[1]).length === 0);
 }
 
-// 2. 搜索：功能名命中 → 只返回命中行
 {
   const p = makePanel(SCAN);
   p._query = "温度";
@@ -109,14 +103,12 @@ const SCAN = {
   check("命中的是温度传感器", rows[0].entity_id === "sensor.kitchen_temp");
 }
 
-// 3. 搜索：entity_id 命中
 {
   const p = makePanel(SCAN);
   p._query = "kitchen_old";
   check("搜索 entity_id 命中", p._matchedFunctions(SCAN.devices[0]).length === 1);
 }
 
-// 4. 不可用判定
 {
   const p = makePanel(SCAN);
   const rows = SCAN.devices[0].functions;
@@ -126,7 +118,6 @@ const SCAN = {
   check("正常传感器不算不可用", p._isUnusable(rows[1]) === false);
 }
 
-// 5. 移除不可用功能
 {
   const p = makePanel(SCAN);
   p._removed.add("light.kitchen_old");
@@ -138,7 +129,6 @@ const SCAN = {
   check("仍保留 HDL 已有设备", p._visibleDevices().some((d) => d.device_id === "dev_hdl") === true);
 }
 
-// 6. 恢复
 {
   const p = makePanel(SCAN);
   p._removed.add("light.kitchen_old");
@@ -146,7 +136,6 @@ const SCAN = {
   check("恢复后行数回到 3", p._functionsOf(SCAN.devices[0]).length === 3);
 }
 
-// 7. 收起状态与移除记录持久化
 {
   const p1 = makePanel(SCAN);
   p1._collapsed.add("dev_light");
@@ -161,7 +150,6 @@ const SCAN = {
     (() => { p3._removed.add("light.gone"); p3._pruneRemoved(); return !p3._removed.has("light.gone"); })());
 }
 
-// 8. 选择计数不把已移除的功能算进去
 {
   const p = makePanel(SCAN);
   p._checked.set("light.kitchen_old", "light.switch");

@@ -1,20 +1,20 @@
-"""下行 status → HA 服务调用的纯逻辑（不依赖 Home Assistant，便于单测）。"""
+
 
 from __future__ import annotations
 
 import re
 from typing import Any
 
-try:  # 包内导入（HA 运行时）
+try:
     from .cover_codec import tilt_from_angle
-except ImportError:  # 单测以顶层模块方式导入
+except ImportError:
     from cover_codec import tilt_from_angle
 
 _SEPARATORS = re.compile(r"[,;:/\s]+")
 
 
 def _channels(raw: Any, count: int) -> list[float] | None:
-    """颜色串 → 0-1 归一通道值；刻度按峰值推断（0-1 / 255 / 1000 / 65535）。"""
+
     text = str(raw or "").strip()
     if not text:
         return None
@@ -36,7 +36,7 @@ def _channels(raw: Any, count: int) -> list[float] | None:
 
 
 def normalize_status(status: Any) -> list[dict[str, str]]:
-    """把各种形态的 status 归一成 [{"key","value"}]（list / dict / None 都能吃）。"""
+
     out: list[dict[str, str]] = []
     if isinstance(status, list):
         for item in status:
@@ -52,15 +52,12 @@ EVENT_KINDS = ("scene", "logic")
 
 
 def is_event_kind(kind: str) -> bool:
-    """场景/逻辑执行事件：每次都是一次动作，不是状态，需要绕过状态去重。"""
+
     return str(kind) in EVENT_KINDS
 
 
 def event_values(obj: dict[str, Any]) -> dict[str, str]:
-    """场景/逻辑事件的字段：{"sid":…, "status":"on"/"success", "enable":"true"}。
 
-    这类事件的 status 是一个字符串（不是 status 数组），单独取出来当触发值。
-    """
     out: dict[str, str] = {}
     raw = obj.get("status")
     if isinstance(raw, str) and raw:
@@ -71,19 +68,14 @@ def event_values(obj: dict[str, Any]) -> dict[str, str]:
 
 
 def should_fire(trigger: str, values: dict[str, str], status: list[dict[str, str]]) -> bool:
-    """功能点上报是否值得下发：trigger=any|on|off，空 status 不下发。"""
+
     if trigger in ("on", "off") and values.get("on_off") != trigger:
         return False
     return bool(status)
 
 
 def service_calls(info: dict[str, Any], status: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """把 HDL 的一条 status 数组翻译成 HA 服务调用列表。
 
-    info: {"entity_id","spk"}
-    status: [{"key","value"}]
-    返回: [{"service": "light.turn_on", "data": {...}}]
-    """
     entity_id = info.get("entity_id") or ""
     spk = info.get("spk") or ""
     domain = entity_id.split(".")[0] if "." in entity_id else ""
@@ -108,7 +100,7 @@ def service_calls(info: dict[str, Any], status: list[dict[str, Any]]) -> list[di
         elif domain == "climate":
             add("climate.turn_on" if on_off == "on" else "climate.turn_off")
         elif domain == "lock":
-            # HDL 的 on 表示「已锁」，off 表示「开锁」
+
             add("lock.lock" if on_off == "on" else "lock.unlock")
         elif domain == "valve":
             add("valve.open_valve" if on_off == "on" else "valve.close_valve")
@@ -179,9 +171,7 @@ def service_calls(info: dict[str, Any], status: list[dict[str, Any]]) -> list[di
     if "fan" in values and domain == "climate":
         add("climate.set_fan_mode", fan_mode=values["fan"])
 
-    # 摆动（swing）：HA 的 swing_mode 取值各家不同，不在这里猜，避免下发非法参数
 
-    # 暖通-风机：HDL 1–8 档 → HA 百分比
     if "fan_speed_percent" in values and domain in ("fan", "climate"):
         try:
             step = int(float(values["fan_speed_percent"]))

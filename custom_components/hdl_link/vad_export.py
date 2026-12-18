@@ -1,12 +1,4 @@
-"""集成内运行时：把勾选的 HA 实体作为一台 LINK 三方设备暴露给网关。
 
-配置来源（选项流里填）：
-    vad_enabled / vad_device_name / vad_mac / vad_secret / vad_mac_key / vad_oid / vad_entities
-
-行为：
-        接入 → 上报设备与功能 → 收控制（调 HA 服务）→ 轮询 HA 状态回推
-网关断线或尚未接入时自动退避重试，不拖垮整个集成。
-"""
 
 from __future__ import annotations
 
@@ -30,7 +22,7 @@ from .vad import VadBridge, VadDevice, VadEntity, ha_state_to_status, make_sid, 
 
 LOGGER = logging.getLogger(__name__)
 
-# HA 域 → HDL spk（拿不到更细信息时的兜底）
+
 DOMAIN_SPK = {
     "light": "light.switch",
     "switch": "other.common",
@@ -51,7 +43,7 @@ SENSOR_SPK = {
 
 
 def spk_for_entity(hass: HomeAssistant, entity_id: str) -> str:
-    """按 HA 实体能力推 HDL spk（只推集成支持的几类）。"""
+
     state = hass.states.get(entity_id)
     domain = entity_id.split(".")[0]
     if state is not None:
@@ -65,7 +57,7 @@ def spk_for_entity(hass: HomeAssistant, entity_id: str) -> str:
 
 
 class VadExporter:
-    """生命周期跟随配置条目；一个条目一台虚拟设备。"""
+
 
     def __init__(self, hass: HomeAssistant, entry, host: str) -> None:
         self.hass = hass
@@ -77,7 +69,7 @@ class VadExporter:
         self._unsub: list = []
         self._last_push: dict[str, dict[str, str]] = {}
 
-    # ---------------------------------------------------------------- 组装
+
     def build_entities(self, oid: str) -> list[VadEntity]:
         entities: list[VadEntity] = []
         for idx, entity_id in enumerate(self._entity_ids(), start=1):
@@ -103,13 +95,10 @@ class VadExporter:
 
     @staticmethod
     def mac_key(mac: str, secret: str, explicit: str) -> str:
-        """平台给的密钥原样使用，不再预做推导。
 
-        vad.py 接入时若被拒，会自己退回默认推导值。
-        """
         return (explicit or "").strip() or (secret or "").strip()
 
-    # ---------------------------------------------------------------- 起停
+
     async def async_start(self) -> None:
         opts = dict(self.entry.options)
         if not opts.get(CONF_VAD_ENABLED):
@@ -158,7 +147,7 @@ class VadExporter:
             await self._bridge.async_close()
             self._bridge = None
 
-    # ---------------------------------------------------------------- 循环
+
     async def _async_run(self) -> None:
         assert self._bridge is not None
         bridge = self._bridge
@@ -170,21 +159,21 @@ class VadExporter:
                 await bridge.async_upload()
                 await self._push_once()
                 break
-            except Exception as err:  # noqa: BLE001 - 入网/上报失败都退避重试
+            except Exception as err:
                 LOGGER.warning("反向控制接入失败（60 秒后重试）: %s", err)
                 await bridge.async_close()
                 await asyncio.sleep(60)
 
-        # 状态变化即推（poll 5s 兜底），并定期心跳
+
         while True:
             await asyncio.sleep(5)
             try:
                 await self._push_once()
                 await bridge.async_heartbeat()
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 LOGGER.warning("反向控制上行失败（重新接入）: %s", err)
                 await bridge.async_close()
-                bridge.gateway_id = ""      # 触发重新入网
+                bridge.gateway_id = ""
                 await asyncio.sleep(30)
 
     async def _push_once(self) -> None:
@@ -200,7 +189,7 @@ class VadExporter:
             await self._bridge.async_push(changed)
             self._last_push.update(changed)
 
-    # ---------------------------------------------------------------- 下行
+
     async def _async_on_down(self, sid: str, status: list[dict[str, str]]) -> None:
         ent = self._by_sid.get(sid)
         if ent is None:
@@ -213,13 +202,9 @@ class VadExporter:
             )
         LOGGER.info("Studio 控制 %s → %s", ent.name, status)
 
-    # ---------------------------------------------------------------- 场景事件
-    async def _async_on_event(self, kind: str, objects: list[dict]) -> None:
-        """场景桥：网关广播的场景/逻辑执行事件交给 events 模块的绑定表执行。
 
-        虚拟设备的控制在各版本固件上并不一定会真的下发（实测网关只回执、
-        不投递），所以面板 / Studio 真正可用的控制通道是「场景执行」。
-        """
+    async def _async_on_event(self, kind: str, objects: list[dict]) -> None:
+
         from .events import async_handle
 
         await async_handle(self.hass, objects, kind=kind, own_sids=set(self._by_sid))

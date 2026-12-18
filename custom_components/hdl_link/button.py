@@ -1,4 +1,4 @@
-"""场景按钮：把网关内 scene/list/get 的场景做成按钮实体。"""
+
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ async def async_setup_entry(
 
 
 class HdlSceneButton(CoordinatorEntity[HdlCoordinator], ButtonEntity):
-    """执行 HDL 网关内的一个场景。"""
+
 
     _attr_has_entity_name = True
     _attr_icon = "mdi:palette"
@@ -41,7 +41,7 @@ class HdlSceneButton(CoordinatorEntity[HdlCoordinator], ButtonEntity):
         self._attr_unique_id = f"{coordinator.gw_id}-{self.scene_sid}-scene"
         self._attr_name = self.scene_name
 
-    # 场景也不挂设备：与功能实体一样直接属于集成条目
+
     @property
     def device_info(self) -> None:
         return None
