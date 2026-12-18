@@ -67,7 +67,7 @@
         "description": "Sign in with your HDL App account.",
         "data": {
           "account": "HDL account (phone / e-mail)",
-          "password": "HDL password"
+          "password": "Enter password"
         }
       }
     },
@@ -159,7 +159,7 @@
         "description": "With a valid local token the key is fetched directly; sign-in is only asked after the token expires. The key is matched to the gateway's own home automatically.",
         "data": {
           "account": "HDL account (phone / e-mail)",
-          "password": "HDL password"
+          "password": "Enter password"
         }
       },
       "space": {
@@ -198,4 +198,4 @@
       "space_resync_done": "Space re-laid out. Rooms and device positions are updated."
     }
   }
-}
+}

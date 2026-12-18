@@ -67,7 +67,7 @@
         "description": "使用 HDL App 的账号登录。",
         "data": {
           "account": "HDL 账号（手机号 / 邮箱）",
-          "password": "HDL 账号密码"
+          "password": "输入密码"
         }
       }
     },
@@ -160,7 +160,7 @@
         "description": "密钥按这台网关所属住宅自动匹配，不用选住宅。电脑上还留着有效登录时会直接取，登录过期才需要重新输一次账号密码。",
         "data": {
           "account": "HDL 账号（手机号 / 邮箱）",
-          "password": "HDL 账号密码"
+          "password": "输入密码"
         }
       },
       "space": {
@@ -199,4 +199,4 @@
       "space_unavailable": "没能读到住宅空间表（网关离线或平台里没有户型），这次没有改动布局。"
     }
   }
-}
+}
