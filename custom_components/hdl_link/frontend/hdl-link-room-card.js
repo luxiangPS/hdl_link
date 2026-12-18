@@ -3238,12 +3238,13 @@ class RoomScene {
           dir.normalize().multiplyScalar(2.1);
           dev.air.material.uniforms.uTravel.value.copy(dir);
         } else {
-          dev.air.position.set(room.x || 0, (room.y0 || 0) + 0.02, room.z || 0);
+          dev.air.position.set(dev.targetPos.x, (room.y0 || 0) + 0.02, dev.targetPos.z);
         }
       }
       if (dev.airPadWorld && dev.airPad) {
-        const ps = Math.min(room.w || 3, room.d || 3) * 0.96;
-        dev.airPad.position.set(room.x || 0, (room.y0 || 0) + 0.03, room.z || 0);
+        const mates = this.devices.filter((d) => d && d.floorHeat && d.room === room).length;
+        const ps = Math.min(room.w || 3, room.d || 3) * (mates > 1 ? 0.46 : 0.88);
+        dev.airPad.position.set(dev.targetPos.x, (room.y0 || 0) + 0.03, dev.targetPos.z);
         dev.airPad.scale.set(ps, ps, 1);
       }
       next.push(dev);
@@ -3541,24 +3542,57 @@ class RoomScene {
       else if (dev.surface === 'right') g.rotation.y = -Math.PI / 2;
 
     } else if (dev.domain === 'climate') {
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(1.0, 0.3, 0.22),
-        std(0xf2f0ec, { roughness: 0.42, metalness: 0.05 })
-      );
-      body.castShadow = true;
-      g.add(body);
-      dev.body = body;
-
-      const vent = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.88, 0.05),
-        new THREE.MeshBasicMaterial({ color: 0xcfd5d8, transparent: true, opacity: 0.55 })
-      );
-      vent.position.set(0, -0.12, 0.115);
-      g.add(vent);
-      dev.vent = vent;
-
       dev.floorHeat = /地暖|地热|floor\s*heat|floorheating/i.test(dev.name || '');
       dev.airColor = new THREE.Color(0x9fdcff);
+      if (dev.floorHeat) {
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(0.36, 0.26, 0.09),
+          std(0xf2f0ec, { roughness: 0.45, metalness: 0.08 })
+        );
+        box.castShadow = true;
+        g.add(box);
+        dev.body = box;
+
+        const panel = new THREE.Mesh(
+          new THREE.BoxGeometry(0.3, 0.2, 0.012),
+          std(0x33404f, { roughness: 0.6, metalness: 0.3 })
+        );
+        panel.position.z = 0.05;
+        g.add(panel);
+
+        const bar = new THREE.Mesh(
+          new THREE.BoxGeometry(0.24, 0.018, 0.008),
+          std(0x9aa7b4, { roughness: 0.35, metalness: 0.6 })
+        );
+        bar.position.set(0, 0.058, 0.058);
+        g.add(bar);
+
+        [-0.09, -0.03, 0.03, 0.09].forEach((x) => {
+          const pipe = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.011, 0.011, 0.16, 8),
+            std(0xb9c2cb, { roughness: 0.3, metalness: 0.7 })
+          );
+          pipe.position.set(x, -0.19, 0.042);
+          g.add(pipe);
+        });
+      } else {
+        const body = new THREE.Mesh(
+          new THREE.BoxGeometry(1.0, 0.3, 0.22),
+          std(0xf2f0ec, { roughness: 0.42, metalness: 0.05 })
+        );
+        body.castShadow = true;
+        g.add(body);
+        dev.body = body;
+
+        const vent = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.88, 0.05),
+          new THREE.MeshBasicMaterial({ color: 0xcfd5d8, transparent: true, opacity: 0.55 })
+        );
+        vent.position.set(0, -0.12, 0.115);
+        g.add(vent);
+        dev.vent = vent;
+      }
+
       const rm = dev.room || {};
       if (dev.floorHeat) {
         const rise = makeAirRise(rm);
@@ -3571,9 +3605,9 @@ class RoomScene {
             blending: THREE.AdditiveBlending, depthWrite: false,
           })
         );
-        const padSize = Math.min(rm.w || 3, rm.d || 3) * 0.96;
+        const padSize = Math.min(rm.w || 3, rm.d || 3) * 0.55;
         pad.scale.set(padSize, padSize, 1);
-        pad.position.set(rm.x || 0, 0.03, rm.z || 0);
+        pad.position.set(0, 0.03, 0);
         this.scene.add(pad);
         dev.airPad = pad;
         dev.airPadWorld = true;
