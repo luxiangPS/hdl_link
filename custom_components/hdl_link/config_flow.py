@@ -973,9 +973,10 @@ class HdlLinkOptionsFlow(OptionsFlow):
         return {**self.config_entry.data, **self.config_entry.options}
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        # 「用 HDL 账号获取设备密钥」已从菜单下线：登录与令牌续期会处理密钥，不再单列一项
         return self.async_show_menu(
             step_id="init",
-            menu_options=["cloud", "rescan", "space", "basic", "vad"],
+            menu_options=["rescan", "space", "basic", "vad"],
             description_placeholders={
                 "host": str(self.config_entry.data.get(CONF_HOST, "")),
                 "count": str(len(self.config_entry.data.get(CONF_ENTITIES, []))),
