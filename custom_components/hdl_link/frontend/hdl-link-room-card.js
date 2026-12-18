@@ -610,7 +610,6 @@ const WARM = new THREE.Color(0xffb066);
 const COOL = new THREE.Color(0x6ef2ff);
 const OFFLINE = new THREE.Color(0xece9e3);
 const POOL_BASE = new THREE.Color(0xffe6c8);
-const CURTAIN = new THREE.Color(0x74899f);
 
 const _colorScratch = new THREE.Color();
 
@@ -3590,9 +3589,9 @@ class RoomScene {
       const alongX = dev.surface === 'wall' || dev.surface === 'back' || dev.surface === 'front';
       for (let i = 0; i < 4; i += 1) {
         const m = new THREE.MeshStandardMaterial({
-          color: CURTAIN, roughness: 0.92, metalness: 0.0,
-          side: THREE.DoubleSide, transparent: true, opacity: 0.9,
-          emissive: 0x18242f, emissiveIntensity: 0.4,
+          color: 0xb8c7d6, roughness: 0.95, metalness: 0.0,
+          side: THREE.DoubleSide, transparent: false, opacity: 1,
+          emissive: 0x1d2a36, emissiveIntensity: 0.35,
         });
         const geo = new THREE.PlaneGeometry(1, 1, 10, 1);
         const pa = geo.attributes.position;
@@ -3609,8 +3608,8 @@ class RoomScene {
         dev.panels.push(panel);
       }
       const rod = new THREE.Mesh(
-        new THREE.BoxGeometry(alongX ? 1.94 : 0.075, 0.055, alongX ? 0.075 : 1.94),
-        std(0x8e959b, { metalness: 0.8, roughness: 0.3 })
+        new THREE.BoxGeometry(alongX ? 1.94 : 0.09, 0.07, alongX ? 0.09 : 1.94),
+        std(0xaab4bd, { metalness: 0.8, roughness: 0.3 })
       );
       g.add(rod);
       dev.rod = rod;
@@ -3672,7 +3671,7 @@ class RoomScene {
     const FULL = Math.max(0.32, span);
     const pos = typeof dev.coverPos === 'number' && dev.coverPos >= 0 ? dev.coverPos : 0;
     const cover = Math.max(0, Math.min(1, 1 - pos / 100));
-    const w = Math.max(0.04, (cover * FULL) / 4);
+    const w = Math.max(0.12, (cover * FULL) / 4);
     const limit = Math.max(0, (wallLen - FULL) / 2 - 0.02);
     const pinned = Math.max(-limit, Math.min(limit, me - centerW));
     const center = pinned - (me - centerW);
@@ -3685,7 +3684,6 @@ class RoomScene {
       if (alongX) panel.position.set(off, cy, nz);
       else panel.position.set(nx, cy, off);
       panel.scale.set(w, hh, 1);
-      panel.material.opacity = 0.55 + 0.4 * cover;
     });
     if (dev.rod) {
       const rodLen = Math.min(FULL + 0.12, wallLen - 0.04);
