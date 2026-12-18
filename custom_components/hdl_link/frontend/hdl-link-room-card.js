@@ -3624,7 +3624,7 @@ class RoomScene {
       for (let i = 0; i < 4; i += 1) {
         const m = new THREE.MeshStandardMaterial({
           color: 0xb8c7d6, roughness: 0.95, metalness: 0.0,
-          side: THREE.DoubleSide, transparent: false, opacity: 1,
+          side: THREE.DoubleSide, transparent: true, opacity: 0.86, depthWrite: false,
           emissive: 0x1d2a36, emissiveIntensity: 0.35,
         });
         const geo = new THREE.PlaneGeometry(1, 1, 10, 1);
@@ -3684,9 +3684,9 @@ class RoomScene {
   _layoutCover(dev) {
     if (!dev.panels) return;
     const h = dev.room.h;
-    const topW = Math.max(1.2, h - 0.12);
+    const topW = Math.max(1.2, h - 0.24);
     const botW = 0.08;
-    const hh = Math.max(0.6, Math.min(2.65, topW - botW));
+    const hh = Math.max(0.6, Math.min(2.45, topW - botW));
     const cy = (topW + botW) / 2 - dev.targetPos.y;
     const alongX = !!dev.coverAlongX;
     const room = dev.room || {};
@@ -3709,8 +3709,8 @@ class RoomScene {
     const limit = Math.max(0, (wallLen - FULL) / 2 - 0.02);
     const pinned = Math.max(-limit, Math.min(limit, me - centerW));
     const center = pinned - (me - centerW);
-    const nx = dev.surface === 'left' ? 0.12 : dev.surface === 'right' ? -0.12 : 0;
-    const nz = dev.surface === 'wall' || dev.surface === 'back' ? 0.12 : dev.surface === 'front' ? -0.12 : 0;
+    const nx = dev.surface === 'left' ? 0.06 : dev.surface === 'right' ? -0.06 : 0;
+    const nz = dev.surface === 'wall' || dev.surface === 'back' ? 0.06 : dev.surface === 'front' ? -0.06 : 0;
     dev.panels.forEach((panel, i) => {
       const side = i < 2 ? -1 : 1;
       const k = i % 2;
